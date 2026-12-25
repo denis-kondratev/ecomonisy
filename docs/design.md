@@ -186,10 +186,12 @@ output = tech * skill * health * infra * labor^0.7 * capital^0.3
 ```
 gain     = ожидаемый_доход / текущий_доход - 1
 trouble  = насколько плохи дела от 0 до 1: товар не продаётся, бот голодает
-pressure = clamp(gain / gain_full + k_trouble * trouble, 0, 1)
+short    = какой доли желаемого дохода не хватает, от 0 до 1
+pressure = clamp(gain / gain_full + k_trouble * trouble + k_goal * short, 0, 1)
 chance   = max_chance * resolve * pressure
 ```
 
+- Довольный бот, который достиг желаемого дохода, профессию не меняет.
 - `resolve` – решимость. Решительный бот меняет профессию чаще, но исход всегда случаен.
 - `min_gain` = 20%, `max_chance` – наибольшая вероятность за месяц.
 - Нулевой или очень малый текущий доход считается наибольшей выгодой.
