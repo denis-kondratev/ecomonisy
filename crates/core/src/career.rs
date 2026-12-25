@@ -50,6 +50,7 @@ impl World {
         bots.career_changes[bot] += 1;
         bots.work_days[bot] = 0;
         bots.income[bot] = 0.0;
+        self.record_career_change(bot);
     }
 
     fn best_alternative(&self, bot: usize, earnings: &[Option<Earnings>; Good::COUNT]) -> (Good, f64) {

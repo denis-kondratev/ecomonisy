@@ -17,6 +17,8 @@ pub(crate) struct Bots {
     pub labor: Vec<f64>,
     /// Цена единицы, по которой бот продаёт товар: `price[товар][бот]`.
     pub price: [Vec<f64>; Good::COUNT],
+    /// Продал ли бот сегодня хоть немного: `sold_today[товар][бот]`.
+    pub sold_today: [Vec<bool>; Good::COUNT],
     /// Сколько дней подряд товар лежит без единой продажи: `unsold_days[товар][бот]`.
     pub unsold_days: [Vec<u32>; Good::COUNT],
     /// Насколько быстро бот меняет цену.
@@ -46,6 +48,7 @@ impl Bots {
             satisfaction: std::array::from_fn(|_| vec![config.needs.initial; count]),
             labor: vec![0.0; count],
             price: Good::ALL.map(|good| vec![config.goods.get(good).initial_price; count]),
+            sold_today: std::array::from_fn(|_| vec![false; count]),
             unsold_days: std::array::from_fn(|_| vec![0; count]),
             price_speed: Vec::with_capacity(count),
             income_today: vec![0.0; count],

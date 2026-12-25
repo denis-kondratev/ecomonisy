@@ -4,8 +4,8 @@ use crate::bots::Bots;
 use crate::goods::to_qty;
 use crate::market::Sales;
 use crate::rng::{Purpose, Rng};
-use crate::stats::gini;
-use crate::{ConfigError, Good, Goods, Ledger, Money, SimError, Stats, WorldConfig};
+use crate::stats::MonthTotals;
+use crate::{ConfigError, Good, Goods, Ledger, Money, SimError, WorldConfig};
 
 pub const DAYS_PER_MONTH: u32 = 30;
 pub const DAYS_PER_YEAR: u32 = 12 * DAYS_PER_MONTH;
@@ -21,6 +21,7 @@ pub struct World {
     /// Последняя средняя цена единицы каждого товара.
     pub(crate) market_price: [f64; Good::COUNT],
     pub(crate) sales_today: [Sales; Good::COUNT],
+    pub(crate) month: MonthTotals,
 }
 
 impl World {
@@ -41,13 +42,23 @@ impl World {
         let goods = Goods::new(accounts.len(), initial);
         let bots = Bots::new(&config, accounts);
         let market_price = Good::ALL.map(|good| config.goods.get(good).initial_price);
-        Ok(Self { config, day: 0, ledger, goods, bots, market_price, sales_today: Default::default() })
+        Ok(Self {
+            config,
+            day: 0,
+            ledger,
+            goods,
+            bots,
+            market_price,
+            sales_today: Default::default(),
+            month: MonthTotals::default(),
+        })
     }
 
     /// Проживает один день. Ошибка означает, что деньги или товары не сходятся.
     pub fn step(&mut self) -> Result<(), SimError> {
         self.day += 1;
         self.goods.start_day();
+        self.start_month_if_needed();
         self.produce()?;
         self.take_own_goods()?;
         self.trade()?;
@@ -57,6 +68,7 @@ impl World {
         self.update_prices(&earnings);
         self.continue_training();
         self.reconsider_professions(&earnings);
+        self.record_day();
         self.ledger.verify()?;
         self.goods.verify()?;
         Ok(())
@@ -98,10 +110,6 @@ impl World {
 
     pub fn bot_money(&self) -> Vec<Money> {
         (0..self.bots.len()).map(|bot| self.money(bot)).collect()
-    }
-
-    pub fn stats(&self) -> Stats {
-        Stats { day: self.day, money_supply: self.ledger.issued(), money_gini: gini(&self.bot_money()) }
     }
 
     /// Отпечаток полного состояния (FNV-1a): совпал – миры одинаковы.

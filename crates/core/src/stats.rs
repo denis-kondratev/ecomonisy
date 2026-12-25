@@ -1,13 +1,169 @@
-use serde::Serialize;
+//! Показатели мира. Потоки копятся с начала месяца, остатки берутся на конец дня.
 
-use crate::Money;
+use serde::{Deserialize, Serialize};
 
-/// Показатели мира на конец дня.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+use crate::goods::to_units;
+use crate::market::Sales;
+use crate::needs::NEEDS;
+use crate::{DAYS_PER_MONTH, Good, Money, Qty, World};
+
+/// На сколько равных промежутков делится решимость от 0 до 1.
+pub const RESOLVE_GROUPS: usize = 5;
+
+/// Показатели мира на конец дня. Выпуск, продажи и доходы – с начала месяца.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Stats {
     pub day: u32,
     pub money_supply: i128,
     pub money_gini: f64,
+    /// Доля денег у самых богатых 10% ботов.
+    pub top10_money_share: f64,
+    /// Средняя за месяц доля голодных ботов.
+    pub hungry_share: f64,
+    /// Еда от натурального хозяйства, в выпуск не входит.
+    pub foraged_food: f64,
+    /// По порядку `Good::ALL`.
+    pub goods: [GoodStats; Good::COUNT],
+    /// От самых нерешительных к самым решительным.
+    pub resolve_groups: [ResolveStats; RESOLVE_GROUPS],
+}
+
+/// Товар и профессия, которая его делает.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct GoodStats {
+    /// Средняя цена проданной единицы, без продаж – последняя известная.
+    pub price: f64,
+    pub output: f64,
+    pub sales: f64,
+    pub workers: u32,
+    pub trainees: u32,
+}
+
+/// Средние на одного бота с такой решимостью.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct ResolveStats {
+    pub bots: u32,
+    pub money: f64,
+    /// Дневной доход: выручка и свой товар, взятый себе, минус износ инструментов.
+    pub income: f64,
+    pub satisfaction: f64,
+    /// Число переходов всей группы за месяц.
+    pub career_changes: u32,
+}
+
+/// Потоки с начала месяца.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct MonthTotals {
+    days: u32,
+    output: [Qty; Good::COUNT],
+    foraged_food: Qty,
+    sales: [Sales; Good::COUNT],
+    hungry_bot_days: u64,
+    income: [f64; RESOLVE_GROUPS],
+    career_changes: [u32; RESOLVE_GROUPS],
+}
+
+impl World {
+    pub(crate) fn start_month_if_needed(&mut self) {
+        if self.day % DAYS_PER_MONTH == 1 {
+            self.month = MonthTotals::default();
+        }
+    }
+
+    pub(crate) fn record_day(&mut self) {
+        self.month.days += 1;
+        for good in Good::ALL {
+            let i = good as usize;
+            self.month.output[i] += self.goods.flows(good).produced;
+            self.month.sales[i].qty += self.sales_today[i].qty;
+            self.month.sales[i].revenue += self.sales_today[i].revenue;
+        }
+        self.month.foraged_food += self.goods.flows(Good::Food).foraged;
+        for bot in 0..self.bots.len() {
+            self.month.hungry_bot_days += u64::from(self.satiety(bot) < 1.0);
+            self.month.income[self.resolve_group(bot)] += self.bots.income_today[bot];
+        }
+    }
+
+    pub(crate) fn record_career_change(&mut self, bot: usize) {
+        self.month.career_changes[self.resolve_group(bot)] += 1;
+    }
+
+    fn resolve_group(&self, bot: usize) -> usize {
+        ((self.bots.resolve[bot] * RESOLVE_GROUPS as f64) as usize).min(RESOLVE_GROUPS - 1)
+    }
+
+    /// Сколько ботов работает в каждой профессии, без учеников.
+    pub fn workers(&self) -> [u32; Good::COUNT] {
+        self.count_bots(false)
+    }
+
+    fn count_bots(&self, training: bool) -> [u32; Good::COUNT] {
+        let mut counts = [0; Good::COUNT];
+        for bot in 0..self.bots.len() {
+            if self.is_training(bot) == training {
+                counts[self.bots.profession[bot] as usize] += 1;
+            }
+        }
+        counts
+    }
+
+    pub fn stats(&self) -> Stats {
+        let money = self.bot_money();
+        let bot_days = u64::from(self.month.days) * money.len() as u64;
+        let (workers, trainees) = (self.count_bots(false), self.count_bots(true));
+        let goods = Good::ALL.map(|good| {
+            let i = good as usize;
+            let sales = self.month.sales[i];
+            GoodStats {
+                price: sales.average_price().unwrap_or(self.market_price[i]),
+                output: to_units(self.month.output[i]),
+                sales: to_units(sales.qty),
+                workers: workers[i],
+                trainees: trainees[i],
+            }
+        });
+        Stats {
+            day: self.day,
+            money_supply: self.ledger.issued(),
+            money_gini: gini(&money),
+            top10_money_share: top_share(&money, 0.1),
+            hungry_share: self.month.hungry_bot_days as f64 / bot_days.max(1) as f64,
+            foraged_food: to_units(self.month.foraged_food),
+            goods,
+            resolve_groups: self.resolve_stats(&money),
+        }
+    }
+
+    fn resolve_stats(&self, money: &[Money]) -> [ResolveStats; RESOLVE_GROUPS] {
+        let mut groups = [ResolveStats::default(); RESOLVE_GROUPS];
+        for (bot, &money) in money.iter().enumerate() {
+            let group = &mut groups[self.resolve_group(bot)];
+            let satisfaction: f64 = self.bots.satisfaction.iter().map(|values| values[bot]).sum();
+            group.bots += 1;
+            group.money += money as f64;
+            group.satisfaction += satisfaction / NEEDS.len() as f64;
+        }
+        for (i, group) in groups.iter_mut().enumerate() {
+            // В маленьком мире группа может оказаться пустой.
+            let bots = f64::from(group.bots.max(1));
+            group.money /= bots;
+            group.satisfaction /= bots;
+            group.income = self.month.income[i] / (bots * f64::from(self.month.days.max(1)));
+            group.career_changes = self.month.career_changes[i];
+        }
+        groups
+    }
+}
+
+/// Доля суммы у самых богатых. `share` – какая часть ботов считается богатой.
+fn top_share(values: &[Money], share: f64) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    let count = (values.len() as f64 * share).ceil() as usize;
+    let total: i128 = sorted.iter().map(|&v| i128::from(v)).sum();
+    let top: i128 = sorted[..count].iter().map(|&v| i128::from(v)).sum();
+    if total == 0 { 0.0 } else { top as f64 / total as f64 }
 }
 
 /// Индекс Джини для неотрицательных сумм: 0 – поровну, ближе к 1 – всё у одного.
@@ -34,5 +190,46 @@ mod tests {
         assert_eq!(gini(&[0, 0]), 0.0);
         assert_eq!(gini(&[5, 5, 5, 5]), 0.0);
         assert_eq!(gini(&[0, 8, 0, 0]), 0.75);
+    }
+
+    #[test]
+    fn top_share_of_known_cases() {
+        assert_eq!(top_share(&[0; 10], 0.1), 0.0);
+        assert_eq!(top_share(&[5; 10], 0.1), 0.1);
+        assert_eq!(top_share(&[1, 1, 1, 1, 1, 1, 1, 1, 1, 91], 0.1), 0.91);
+    }
+
+    /// Месячные показатели складываются из дневных, а новый месяц начинается с нуля.
+    #[test]
+    fn monthly_flows_match_daily_movements() {
+        let mut world = World::new(crate::config::default_config()).unwrap();
+        for _ in 0..2 {
+            let (mut output, mut sales, mut revenue) = (0, 0, 0);
+            for _ in 0..DAYS_PER_MONTH {
+                world.step().unwrap();
+                output += world.goods.flows(Good::Food).produced;
+                sales += world.sales_today[0].qty;
+                revenue += world.sales_today[0].revenue;
+            }
+            let stats = world.stats();
+            assert_eq!(stats.goods[0].output, to_units(output));
+            assert_eq!(stats.goods[0].sales, to_units(sales));
+            assert_eq!(stats.goods[0].price, revenue as f64 / to_units(sales));
+        }
+    }
+
+    #[test]
+    fn groups_cover_everyone() {
+        let mut world = World::new(crate::config::default_config()).unwrap();
+        for _ in 0..3 * DAYS_PER_MONTH {
+            world.step().unwrap();
+        }
+        let stats = world.stats();
+        let bots = world.bots.len() as u32;
+        assert_eq!(stats.goods.iter().map(|g| g.workers + g.trainees).sum::<u32>(), bots);
+        assert_eq!(stats.resolve_groups.iter().map(|g| g.bots).sum::<u32>(), bots);
+        assert!(stats.resolve_groups.iter().all(|g| g.bots > 150), "решимость распределена равномерно");
+        let money: f64 = stats.resolve_groups.iter().map(|g| g.money * f64::from(g.bots)).sum();
+        assert!((money / stats.money_supply as f64 - 1.0).abs() < 1e-9);
     }
 }

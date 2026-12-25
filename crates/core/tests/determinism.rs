@@ -26,17 +26,24 @@ fn seed_changes_world() {
     assert_ne!(World::new(config).unwrap().fingerprint(), default_world().fingerprint());
 }
 
+/// Копируем посреди месяца, когда часть ботов уже учится новой профессии.
 #[test]
 fn fork_and_saved_state_continue_identically() {
-    let mut original = default_world();
-    live(&mut original, 10);
-    let mut fork = original.clone();
-    let mut restored: World = serde_json::from_str(&serde_json::to_string(&original).unwrap()).unwrap();
-    for world in [&mut original, &mut fork, &mut restored] {
-        live(world, 50);
+    for seed in 1..4 {
+        let config = WorldConfig { seed, ..default_world().config().clone() };
+        let mut original = World::new(config).unwrap();
+        live(&mut original, 100);
+        let trainees: u32 = original.stats().goods.iter().map(|good| good.trainees).sum();
+        assert!(trainees > 0);
+        let mut fork = original.clone();
+        let mut restored: World = serde_json::from_str(&serde_json::to_string(&original).unwrap()).unwrap();
+        for world in [&mut original, &mut fork, &mut restored] {
+            live(world, 100);
+        }
+        assert_eq!(original.fingerprint(), fork.fingerprint());
+        assert_eq!(original.fingerprint(), restored.fingerprint());
+        assert_eq!(original.stats(), restored.stats());
     }
-    assert_eq!(original.fingerprint(), fork.fingerprint());
-    assert_eq!(original.fingerprint(), restored.fingerprint());
 }
 
 /// Тот же файл проверяет `web/src/simulation.test.ts`: консоль и браузер обязаны совпасть.
@@ -60,7 +67,7 @@ fn bad_configs_are_rejected() {
     assert!(WorldConfig::from_toml(&good.replace("population = 1000", "population = 0")).is_err());
     assert!(WorldConfig::from_toml(&good.replace("mean = ", "mean = -")).is_err());
     assert!(WorldConfig::from_toml(&good.replace("mean = 1.0", "mean = nan")).is_err());
-    assert!(WorldConfig::from_toml(&good.replace("initial_share = 0.35", "initial_share = 0.5")).is_err());
+    assert!(WorldConfig::from_toml(&good.replace("initial_share = 0.35", "initial_share = 0.9")).is_err());
 }
 
 #[test]

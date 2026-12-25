@@ -7,26 +7,36 @@ use crate::{Good, SimError, World};
 pub(crate) const NEEDS: [Good; 2] = [Good::Food, Good::Clothes];
 
 impl World {
-    /// Производитель сначала берёт свой товар, а продаёт остальное.
+    /// Производитель сначала берёт свой товар, в том числе остатки от прошлой профессии,
+    /// а продаёт остальное.
     pub(crate) fn take_own_goods(&mut self) -> Result<(), SimError> {
         for bot in 0..self.bots.len() {
-            for good in NEEDS {
-                let qty = self.wanted(good, bot).min(self.goods.shop(good, bot));
-                self.take_own(good, bot, qty)?;
-            }
-            if self.bots.profession[bot] == Good::Tools {
-                let profitable = self.profitable_tools(bot, self.price(Good::Tools, bot));
-                let qty = profitable.min(self.goods.shop(Good::Tools, bot));
-                self.take_own(Good::Tools, bot, qty)?;
+            for good in Good::ALL {
+                if self.goods.shop(good, bot) > 0 {
+                    self.take_own(good, bot)?;
+                }
             }
         }
         Ok(())
     }
 
-    /// Свой товар – тоже доход, иначе профессия фермера казалась бы беднее, чем она есть.
-    fn take_own(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), SimError> {
-        self.bots.income_today[bot] += to_units(qty) * self.price(good, bot);
+    fn take_own(&mut self, good: Good, bot: usize) -> Result<(), SimError> {
+        let price = self.market_price[good as usize];
+        let affordable = to_qty(self.money(bot) as f64 * self.spending_share(good, bot) / price);
+        let wanted = match good {
+            Good::Food => self.wanted(good, bot),
+            // Одежду и инструменты бот берёт на ту же сумму, что потратил бы на рынке.
+            // Иначе голодный портной складывал бы всё в гардероб и оставался без денег на еду.
+            Good::Clothes => self.wanted(good, bot).min(affordable),
+            Good::Tools => self.profitable_tools(bot, price).min(affordable),
+        };
+        let qty = wanted.min(self.goods.shop(good, bot));
         self.goods.hand_over(good, bot, bot, qty)?;
+        if good != Good::Tools {
+            // Свой товар – тоже доход, иначе фермер казался бы беднее, чем он есть.
+            // Инструменты – вложение: прокормиться ими нельзя.
+            self.bots.income_today[bot] += to_units(qty) * price;
+        }
         Ok(())
     }
 
@@ -148,5 +158,22 @@ mod tests {
         let config = &world.config.consumption;
         assert_eq!(world.goods.own(Good::Food, farmer), to_qty(config.food_per_day * config.food_stock_days));
         assert_eq!(world.wanted(Good::Food, farmer), 0);
+    }
+
+    /// Иначе бот без денег складывал бы всю одежду в гардероб и голодал.
+    #[test]
+    fn poor_tailor_sells_clothes_and_rich_one_keeps_some() {
+        let kept = |money: i64| {
+            let mut world = world(money, 0);
+            let tailor = world.bots.profession.iter().position(|&p| p == Good::Clothes).unwrap();
+            world.goods.produce(Good::Clothes, tailor, 100 * UNIT).unwrap();
+            world.take_own_goods().unwrap();
+            (world.goods.own(Good::Clothes, tailor), world.bots.income_today[tailor])
+        };
+        assert_eq!(kept(0), (0, 0.0));
+        let (qty, income) = kept(10_000_000);
+        assert!(qty > 0);
+        let budget = 10_000_000.0 * default_config().market.clothes_share;
+        assert!((income / budget - 1.0).abs() < 0.01, "взял на {income}, бюджет {budget}");
     }
 }

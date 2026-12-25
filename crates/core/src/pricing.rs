@@ -49,8 +49,9 @@ impl World {
     pub(crate) fn update_prices(&mut self, earnings: &[Option<Earnings>; Good::COUNT]) {
         for bot in 0..self.bots.len() {
             for good in Good::ALL {
-                let unsold = &mut self.bots.unsold_days[good as usize][bot];
-                *unsold = if self.goods.shop(good, bot) == 0 { 0 } else { *unsold + 1 };
+                let lies_unsold = self.goods.shop(good, bot) > 0 && !self.bots.sold_today[good as usize][bot];
+                let days = &mut self.bots.unsold_days[good as usize][bot];
+                *days = if lies_unsold { *days + 1 } else { 0 };
             }
             for good in Good::ALL {
                 if good != self.bots.profession[bot] {
@@ -59,7 +60,8 @@ impl World {
                         let price = self.price(good, bot) * (1.0 - self.config.pricing.max_step);
                         self.bots.price[good as usize][bot] = price.max(MIN_PRICE);
                     }
-                } else if !self.is_training(bot) {
+                } else if self.goods.shop(good, bot) > 0 || self.bots.sold_today[good as usize][bot] {
+                    // Если продавать было нечего, покупатели ничего о цене не сказали.
                     self.bots.price[good as usize][bot] = self.revised_price(bot, earnings);
                 }
             }
@@ -158,6 +160,34 @@ mod tests {
         assert!(change(&world(0.0), None) > 1.0);
         assert!((change(&world(target), None) - 1.0).abs() < 0.001);
         assert!(change(&world(target * 2.0), None) < 1.0);
+    }
+
+    /// Иначе бот, который всё забирает себе, поднимал бы цену без единого покупателя.
+    #[test]
+    fn price_stays_when_there_was_nothing_to_sell() {
+        let mut world = world(0.0);
+        let good = world.bots.profession[0];
+        let before = world.price(good, 0);
+        let earnings = world.earnings();
+        world.update_prices(&earnings);
+        assert_eq!(world.price(good, 0), before);
+
+        world.bots.sold_today[good as usize][0] = true;
+        world.update_prices(&earnings);
+        assert!(world.price(good, 0) > before, "всё распродано");
+    }
+
+    #[test]
+    fn unsold_days_count_from_last_sale() {
+        let mut world = world(5.0);
+        let good = world.bots.profession[0];
+        let earnings = world.earnings();
+        world.update_prices(&earnings);
+        world.update_prices(&earnings);
+        assert_eq!(world.bots.unsold_days[good as usize][0], 2);
+        world.bots.sold_today[good as usize][0] = true;
+        world.update_prices(&earnings);
+        assert_eq!(world.bots.unsold_days[good as usize][0], 0);
     }
 
     #[test]

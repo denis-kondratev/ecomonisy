@@ -13,6 +13,13 @@ pub(crate) struct Sales {
     pub revenue: Money,
 }
 
+impl Sales {
+    /// Средняя цена единицы. `None` – продаж не было.
+    pub fn average_price(self) -> Option<f64> {
+        (self.qty > 0).then(|| self.revenue as f64 / to_units(self.qty))
+    }
+}
+
 /// Торговый день: кто продаёт и что видит текущий покупатель.
 struct Fair {
     sellers: [Vec<usize>; Good::COUNT],
@@ -23,6 +30,7 @@ struct Fair {
 impl World {
     pub(crate) fn trade(&mut self) -> Result<(), SimError> {
         self.sales_today = Default::default();
+        self.bots.sold_today.iter_mut().for_each(|sold| sold.fill(false));
         let bots = self.bots.len();
         let mut fair = Fair {
             sellers: Good::ALL.map(|good| (0..bots).filter(|&bot| self.goods.shop(good, bot) > 0).collect()),
@@ -34,9 +42,8 @@ impl World {
             self.invest_in_tools(buyer, &mut fair, &mut rng)?;
         }
         for good in Good::ALL {
-            let sales = self.sales_today[good as usize];
-            if sales.qty > 0 {
-                self.market_price[good as usize] = sales.revenue as f64 / to_units(sales.qty);
+            if let Some(price) = self.sales_today[good as usize].average_price() {
+                self.market_price[good as usize] = price;
             }
         }
         Ok(())
@@ -75,7 +82,7 @@ impl World {
 
     /// Инструменты – вложение: бот докупает их, пока они окупаются за заданный срок.
     fn invest_in_tools(&mut self, buyer: usize, fair: &mut Fair, rng: &mut Rng) -> Result<(), SimError> {
-        // Даже по самой низкой цене на рынке бот, который не работал, ничего не купит.
+        // Кто сегодня не работал, тому инструменты не окупятся ни по какой цене.
         if self.bots.labor[buyer] == 0.0 {
             return Ok(());
         }
@@ -127,7 +134,7 @@ impl World {
     }
 
     /// Наибольшая доля денег, которую бот потратит на товар за день.
-    fn spending_share(&self, good: Good, bot: usize) -> f64 {
+    pub(crate) fn spending_share(&self, good: Good, bot: usize) -> f64 {
         let market = &self.config.market;
         match good {
             Good::Food => {
@@ -189,7 +196,7 @@ impl World {
             sales.qty += qty;
             sales.revenue += cost;
             self.bots.income_today[seller] += cost as f64;
-            self.bots.unsold_days[good as usize][seller] = 0;
+            self.bots.sold_today[good as usize][seller] = true;
             wanted -= qty;
             budget -= cost;
         }
