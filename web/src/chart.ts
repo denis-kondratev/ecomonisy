@@ -13,6 +13,8 @@ export interface Series {
   /** Название линии, а если она на графике одна – единица измерения. */
   name: string;
   color: string;
+  /** Вспомогательная линия. */
+  thin?: boolean;
   /** `null` – в начальном мире показателя ещё нет. */
   value: (stats: Stats) => number | null;
 }
@@ -23,8 +25,12 @@ export interface ChartOptions {
   format: (value: number) => string;
   axisFormat: (value: number) => string;
   height: number;
-  /** Верх шкалы, пока значения его не превысят. Низ всегда ноль. */
+  /** Верх шкалы, пока значения его не превысят. Низ – ноль, если шкала не подогнана под данные. */
   minTop: number;
+  /** Подогнать шкалу под данные: для разброса, который от нуля не разглядеть. */
+  fit?: boolean;
+  /** Закрасить промежуток между первой и последней линиями. */
+  bandFill?: string;
 }
 
 /** График по месяцам. Под курсором все графики показывают значения одного и того же месяца. */
@@ -72,7 +78,12 @@ export class MonthlyChart {
         },
         scales: {
           x: { time: false, range: () => this.monthRange() },
-          y: { range: (_, _min, max) => [0, Math.max((max ?? 0) * 1.1, options.minTop)] },
+          y: {
+            range: (_, min, max) =>
+              options.fit && min != null && max != null
+                ? [min * 0.97, max * 1.03]
+                : [0, Math.max((max ?? 0) * 1.1, options.minTop)],
+          },
         },
         axes: [
           {
@@ -91,13 +102,16 @@ export class MonthlyChart {
         ],
         series: [
           {},
-          ...options.series.map(({ name, color }) => ({
+          ...options.series.map(({ name, color, thin }) => ({
             label: name,
             stroke: color,
-            width: 2,
+            width: thin ? 1 : 2,
             points: { show: false },
           })),
         ],
+        ...(options.bandFill && {
+          bands: [{ series: [1, options.series.length], fill: options.bandFill }],
+        }),
         hooks: { setCursor: [() => this.showReadout()] },
       },
       [[], ...options.series.map(() => [])],

@@ -9,6 +9,13 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
     value: (stats: Stats) => twoDigits(stats.goods[i]?.price ?? 0),
   })),
   ...GOODS.map(({ name }, i) => ({
+    title: `${name}: цена у дешёвых и дорогих 10%`,
+    value: (stats: Stats) => {
+      const asked = stats.goods[i]?.asked;
+      return asked ? `${twoDigits(asked.low)} – ${twoDigits(asked.high)}` : "–";
+    },
+  })),
+  ...GOODS.map(({ name }, i) => ({
     title: `${name}: выпуск`,
     value: (stats: Stats) => whole(stats.goods[i]?.output ?? 0),
   })),

@@ -1,9 +1,9 @@
 import { MonthlyChart, type Series } from "./chart";
 import { create, section } from "./dom";
-import { GOODS, type Stats, TRAINING, traineeCount } from "./economy";
+import { GOODS, type PriceSpread, type Stats, TRAINING, traineeCount } from "./economy";
 import { compact, percent, twoDigits, whole } from "./format";
-import { ResolveComparison } from "./resolve";
 import { MonthTable } from "./table";
+import { TraitComparison } from "./traits";
 
 /** Показатели всего мира не должны выглядеть как один из товаров. */
 const NEUTRAL = "#d5dae0";
@@ -12,7 +12,7 @@ const SMALL = 120;
 /** Все графики справа от мира. */
 export class Dashboard {
   private readonly charts: MonthlyChart[];
-  private readonly resolve: ResolveComparison;
+  private readonly traits: TraitComparison;
   private readonly table: MonthTable;
   private readonly period: HTMLSelectElement;
   private history: Stats[] = [];
@@ -37,6 +37,11 @@ export class Dashboard {
     const prices = add(
       "Цены",
       "Средняя цена единицы товара за месяц, в монетах. У каждого товара своя шкала.",
+    );
+    const spread = add(
+      "Насколько продавцы расходятся в цене",
+      "Каждый продавец ищет цену сам. Самые дешёвые 10% продавцов просят не больше нижней линии, самые дорогие " +
+        "10% – не меньше верхней, жирная линия делит всех пополам. Шкала начинается не с нуля.",
     );
     const output = add(
       "Выпуск",
@@ -66,6 +71,30 @@ export class Dashboard {
             minTop: 0,
           }),
       );
+    // Самые дешёвые и самые дорогие – того же цвета, но бледнее: это один товар.
+    const asked = (name: string, color: string, i: number, key: keyof PriceSpread) => ({
+      name,
+      color,
+      thin: key !== "median",
+      value: ({ day, goods }: Stats) => (day === 0 ? null : (goods[i]?.asked?.[key] ?? null)),
+    });
+    const spreads = GOODS.map(
+      ({ name, color }, i) =>
+        new MonthlyChart(spread, {
+          title: name,
+          series: [
+            asked("дорогие", `${color}b0`, i, "high"),
+            asked("середина", color, i, "median"),
+            asked("дешёвые", `${color}b0`, i, "low"),
+          ],
+          format: twoDigits,
+          axisFormat: compact,
+          height: SMALL,
+          minTop: 0,
+          fit: true,
+          bandFill: `${color}38`,
+        }),
+    );
     const share = (title: string, unit: string, minTop: number, value: Series["value"]) =>
       new MonthlyChart(people, {
         title,
@@ -93,6 +122,7 @@ export class Dashboard {
         minTop: 0,
       }),
       ...perGood(prices, "price"),
+      ...spreads,
       ...perGood(output, "output"),
       share("Голодают", "ботов", 0.05, ({ day, hungryShare }) => (day === 0 ? null : hungryShare)),
       new MonthlyChart(people, {
@@ -105,7 +135,7 @@ export class Dashboard {
       }),
       share("Доля денег у богатых 10%", "всех денег", 0.5, ({ top10Share }) => top10Share),
     ];
-    this.resolve = new ResolveComparison(container);
+    this.traits = new TraitComparison(container);
     this.table = new MonthTable(container);
     this.update([start]);
   }
@@ -115,7 +145,7 @@ export class Dashboard {
     this.history = history;
     this.updateCharts();
     const months = history.slice(1);
-    this.resolve.update(months);
+    this.traits.update(months);
     this.table.update(months);
   }
 

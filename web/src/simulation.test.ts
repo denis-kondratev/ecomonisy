@@ -45,10 +45,15 @@ test("показатели переведены в монеты и сходят�
   expect(start.money).toBe(core.money_supply / 100);
   // Цена первого дня – из настроек: 250 минимальных единиц.
   expect(start.goods[0]?.price).toBe(core.goods[0].price / 100);
-  const bots = start.resolveGroups.reduce((sum, group) => sum + group.bots, 0);
-  const money = start.resolveGroups.reduce((sum, group) => sum + group.money * group.bots, 0);
-  expect(bots).toBe(simulation.botProfessions().length);
-  expect(money).toBeCloseTo(start.money, 3);
+  for (const groups of [start.traits.resolve, start.traits.ambition]) {
+    const bots = groups.reduce((sum, group) => sum + group.bots, 0);
+    const money = groups.reduce((sum, group) => sum + group.money * group.bots, 0);
+    expect(bots).toBe(simulation.botProfessions().length);
+    expect(money).toBeCloseTo(start.money, 3);
+  }
+  // На старте все фермеры просят одну цену, а одежду ещё никто не делает.
+  expect(start.goods[0]?.asked).toEqual({ low: 2.5, median: 2.5, high: 2.5 });
+  expect(start.goods[1]?.asked).toBeNull();
 });
 
 test("профессии и ученики у ботов те же, что в показателях", () => {
@@ -89,7 +94,15 @@ test("без запаса времени проживается ровно од�
   expect(simulation.day).toBe(1);
 });
 
-test("группы решимости сводятся за последний год, а переходы – за всё время", () => {
+test("группы сводятся за последний год по своей черте, а переходы – за всё время", () => {
+  const groups = (income: number, money: number) =>
+    Array.from({ length: 5 }, () => ({
+      bots: 200,
+      money,
+      income,
+      satisfaction: 0.5,
+      careerChanges: 1,
+    }));
   const month = (day: number, income: number): Stats => ({
     day,
     money: 0,
@@ -97,16 +110,12 @@ test("группы решимости сводятся за последний �
     top10Share: 0,
     hungryShare: 0,
     goods: [],
-    resolveGroups: Array.from({ length: 5 }, () => ({
-      bots: 200,
-      money: day,
-      income,
-      satisfaction: 0.5,
-      careerChanges: 1,
-    })),
+    traits: { resolve: groups(income, day), ambition: groups(2 * income, day) },
   });
   const months = Array.from({ length: 24 }, (_, i) => month((i + 1) * 30, i < 12 ? 100 : 7));
-  expect(summarizeGroups(months)[4]).toEqual({
+  expect(summarizeGroups(months, "ambition")[4]?.income).toBe(14);
+  expect(summarizeGroups(months, "resolve")[4]).toEqual({
+    bots: 200,
     income: 7,
     money: 720,
     satisfaction: 0.5,
