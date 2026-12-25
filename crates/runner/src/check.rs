@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Stats};
+use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats};
 
 use crate::{Run, WARMUP_DAYS};
 
@@ -15,6 +15,8 @@ const MAX_PRICE_RATIO: f64 = 5.0;
 const MAX_EMPTY_DAYS: u32 = 3 * DAYS_PER_MONTH;
 const MAX_HUNGRY_SHARE: f64 = 0.05;
 const MAX_DURATION: Duration = Duration::from_secs(5);
+const MIN_DRIFT: f64 = 0.70;
+const MAX_DRIFT: f64 = 1.40;
 
 pub struct Criterion {
     name: &'static str,
@@ -24,6 +26,7 @@ pub struct Criterion {
 }
 
 /// Каждый критерий должен выполняться на каждом seed, поэтому показываем худшее значение.
+/// Сорванный прогон не измерен до конца, поэтому с ним не выполнен ни один критерий.
 pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Criterion> {
     let runs: Vec<&Run> = results.iter().flatten().collect();
     let first_error = results.iter().find_map(|result| result.as_ref().err());
@@ -41,7 +44,13 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
     let empty = worst(&runs, f64::max, |run, good| f64::from(run.longest_empty[good as usize]));
     let hungry = runs.iter().map(|run| (hungry_share(run), run.seed)).max_by(|a, b| a.0.total_cmp(&b.0));
 
-    vec![
+    // Без последнего года после второго дрейфа не измерить ни на одном seed.
+    let drifts_measured = runs.iter().all(|run| last_day(run) >= WARMUP_DAYS + 2 * DAYS_PER_YEAR);
+    let drift_runs = if drifts_measured { runs.as_slice() } else { &[] };
+    let falling = worst(drift_runs, f64::min, price_drift);
+    let rising = worst(drift_runs, f64::max, price_drift);
+
+    let mut criteria = vec![
         Criterion {
             name: "Деньги и товары сходятся каждый день",
             threshold: "0 сбоев".into(),
@@ -87,9 +96,52 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
             name: "Скорость одного прогона",
             threshold: format!("< {} с", MAX_DURATION.as_secs()),
             measured: format!("{:.2} с", single_run.as_secs_f64()),
-            passed: single_run < MAX_DURATION && failures == 0,
+            passed: single_run < MAX_DURATION,
         },
-    ]
+        Criterion {
+            name: "Цены не дрейфуют: средняя за последний год к средней за 2-й год",
+            threshold: format!("от {MIN_DRIFT:.2} до {MAX_DRIFT:.2}"),
+            measured: if drifts_measured {
+                let show = |worst| describe(worst, |value| format!("{value:.2}"));
+                format!("от {} до {}", show(&falling), show(&rising))
+            } else {
+                "не измерить, нужно хотя бы 3 года".into()
+            },
+            passed: holds(&falling, |value| value >= MIN_DRIFT) && holds(&rising, |value| value <= MAX_DRIFT),
+        },
+    ];
+    if failures > 0 {
+        for criterion in &mut criteria[1..] {
+            criterion.passed = false;
+            criterion.measured += &format!(", но прогонов сорвано: {failures}");
+        }
+    }
+    criteria
+}
+
+/// Цена, которая упёрлась в нижнюю границу, рынком уже не управляется. Это подсказка, а не критерий.
+pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<String> {
+    let mut first_days: [Vec<(u32, u32)>; Good::COUNT] = Default::default();
+    for run in runs {
+        for good in Good::ALL {
+            // Малые покупки округляются вверх, поэтому средняя цена чуть выше самой границы.
+            let at_floor = |stats: &&Stats| stats.goods[good as usize].price < 2.0 * MIN_PRICE;
+            if let Some(stats) = run.history.iter().find(at_floor) {
+                first_days[good as usize].push((stats.day, run.seed));
+            }
+        }
+    }
+    let found = Good::ALL.into_iter().zip(first_days);
+    found
+        .filter_map(|(good, days)| {
+            let (day, seed) = days.iter().min()?;
+            Some(format!(
+                "Внимание: цена {} упала до нижней границы, таких прогонов {}, раньше всех – день {day}, seed {seed}",
+                good.key(),
+                days.len()
+            ))
+        })
+        .collect()
 }
 
 pub fn print(criteria: &[Criterion]) {
@@ -149,6 +201,19 @@ fn ratios(run: &Run, value: impl Fn(&Stats) -> f64) -> impl Iterator<Item = f64>
     measured(run).map(move |stats| if base > 0.0 { value(stats) / base } else { 0.0 })
 }
 
+fn last_day(run: &Run) -> u32 {
+    run.history.last().map_or(0, |stats| stats.day)
+}
+
+/// Средняя цена последнего года, делённая на среднюю второго.
+fn price_drift(run: &Run, good: Good) -> f64 {
+    let year_ending = |end: u32| {
+        let months = run.history.iter().filter(move |s| s.day > end - DAYS_PER_YEAR && s.day <= end);
+        mean(months.map(|stats| stats.goods[good as usize].price))
+    };
+    year_ending(last_day(run)) / year_ending(WARMUP_DAYS + DAYS_PER_YEAR)
+}
+
 fn hungry_share(run: &Run) -> f64 {
     mean(measured(run).map(|stats| stats.hungry_share))
 }
@@ -184,7 +249,7 @@ mod tests {
         run.history[30].goods[1].sales = 2.0;
         run.history[30].goods[1].price = 20.0;
         run.history[31].goods[1].price = 500.0;
-        assert_eq!(verdicts(run), [true; 6]);
+        assert_eq!(verdicts(run), [true; 7]);
     }
 
     #[test]
@@ -192,7 +257,7 @@ mod tests {
         let failed_only = |index: usize, change: fn(&mut Run)| {
             let mut run = good_run();
             change(&mut run);
-            let expected: Vec<bool> = (0..6).map(|i| i != index).collect();
+            let expected: Vec<bool> = (0..7).map(|i| i != index).collect();
             assert_eq!(verdicts(run), expected);
         };
         failed_only(1, |run| run.history[30].goods[0].sales = 1.9);
@@ -203,6 +268,42 @@ mod tests {
         failed_only(4, |run| run.history.iter_mut().for_each(|stats| stats.hungry_share = 0.051));
     }
 
+    /// Критерий 3 сравнивает цену со вторым годом в пять раз грубее и такого спада не видит.
+    #[test]
+    fn slow_drift_fails_only_the_drift_criterion() {
+        let last_year_price = |price: f64| {
+            let mut run = good_run();
+            run.history[25..].iter_mut().for_each(|stats| stats.goods[1].price = price);
+            verdicts(run)
+        };
+        let drifted = [true, true, true, true, true, true, false];
+        assert_eq!(last_year_price(70.0), [true; 7]);
+        assert_eq!(last_year_price(69.0), drifted);
+        assert_eq!(last_year_price(140.0), [true; 7]);
+        assert_eq!(last_year_price(141.0), drifted);
+    }
+
+    #[test]
+    fn drift_needs_a_year_after_the_second() {
+        let mut run = good_run();
+        run.history.truncate(36);
+        let criteria = evaluate(&[Ok(run)], Duration::from_secs(4));
+        assert!(!criteria[6].passed);
+        assert!(criteria[6].measured.contains("не измерить"));
+        assert!(criteria[..6].iter().all(|criterion| criterion.passed));
+    }
+
+    #[test]
+    fn price_on_the_floor_gives_a_warning() {
+        let warnings = |run: Run| price_floor_warnings([good_run(), run].iter());
+        assert!(warnings(good_run()).is_empty());
+        let mut run = good_run();
+        run.history[4].goods[2].price = MIN_PRICE;
+        let found = warnings(run);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("tools") && found[0].contains("день 120"), "{found:?}");
+    }
+
     #[test]
     fn warmup_is_ignored() {
         let mut run = good_run();
@@ -210,14 +311,14 @@ mod tests {
             stats.hungry_share = 1.0;
             stats.goods = Default::default();
         }
-        assert_eq!(verdicts(run), [true; 6]);
+        assert_eq!(verdicts(run), [true; 7]);
     }
 
     #[test]
     fn crash_and_slowness_fail() {
         let results = [Ok(good_run()), Err("seed 8, день 5: деньги не сходятся".to_string())];
         let criteria = evaluate(&results, Duration::from_secs(4));
-        assert!(!criteria[0].passed);
+        assert!(criteria.iter().all(|criterion| !criterion.passed), "сорванный прогон не измерен");
         assert!(criteria[0].measured.contains("день 5"));
         assert!(!evaluate(&[Ok(good_run())], Duration::from_secs(5))[5].passed);
         assert!(evaluate(&[Err("сбой".into())], Duration::ZERO).iter().all(|c| !c.passed));

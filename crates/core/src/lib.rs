@@ -19,5 +19,6 @@ pub use config::{ConfigError, WorldConfig};
 pub use error::SimError;
 pub use goods::{Good, Goods, GoodsError, Qty};
 pub use ledger::{AccountId, Ledger, LedgerError, Money};
+pub use pricing::MIN_PRICE;
 pub use stats::{GoodStats, RESOLVE_GROUPS, ResolveStats, Stats};
 pub use world::{DAYS_PER_MONTH, DAYS_PER_YEAR, World};

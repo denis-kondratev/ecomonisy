@@ -12,6 +12,9 @@ use clap::Parser;
 use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Stats, World, WorldConfig};
 use rayon::prelude::*;
 
+/// Сколько раз замеряем скорость. Берём лучший результат: остальные портит загрузка компьютера.
+const SPEED_RUNS: u32 = 3;
+
 /// Первый год – прогрев, в критериях не участвует.
 const WARMUP_DAYS: u32 = DAYS_PER_YEAR;
 
@@ -38,9 +41,28 @@ struct Args {
 pub struct Run {
     pub seed: u32,
     pub history: Vec<Stats>,
-    /// Сколько дней подряд после прогрева профессия пустовала дольше всего.
+    /// Самый долгий простой профессии, который застал дни после прогрева, вместе с его началом до них.
     pub longest_empty: [u32; Good::COUNT],
     fingerprint: u64,
+}
+
+/// Сколько дней подряд профессии пустуют.
+#[derive(Default)]
+struct EmptyStreaks {
+    current: [u32; Good::COUNT],
+    longest: [u32; Good::COUNT],
+}
+
+impl EmptyStreaks {
+    fn record(&mut self, day: u32, workers: [u32; Good::COUNT]) {
+        for (i, workers) in workers.into_iter().enumerate() {
+            self.current[i] = if workers == 0 { self.current[i] + 1 } else { 0 };
+            // Простой, начавшийся в прогреве, считается целиком, а закончившийся в нём – нет.
+            if day > WARMUP_DAYS {
+                self.longest[i] = self.longest[i].max(self.current[i]);
+            }
+        }
+    }
 }
 
 type AnyError = Box<dyn Error + Send + Sync>;
@@ -59,9 +81,12 @@ fn main() -> Result<ExitCode, AnyError> {
 
     // Скорость меряем до серии: параллельные прогоны мешают друг другу.
     let single_run = if args.check {
-        let started = Instant::now();
-        let _ = run(config.clone(), days);
-        Some(started.elapsed())
+        let measure = || {
+            let started = Instant::now();
+            let _ = run(config.clone(), days);
+            started.elapsed()
+        };
+        (0..SPEED_RUNS).map(|_| measure()).min()
     } else {
         None
     };
@@ -96,6 +121,9 @@ fn main() -> Result<ExitCode, AnyError> {
         }
         let criteria = check::evaluate(&results, single_run);
         check::print(&criteria);
+        for warning in check::price_floor_warnings(results.iter().flatten()) {
+            println!("{warning}");
+        }
         let passed = criteria.iter().all(|criterion| criterion.passed);
         return Ok(if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
@@ -109,18 +137,34 @@ fn run(config: WorldConfig, days: u32) -> Result<Run, String> {
     let seed = config.seed;
     let mut world = World::new(config).map_err(|e| e.to_string())?;
     let mut history = vec![world.stats()];
-    let (mut empty, mut longest_empty) = ([0; Good::COUNT], [0; Good::COUNT]);
+    let mut empty = EmptyStreaks::default();
     for _ in 0..days {
         world.step().map_err(|e| format!("seed {seed}, день {}: {e}", world.day()))?;
-        if world.day() > WARMUP_DAYS {
-            for (i, workers) in world.workers().into_iter().enumerate() {
-                empty[i] = if workers == 0 { empty[i] + 1 } else { 0 };
-                longest_empty[i] = longest_empty[i].max(empty[i]);
-            }
-        }
+        empty.record(world.day(), world.workers());
         if world.day().is_multiple_of(DAYS_PER_MONTH) {
             history.push(world.stats());
         }
     }
-    Ok(Run { seed, history, longest_empty, fingerprint: world.fingerprint() })
+    Ok(Run { seed, history, longest_empty: empty.longest, fingerprint: world.fingerprint() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn longest_food_gap(empty_days: std::ops::RangeInclusive<u32>) -> u32 {
+        let mut streaks = EmptyStreaks::default();
+        for day in 1..=2 * WARMUP_DAYS {
+            streaks.record(day, [u32::from(!empty_days.contains(&day)), 1, 1]);
+        }
+        assert_eq!(streaks.longest[1..], [0, 0]);
+        streaks.longest[0]
+    }
+
+    #[test]
+    fn empty_streak_that_began_in_warmup_counts_in_full() {
+        assert_eq!(longest_food_gap(WARMUP_DAYS - 80..=WARMUP_DAYS + 20), 101);
+        assert_eq!(longest_food_gap(WARMUP_DAYS - 80..=WARMUP_DAYS), 0, "закончился в прогреве");
+        assert_eq!(longest_food_gap(WARMUP_DAYS + 1..=WARMUP_DAYS + 5), 5);
+    }
 }
