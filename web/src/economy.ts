@@ -13,6 +13,9 @@ export const GOODS = [
   { name: "Телефоны", worker: "Мастера по телефонам", color: "#d9a514" },
 ] as const;
 
+/** Номер телефонов в `GOODS`. */
+export const PHONES = 4;
+
 export const TRAINING = { name: "Учатся", color: "#8b939e" } as const;
 
 /** Черты характера, по которым ядро делит ботов на пять групп. Группы – от слабой черты к сильной. */
@@ -28,6 +31,19 @@ export const TRAITS = {
       "Амбициозность – сколько боту нужно для довольства. Скромному хватает еды и немного сверху, " +
       "амбициозному почти всегда мало, и он охотнее уходит туда, где платят больше.",
     groups: ["Очень скромные", "Скромные", "Средние", "Амбициозные", "Очень амбициозные"],
+  },
+  envy: {
+    name: "Завистливость",
+    hint:
+      "Завистливость – насколько боту хочется не отстать от знакомых. Чем больше знакомых с телефоном, " +
+      "тем сильнее завистливый хочет такой же.",
+    groups: [
+      "Совсем независтливые",
+      "Независтливые",
+      "Средние",
+      "Завистливые",
+      "Очень завистливые",
+    ],
   },
 } as const;
 
@@ -60,6 +76,8 @@ export interface TraitStats {
   income: number;
   /** От 0 до 1. */
   satisfaction: number;
+  /** Ботов с работающим телефоном. */
+  phoneOwners: number;
   /** Переходов всей группы за месяц. */
   careerChanges: number;
 }
@@ -71,6 +89,8 @@ export interface Stats {
   gini: number;
   top10Share: number;
   hungryShare: number;
+  /** Доля ботов с работающим телефоном. `null` – телефонов в мире ещё нет. */
+  phoneShare: number | null;
   goods: GoodStats[];
   traits: Record<Trait, TraitStats[]>;
 }
@@ -80,6 +100,7 @@ interface CoreTraitStats {
   money: number;
   income: number;
   satisfaction: number;
+  phone_owners: number;
   career_changes: number;
 }
 
@@ -90,6 +111,7 @@ interface CoreStats {
   money_gini: number;
   top10_money_share: number;
   hungry_share: number;
+  phone_owners: number;
   goods: {
     price: number | null;
     asked: PriceSpread | null;
@@ -99,6 +121,7 @@ interface CoreStats {
   }[];
   resolve_groups: CoreTraitStats[];
   ambition_groups: CoreTraitStats[];
+  envy_groups: CoreTraitStats[];
 }
 
 const readGroup = (group: CoreTraitStats): TraitStats => ({
@@ -106,6 +129,7 @@ const readGroup = (group: CoreTraitStats): TraitStats => ({
   money: group.money / MINOR_UNITS,
   income: group.income / MINOR_UNITS,
   satisfaction: group.satisfaction,
+  phoneOwners: group.phone_owners,
   careerChanges: group.career_changes,
 });
 
@@ -117,12 +141,15 @@ const readSpread = ({ low, median, high }: PriceSpread): PriceSpread => ({
 
 export function readStats(simulation: Simulation): Stats {
   const core: CoreStats = JSON.parse(simulation.statsJson());
+  const population = core.resolve_groups.reduce((sum, { bots }) => sum + bots, 0);
+  const phonesExist = core.goods[PHONES]?.price != null;
   return {
     day: core.day,
     money: core.money_supply / MINOR_UNITS,
     gini: core.money_gini,
     top10Share: core.top10_money_share,
     hungryShare: core.hungry_share,
+    phoneShare: phonesExist ? core.phone_owners / population : null,
     goods: core.goods.map(({ price, asked, output, workers, trainees }) => ({
       price: price === null ? null : price / MINOR_UNITS,
       asked: asked && readSpread(asked),
@@ -133,6 +160,7 @@ export function readStats(simulation: Simulation): Stats {
     traits: {
       resolve: core.resolve_groups.map(readGroup),
       ambition: core.ambition_groups.map(readGroup),
+      envy: core.envy_groups.map(readGroup),
     },
   };
 }
@@ -169,6 +197,8 @@ export interface GroupSummary {
   money: number;
   /** Средняя удовлетворённость за последний год, от 0 до 1. */
   satisfaction: number;
+  /** Доля группы с работающим телефоном на конец последнего месяца. */
+  phoneShare: number;
   /** Переходов на 100 ботов с начала мира. */
   changesPer100: number;
 }
@@ -185,6 +215,7 @@ export function summarizeGroups(months: Stats[], trait: Trait): GroupSummary[] {
       income: sum(lastYear, "income") / lastYear.length,
       money: sum(lastYear.slice(-1), "money"),
       satisfaction: sum(lastYear, "satisfaction") / lastYear.length,
+      phoneShare: sum(lastYear.slice(-1), "phoneOwners") / Math.max(bots, 1),
       changesPer100: (sum(months, "careerChanges") / Math.max(bots, 1)) * 100,
     };
   });

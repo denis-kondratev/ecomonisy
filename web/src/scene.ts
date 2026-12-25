@@ -12,15 +12,19 @@ import {
   WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { GOODS, TRAINING } from "./economy";
 
 const SPACING = 1.6;
 /** При таких пропорциях и угле обзора мир помещается целиком. */
 const FULL_ASPECT = 1.3;
 const FULL_FOV = 52;
-const TRAINING_HEIGHT = 0.35;
-const PROFESSION_COLORS = GOODS.map(({ color }) => new Color(color));
-const TRAINING_COLOR = new Color(TRAINING.color);
+const LOW_HEIGHT = 0.35;
+
+/** Чем бот отличается на карте. */
+export interface Kind {
+  color: string;
+  /** Низкий кубик видно и без различения цветов. */
+  low?: boolean;
+}
 
 /** Показывает ботов кубиками. Только читает снимки ядра и ничего не решает. */
 export class WorldScene {
@@ -70,16 +74,17 @@ export class WorldScene {
     }).observe(container);
   }
 
-  /** Цвет – профессия. Ученики серые и низкие, чтобы их было видно и без различения цветов. */
-  update(professions: Uint8Array, training: Uint8Array): void {
+  /** `bots` – номер вида каждого бота в списке `kinds`. */
+  update(bots: Uint8Array, kinds: readonly Kind[]): void {
     const matrix = new Matrix4();
-    professions.forEach((profession, i) => {
-      const height = training[i] ? TRAINING_HEIGHT : 1;
+    const colors = kinds.map(({ color }) => new Color(color));
+    bots.forEach((kind, i) => {
+      const height = kinds[kind]?.low ? LOW_HEIGHT : 1;
       const x = ((i % this.side) - (this.side - 1) / 2) * SPACING;
       const z = (Math.floor(i / this.side) - (this.side - 1) / 2) * SPACING;
       this.bots.setMatrixAt(i, matrix.makeScale(1, height, 1).setPosition(x, height / 2, z));
-      const color = training[i] ? TRAINING_COLOR : PROFESSION_COLORS[profession];
-      this.bots.setColorAt(i, color ?? TRAINING_COLOR);
+      const color = colors[kind];
+      if (color) this.bots.setColorAt(i, color);
     });
     this.bots.instanceMatrix.needsUpdate = true;
     if (this.bots.instanceColor) this.bots.instanceColor.needsUpdate = true;

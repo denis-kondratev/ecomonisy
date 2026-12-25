@@ -1,6 +1,15 @@
 import { MonthlyChart, type Series } from "./chart";
 import { create, section } from "./dom";
-import { GOODS, type PriceSpread, type Stats, TRAINING, traineeCount } from "./economy";
+import {
+  GOODS,
+  PHONES,
+  type PriceSpread,
+  type Stats,
+  TRAINING,
+  TRAITS,
+  type Trait,
+  traineeCount,
+} from "./economy";
 import { compact, percent, twoDigits, whole } from "./format";
 import { MonthTable } from "./table";
 import { TraitComparison } from "./traits";
@@ -8,6 +17,8 @@ import { TraitComparison } from "./traits";
 /** Показатели всего мира не должны выглядеть как один из товаров. */
 const NEUTRAL = "#d5dae0";
 const SMALL = 120;
+/** Группы от слабой черты к сильной: чем сильнее черта, тем светлее линия. */
+const GROUP_COLORS = ["#6b5310", "#977414", "#c39518", "#ecbf45", "#fff0c2"];
 
 /** Все графики справа от мира. */
 export class Dashboard {
@@ -34,6 +45,13 @@ export class Dashboard {
 
     const professions = add("Кто кем работает", "Число ботов в каждой профессии на конец месяца.");
     professions.classList.add("single");
+    const phones = add(
+      "Мода на телефон",
+      "Какая доля ботов ходит с работающим телефоном. Телефоны появляются в начале 3-го года и служат около " +
+        "двух лет. Чем светлее линия, тем сильнее черта характера. Крайние группы по амбициозности малы, " +
+        "поэтому их линии скачут.",
+    );
+    phones.classList.add("wide");
     const prices = add(
       "Цены",
       "Средняя цена единицы товара за месяц, в монетах. У каждого товара своя шкала.",
@@ -95,6 +113,15 @@ export class Dashboard {
           bandFill: `${color}38`,
         }),
     );
+    const ownerSeries = (trait: Trait): Series[] =>
+      TRAITS[trait].groups.map((name, i) => ({
+        name,
+        color: GROUP_COLORS[i] ?? NEUTRAL,
+        value: ({ phoneShare, traits }: Stats) => {
+          const group = traits[trait][i];
+          return phoneShare === null || !group?.bots ? null : group.phoneOwners / group.bots;
+        },
+      }));
     const share = (title: string, unit: string, minTop: number, value: Series["value"]) =>
       new MonthlyChart(people, {
         title,
@@ -121,6 +148,27 @@ export class Dashboard {
         height: 190,
         minTop: 0,
       }),
+      new MonthlyChart(phones, {
+        title: "Все боты",
+        series: [
+          { name: "ботов", color: GOODS[PHONES].color, value: ({ phoneShare }) => phoneShare },
+        ],
+        format: percent,
+        axisFormat: percent,
+        height: SMALL,
+        minTop: 1,
+      }),
+      ...(["envy", "ambition", "resolve"] as const).map(
+        (trait) =>
+          new MonthlyChart(phones, {
+            title: TRAITS[trait].name,
+            series: ownerSeries(trait),
+            format: percent,
+            axisFormat: percent,
+            height: SMALL,
+            minTop: 1,
+          }),
+      ),
       ...perGood(prices, "price"),
       ...spreads,
       ...perGood(output, "output"),

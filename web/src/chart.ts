@@ -82,7 +82,7 @@ export class MonthlyChart {
             range: (_, min, max) =>
               options.fit && min != null && max != null
                 ? [min * 0.97, max * 1.03]
-                : [0, Math.max((max ?? 0) * 1.1, options.minTop)],
+                : [0, Math.max((max ?? 0) * 1.1, options.minTop) || 1],
           },
         },
         axes: [
