@@ -44,7 +44,7 @@ impl World {
     }
 
     /// Голодный бот работает хуже: от `hungry_productivity` до 1.
-    fn health(&self, bot: usize) -> f64 {
+    pub(crate) fn health(&self, bot: usize) -> f64 {
         let worst = self.config.production.hungry_productivity;
         worst + (1.0 - worst) * self.satiety(bot)
     }

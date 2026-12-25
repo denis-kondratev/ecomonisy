@@ -1,0 +1,55 @@
+//! Поведение мира целиком на нескольких seed.
+
+use economy_core::{DAYS_PER_YEAR, World, WorldConfig};
+
+const SEEDS: std::ops::Range<u32> = 1..6;
+
+fn world(seed: u32) -> World {
+    let mut config = WorldConfig::from_toml(include_str!("../../../configs/default.toml")).unwrap();
+    config.seed = seed;
+    World::new(config).unwrap()
+}
+
+/// Деньги и товары сверяет сам `step`, здесь важно, что прогон не останавливается.
+#[test]
+fn nobody_goes_negative() {
+    for seed in SEEDS {
+        let mut world = world(seed);
+        let supply = world.stats().money_supply;
+        for _ in 0..DAYS_PER_YEAR {
+            world.step().unwrap();
+            assert!(world.bot_money().iter().all(|&money| money >= 0), "seed {seed}, день {}", world.day());
+        }
+        assert_eq!(world.stats().money_supply, supply);
+    }
+}
+
+/// Если бы первые по списку имели преимущество, деньги коррелировали бы с номером бота.
+#[test]
+fn bot_index_gives_no_advantage() {
+    let mut total = 0.0;
+    for seed in SEEDS {
+        let mut world = world(seed);
+        for _ in 0..DAYS_PER_YEAR {
+            world.step().unwrap();
+        }
+        total += index_correlation(&world.bot_money());
+    }
+    // У 5 миров по 1000 ботов случайное отклонение среднего – около 0,014.
+    let mean = total / SEEDS.len() as f64;
+    assert!(mean.abs() < 0.05, "корреляция номера и денег {mean}");
+}
+
+fn index_correlation(values: &[i64]) -> f64 {
+    let n = values.len() as f64;
+    let mean_index = (n - 1.0) / 2.0;
+    let mean = values.iter().sum::<i64>() as f64 / n;
+    let (mut covariance, mut index_variance, mut variance) = (0.0, 0.0, 0.0);
+    for (index, &value) in values.iter().enumerate() {
+        let (dx, dy) = (index as f64 - mean_index, value as f64 - mean);
+        covariance += dx * dy;
+        index_variance += dx * dx;
+        variance += dy * dy;
+    }
+    covariance / (index_variance * variance).sqrt()
+}

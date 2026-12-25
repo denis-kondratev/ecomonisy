@@ -15,6 +15,8 @@ pub(crate) struct Bots {
     pub satisfaction: [Vec<f64>; NEEDS.len()],
     /// Доля рабочего дня, отработанная сегодня.
     pub labor: Vec<f64>,
+    /// Цена единицы, по которой бот продаёт товар: `price[товар][бот]`.
+    pub price: [Vec<f64>; Good::COUNT],
 }
 
 impl Bots {
@@ -26,6 +28,7 @@ impl Bots {
             talent: std::array::from_fn(|_| Vec::with_capacity(count)),
             satisfaction: std::array::from_fn(|_| vec![config.needs.initial; count]),
             labor: vec![0.0; count],
+            price: Good::ALL.map(|good| vec![config.goods.get(good).initial_price; count]),
             accounts,
         };
         for bot in 0..config.population {

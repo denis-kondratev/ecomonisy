@@ -12,6 +12,8 @@ pub enum Purpose {
     InitialMoney = 1,
     Profession = 2,
     Talent = 3,
+    MarketOrder = 4,
+    Offers = 5,
 }
 
 #[derive(Clone, Debug)]
@@ -37,6 +39,12 @@ impl Rng {
     /// Равномерно в [0, 1).
     pub fn uniform(&mut self) -> f64 {
         (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Равномерно от 0 до `limit - 1`.
+    pub fn below(&mut self, limit: usize) -> usize {
+        // Старшая половина произведения вместо остатка: без перекоса и без деления.
+        ((u128::from(self.next_u64()) * limit as u128) >> 64) as usize
     }
 
     /// Стандартное нормальное распределение (Бокс – Мюллер).
@@ -78,6 +86,10 @@ mod tests {
         let mut rng = Rng::new(1, 0, 0, Purpose::InitialMoney);
         let mean = (0..n).map(|_| rng.uniform()).sum::<f64>() / f64::from(n);
         assert!((mean - 0.5).abs() < 0.01, "среднее {mean}");
+
+        let mut counts = [0i32; 3];
+        (0..n).for_each(|_| counts[rng.below(3)] += 1);
+        assert!(counts.iter().all(|&count| (count - n / 3).abs() < 1000), "{counts:?}");
 
         let draws: Vec<f64> = (0..n).map(|_| rng.normal()).collect();
         let mean = draws.iter().sum::<f64>() / f64::from(n);

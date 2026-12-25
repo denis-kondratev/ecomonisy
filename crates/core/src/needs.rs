@@ -16,6 +16,11 @@ impl World {
                     self.goods.hand_over(good, bot, bot, qty)?;
                 }
             }
+            if self.bots.profession[bot] == Good::Tools {
+                let profitable = self.profitable_tools(bot, self.price(Good::Tools, bot));
+                let qty = profitable.min(self.goods.shop(Good::Tools, bot));
+                self.goods.hand_over(Good::Tools, bot, bot, qty)?;
+            }
         }
         Ok(())
     }

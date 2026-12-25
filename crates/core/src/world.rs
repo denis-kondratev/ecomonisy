@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bots::Bots;
 use crate::goods::to_qty;
+use crate::market::Sales;
 use crate::rng::{Purpose, Rng};
 use crate::stats::gini;
 use crate::{ConfigError, Good, Goods, Ledger, Money, SimError, Stats, WorldConfig};
@@ -19,6 +20,7 @@ pub struct World {
     pub(crate) bots: Bots,
     /// Последняя средняя цена единицы каждого товара.
     pub(crate) market_price: [f64; Good::COUNT],
+    pub(crate) sales_today: [Sales; Good::COUNT],
 }
 
 impl World {
@@ -39,7 +41,7 @@ impl World {
         let goods = Goods::new(accounts.len(), initial);
         let bots = Bots::new(&config, accounts);
         let market_price = Good::ALL.map(|good| config.goods.get(good).initial_price);
-        Ok(Self { config, day: 0, ledger, goods, bots, market_price })
+        Ok(Self { config, day: 0, ledger, goods, bots, market_price, sales_today: Default::default() })
     }
 
     /// Проживает один день. Ошибка означает, что деньги или товары не сходятся.
@@ -48,6 +50,7 @@ impl World {
         self.goods.start_day();
         self.produce()?;
         self.take_own_goods()?;
+        self.trade()?;
         self.consume()?;
         self.ledger.verify()?;
         self.goods.verify()?;
@@ -72,6 +75,11 @@ impl World {
 
     pub fn bot_talents(&self, profession: Good) -> &[f64] {
         &self.bots.talent[profession as usize]
+    }
+
+    /// Случайность сегодняшнего дня для одного бота.
+    pub(crate) fn rng(&self, bot: usize, purpose: Purpose) -> Rng {
+        Rng::new(u64::from(self.config.seed), self.day, bot as u32, purpose)
     }
 
     pub(crate) fn money(&self, bot: usize) -> Money {

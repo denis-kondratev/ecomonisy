@@ -18,6 +18,7 @@ pub struct WorldConfig {
     pub production: Production,
     pub consumption: Consumption,
     pub needs: Needs,
+    pub market: Market,
 }
 
 /// Механики, которые можно отключить, чтобы проверить их вклад.
@@ -123,6 +124,10 @@ pub struct Needs {
     pub initial: f64,
     /// Ниже этой удовлетворённости едой бот считается голодным.
     pub hunger_threshold: f64,
+    /// С этой удовлетворённости потребность считается закрытой.
+    pub threshold: f64,
+    /// Насколько строго незакрытая еда ослабляет желание одежды.
+    pub order: f64,
     pub food: Need,
     pub clothes: Need,
 }
@@ -141,10 +146,26 @@ impl Needs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Need {
+    /// Вес потребности при выборе между товарами.
+    pub preference: f64,
     /// Насколько удовлетворённость падает за день.
     pub decay: f64,
     /// Насколько она растёт за день при полной норме потребления.
     pub effect: f64,
+}
+
+/// Доли – это наибольшая часть денег бота, которую он тратит на товар за день.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Market {
+    /// Сколько случайных продавцов видит покупатель.
+    pub offers: u32,
+    pub food_share: f64,
+    /// Доля на еду у совсем голодного бота.
+    pub hungry_food_share: f64,
+    pub clothes_share: f64,
+    pub tools_share: f64,
+    pub tool_payback_days: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,16 +232,27 @@ impl WorldConfig {
         check("consumption.food_per_day", consumption.food_per_day, TINY, MAX_UNITS)?;
         check("consumption.food_stock_days", consumption.food_stock_days, 1.0, MAX_DAYS)?;
         check("consumption.wardrobe", consumption.wardrobe, TINY, MAX_UNITS)?;
-        check("consumption.clothes_wear", consumption.clothes_wear, 0.0, 1.0)?;
+        check("consumption.clothes_wear", consumption.clothes_wear, 0.0001, 1.0)?;
         check("consumption.subsistence_food", consumption.subsistence_food, 0.0, consumption.food_per_day)?;
 
         let needs = &self.needs;
         check("needs.initial", needs.initial, 0.0, 1.0)?;
         check("needs.hunger_threshold", needs.hunger_threshold, TINY, 1.0)?;
+        check("needs.threshold", needs.threshold, TINY, 1.0)?;
+        check("needs.order", needs.order, 0.0, 1.0)?;
         for (name, need) in [("food", &needs.food), ("clothes", &needs.clothes)] {
+            check(&format!("needs.{name}.preference"), need.preference, 0.0, 100.0)?;
             check(&format!("needs.{name}.decay"), need.decay, 0.0, 1.0)?;
             check(&format!("needs.{name}.effect"), need.effect, 0.0, 1.0)?;
         }
+
+        let market = &self.market;
+        check("market.offers", market.offers, 1, 100)?;
+        check("market.food_share", market.food_share, 0.0, 1.0)?;
+        check("market.hungry_food_share", market.hungry_food_share, market.food_share, 1.0)?;
+        check("market.clothes_share", market.clothes_share, 0.0, 1.0)?;
+        check("market.tools_share", market.tools_share, 0.0, 1.0)?;
+        check("market.tool_payback_days", market.tool_payback_days, 0.0, MAX_DAYS)?;
         Ok(())
     }
 }

@@ -5,6 +5,7 @@ pub mod config;
 pub mod error;
 pub mod goods;
 pub mod ledger;
+mod market;
 pub mod math;
 mod needs;
 mod production;
