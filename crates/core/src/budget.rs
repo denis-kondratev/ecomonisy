@@ -47,10 +47,12 @@ impl World {
         let mut wishes = PERSONAL.map(|good| {
             let qty = self.whole_lots(good, self.wanted(good, bot));
             let price = match good {
-                Good::Shows if qty == 0 => self.market_price[good as usize],
-                // Отдельная случайность: развлечения не должны менять, каких продавцов еды видит бот.
-                Good::Shows => {
-                    let mut rng = self.rng(bot, Purpose::ShowOffers);
+                Good::Shows | Good::Phones if qty == 0 => self.market_price[good as usize],
+                // Отдельная случайность: новинки не должны менять, каких продавцов еды видит бот.
+                Good::Shows | Good::Phones => {
+                    let purpose =
+                        if good == Good::Shows { Purpose::ShowOffers } else { Purpose::PhoneOffers };
+                    let mut rng = self.rng(bot, purpose);
                     self.find_offers(good, bot, fair, &mut rng)
                 }
                 _ => self.find_offers(good, bot, fair, rng),
@@ -65,7 +67,8 @@ impl World {
                 _ => self.config.consumption.food_per_day * self.market_price[Good::Food as usize],
             };
             let pace = self.daily_saving(budget).min(budget - food_cost as Money).max(0);
-            self.bots.need_savings[bot] = self.reviewed(&self.bots.need_savings[bot], &wishes, budget, pace);
+            self.bots.need_savings[bot] =
+                self.reviewed(bot, &self.bots.need_savings[bot], &wishes, budget, pace);
         }
         wishes.sort_by(|a, b| b.value.total_cmp(&a.value));
         put_food_before_pleasures(&mut wishes);
@@ -86,7 +89,8 @@ impl World {
         let wish = Wish { good: Good::Tools, qty, price, value: if qty > 0 { 1.0 } else { 0.0 } };
         if self.is_review_day(bot) {
             let pace = self.daily_saving(budget);
-            self.bots.tool_savings[bot] = self.reviewed(&self.bots.tool_savings[bot], &[wish], budget, pace);
+            self.bots.tool_savings[bot] =
+                self.reviewed(bot, &self.bots.tool_savings[bot], &[wish], budget, pace);
         }
         if qty > 0 {
             self.obtain(bot, wish, budget, budget, fair)?;
@@ -146,17 +150,30 @@ impl World {
     /// Раз в месяц бот заново выбирает цель: самую полезную вещь, на которую не хватает дневного бюджета.
     /// Если вещь уже не нужна, по карману без накоплений или за разумный срок на неё не скопить,
     /// отложенное снова становится обычными деньгами.
-    fn reviewed(&self, savings: &Savings, wishes: &[Wish], budget: Money, pace: Money) -> Savings {
+    fn reviewed(
+        &self,
+        bot: usize,
+        savings: &Savings,
+        wishes: &[Wish],
+        budget: Money,
+        pace: Money,
+    ) -> Savings {
         if !self.config.switches.saving {
             return Savings::default();
         }
-        let reach = savings.amount as f64 + pace as f64 * self.config.market.max_saving_days;
+        let reach = |good: Good| {
+            let days = match good {
+                Good::Phones => self.phone_patience(bot),
+                _ => self.config.market.max_saving_days,
+            };
+            savings.amount as f64 + pace as f64 * days
+        };
         let goal = wishes
             .iter()
             .filter(|wish| self.config.goods.get(wish.good).whole_units && wish.value > 0.0)
             // На билет не копят: сегодня не по карману – бот никуда не идёт.
             .filter(|wish| !wish.good.is_service())
-            .filter(|wish| wish.price > budget as f64 && wish.price <= reach)
+            .filter(|wish| wish.price > budget as f64 && wish.price <= reach(wish.good))
             .max_by(|a, b| a.value.total_cmp(&b.value))
             .map(|wish| wish.good);
         if goal.is_some() { Savings { goal, ..savings.clone() } } else { Savings::default() }
@@ -219,11 +236,11 @@ impl World {
     }
 }
 
-/// Радости не покупают вперёд еды, даже если они выгоднее. Одежда спорит с едой на равных, как и раньше.
+/// Билеты и телефоны не покупают вперёд еды, даже если они выгоднее. Одежда спорит с едой на равных, как и раньше.
 fn put_food_before_pleasures(wishes: &mut [Wish]) {
     let position = |wanted: fn(Good) -> bool| wishes.iter().position(|wish| wanted(wish.good));
     let food = position(|good| good == Good::Food);
-    let pleasure = position(Good::is_service);
+    let pleasure = position(|good| matches!(good, Good::Shows | Good::Phones));
     if let (Some(food), Some(pleasure)) = (food, pleasure)
         && pleasure < food
     {

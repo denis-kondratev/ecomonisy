@@ -32,6 +32,8 @@ pub struct BotView {
     pub ambition: f64,
     pub money: Money,
     pub income_today: f64,
+    /// Есть ли работающий телефон.
+    pub has_phone: bool,
 }
 
 impl World {
@@ -111,6 +113,7 @@ impl World {
             ambition: bots.ambition[bot],
             money: self.money(bot),
             income_today: bots.income_today[bot],
+            has_phone: self.has_phone(bot),
         }
     }
 
@@ -127,6 +130,7 @@ impl World {
         match good {
             Good::Food | Good::Clothes | Good::Tools => true,
             Good::Shows => self.config.switches.entertainment,
+            Good::Phones => self.config.switches.phones && self.day >= self.config.phones.available_from,
         }
     }
 

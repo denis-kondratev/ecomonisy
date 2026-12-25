@@ -18,6 +18,9 @@ const SPEED_RUNS: u32 = 3;
 /// Первый год – прогрев, в критериях не участвует.
 const WARMUP_DAYS: u32 = DAYS_PER_YEAR;
 
+/// Первая волна телефонов: сравнивать с ней цены и продажи нельзя.
+const PHONE_WAVE_DAYS: u32 = 2 * DAYS_PER_YEAR;
+
 #[derive(Parser)]
 #[command(name = "economy", about = "Прогон симуляции без графики")]
 struct Args {
@@ -44,6 +47,8 @@ struct Args {
 pub struct Run {
     pub seed: u32,
     pub history: Vec<Stats>,
+    /// Сколько дней после старта товар не проверяют: профессии и цены ещё складываются.
+    pub warmup: [u32; Good::COUNT],
     /// Самый долгий простой профессии, который застал дни после прогрева, вместе с его началом до них.
     pub longest_empty: [u32; Good::COUNT],
     /// Данные ботов по годам, если их просили.
@@ -95,18 +100,22 @@ impl BotDiary {
 }
 
 /// Сколько дней подряд профессии пустуют.
-#[derive(Default)]
 struct EmptyStreaks {
+    warmup: [u32; Good::COUNT],
     current: [u32; Good::COUNT],
     longest: [u32; Good::COUNT],
 }
 
 impl EmptyStreaks {
+    fn new(warmup: [u32; Good::COUNT]) -> Self {
+        Self { warmup, current: Default::default(), longest: Default::default() }
+    }
+
     fn record(&mut self, day: u32, workers: [u32; Good::COUNT]) {
         for (i, workers) in workers.into_iter().enumerate() {
             self.current[i] = if workers == 0 { self.current[i] + 1 } else { 0 };
             // Простой, начавшийся в прогреве, считается целиком, а закончившийся в нём – нет.
-            if day > WARMUP_DAYS {
+            if day > self.warmup[i] {
                 self.longest[i] = self.longest[i].max(self.current[i]);
             }
         }
@@ -187,9 +196,11 @@ fn main() -> Result<ExitCode, AnyError> {
 
 fn run(config: WorldConfig, days: u32, with_bots: bool) -> Result<Run, String> {
     let seed = config.seed;
+    let mut warmup = [WARMUP_DAYS; Good::COUNT];
+    warmup[Good::Phones as usize] = config.phones.available_from - 1 + PHONE_WAVE_DAYS;
     let mut world = World::new(config).map_err(|e| e.to_string())?;
     let mut history = vec![world.stats()];
-    let mut empty = EmptyStreaks::default();
+    let mut empty = EmptyStreaks::new(warmup);
     let mut diary = with_bots.then(|| BotDiary::new(&world));
     for _ in 0..days {
         world.step().map_err(|e| format!("seed {seed}, день {}: {e}", world.day()))?;
@@ -202,7 +213,14 @@ fn run(config: WorldConfig, days: u32, with_bots: bool) -> Result<Run, String> {
         }
     }
     let bot_years = diary.map_or(Vec::new(), |diary| diary.years);
-    Ok(Run { seed, history, longest_empty: empty.longest, bot_years, fingerprint: world.fingerprint() })
+    Ok(Run {
+        seed,
+        history,
+        warmup,
+        longest_empty: empty.longest,
+        bot_years,
+        fingerprint: world.fingerprint(),
+    })
 }
 
 #[cfg(test)]
@@ -226,7 +244,7 @@ mod tests {
     }
 
     fn longest_food_gap(empty_days: std::ops::RangeInclusive<u32>) -> u32 {
-        let mut streaks = EmptyStreaks::default();
+        let mut streaks = EmptyStreaks::new([WARMUP_DAYS; Good::COUNT]);
         for day in 1..=2 * WARMUP_DAYS {
             let mut workers = [1; Good::COUNT];
             workers[0] = u32::from(!empty_days.contains(&day));

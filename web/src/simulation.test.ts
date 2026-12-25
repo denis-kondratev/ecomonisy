@@ -20,7 +20,7 @@ beforeAll(() => {
 
 test("браузерная сборка даёт тот же мир, что и консоль", () => {
   const simulation = new Simulation(config);
-  simulation.step(360);
+  simulation.step(1080);
   const golden = read("../../crates/core/tests/golden.txt").toString().trim();
   expect(simulation.fingerprint()).toBe(golden);
 });

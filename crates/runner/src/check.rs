@@ -33,19 +33,22 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
     let failures = results.len() - runs.len();
 
     let sales = worst(&runs, f64::min, |run, good| {
-        ratios(run, |stats| stats.goods[good as usize].sales).fold(f64::INFINITY, f64::min)
+        ratios(run, good, |stats| stats.goods[good as usize].sales).fold(f64::INFINITY, f64::min)
     });
     let price = |stats: &Stats, good: Good| stats.goods[good as usize].price.unwrap_or(0.0);
     let low = worst(&runs, f64::min, |run, good| {
-        ratios(run, |stats| price(stats, good)).fold(f64::INFINITY, f64::min)
+        ratios(run, good, |stats| price(stats, good)).fold(f64::INFINITY, f64::min)
     });
     let high =
-        worst(&runs, f64::max, |run, good| ratios(run, |stats| price(stats, good)).fold(0.0, f64::max));
+        worst(&runs, f64::max, |run, good| ratios(run, good, |stats| price(stats, good)).fold(0.0, f64::max));
     let empty = worst(&runs, f64::max, |run, good| f64::from(run.longest_empty[good as usize]));
     let hungry = runs.iter().map(|run| (hungry_share(run), run.seed)).max_by(|a, b| a.0.total_cmp(&b.0));
 
     // Без последнего года после второго дрейфа не измерить ни на одном seed.
-    let drifts_measured = runs.iter().all(|run| last_day(run) >= WARMUP_DAYS + 2 * DAYS_PER_YEAR);
+    let drifts_measured = runs.iter().all(|run| {
+        last_day(run) >= WARMUP_DAYS + 2 * DAYS_PER_YEAR
+            && existing_goods(run).all(|good| last_day(run) >= run.warmup[good as usize] + 2 * DAYS_PER_YEAR)
+    });
     let drift_runs = if drifts_measured { runs.as_slice() } else { &[] };
     let falling = worst(drift_runs, f64::min, price_drift);
     let rising = worst(drift_runs, f64::max, price_drift);
@@ -61,13 +64,13 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
             passed: failures == 0,
         },
         Criterion {
-            name: "Торговля не замирает: продажи за месяц к среднему за 2-й год",
+            name: "Торговля не замирает: продажи за месяц к среднему за базовый год",
             threshold: format!("≥ {MIN_SALES_RATIO:.2}"),
             measured: describe(&sales, |value| format!("{value:.2}")),
             passed: holds(&sales, |value| value >= MIN_SALES_RATIO),
         },
         Criterion {
-            name: "Цены устойчивы: цена за месяц к средней за 2-й год",
+            name: "Цены устойчивы: цена за месяц к средней за базовый год",
             threshold: format!("от {MIN_PRICE_RATIO:.2} до {MAX_PRICE_RATIO:.2}"),
             measured: format!(
                 "от {} до {}",
@@ -99,7 +102,7 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
             passed: single_run < MAX_DURATION,
         },
         Criterion {
-            name: "Цены не дрейфуют: средняя за последний год к средней за 2-й год",
+            name: "Цены не дрейфуют: средняя за последний год к средней за базовый год",
             threshold: format!("от {MIN_DRIFT:.2} до {MAX_DRIFT:.2}"),
             measured: if drifts_measured {
                 let show = |worst| describe(worst, |value| format!("{value:.2}"));
@@ -147,7 +150,9 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
 }
 
 pub fn print(criteria: &[Criterion]) {
-    println!("\nКритерии готовности этапа 1, худшее значение по всем seed:");
+    println!(
+        "\nКритерии готовности этапа 1, худшее значение по всем seed.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
+    );
     for (number, criterion) in (1..).zip(criteria) {
         println!(
             "{}  {number}. {}: {} (порог {})",
@@ -182,9 +187,10 @@ fn worst(runs: &[&Run], pick: fn(f64, f64) -> f64, measure: impl Fn(&Run, Good) 
 /// Товары, которые есть в этом мире. Выключенную новинку проверять незачем.
 fn existing_goods(run: &Run) -> impl Iterator<Item = Good> {
     let last = run.history.last();
+    let exists = move |good: usize| last.is_some_and(|stats| stats.goods[good].price.is_some());
     Good::ALL
         .into_iter()
-        .filter(move |&good| last.is_some_and(|stats| stats.goods[good as usize].price.is_some()))
+        .filter(move |&good| exists(good as usize) && last_day(run) > run.warmup[good as usize])
 }
 
 fn holds(worst: &Worst, condition: impl Fn(f64) -> bool) -> bool {
@@ -199,33 +205,34 @@ fn describe(worst: &Worst, format: impl Fn(f64) -> String) -> String {
 }
 
 /// Полные месяцы после прогрева.
-fn measured(run: &Run) -> impl Iterator<Item = &Stats> {
-    run.history.iter().filter(|stats| stats.day > WARMUP_DAYS)
+fn measured(run: &Run, warmup: u32) -> impl Iterator<Item = &Stats> {
+    run.history.iter().filter(move |stats| stats.day > warmup)
 }
 
-/// Показатель каждого месяца, делённый на его среднее за второй год.
-fn ratios(run: &Run, value: impl Fn(&Stats) -> f64) -> impl Iterator<Item = f64> {
-    let second_year = measured(run).filter(|stats| stats.day <= WARMUP_DAYS + DAYS_PER_YEAR);
-    let base = mean(second_year.map(&value));
-    // Если во втором году показатель был нулевым, сравнивать не с чем: считаем это провалом.
-    measured(run).map(move |stats| if base > 0.0 { value(stats) / base } else { 0.0 })
+/// Показатель каждого месяца, делённый на его среднее за первый год после прогрева товара.
+fn ratios(run: &Run, good: Good, value: impl Fn(&Stats) -> f64) -> impl Iterator<Item = f64> {
+    let warmup = run.warmup[good as usize];
+    let base_year = measured(run, warmup).filter(|stats| stats.day <= warmup + DAYS_PER_YEAR);
+    let base = mean(base_year.map(&value));
+    // Если в базовом году показатель был нулевым, сравнивать не с чем: считаем это провалом.
+    measured(run, warmup).map(move |stats| if base > 0.0 { value(stats) / base } else { 0.0 })
 }
 
 fn last_day(run: &Run) -> u32 {
     run.history.last().map_or(0, |stats| stats.day)
 }
 
-/// Средняя цена последнего года, делённая на среднюю второго.
+/// Средняя цена последнего года, делённая на среднюю базового.
 fn price_drift(run: &Run, good: Good) -> f64 {
     let year_ending = |end: u32| {
         let months = run.history.iter().filter(move |s| s.day > end - DAYS_PER_YEAR && s.day <= end);
         mean(months.filter_map(|stats| stats.goods[good as usize].price))
     };
-    year_ending(last_day(run)) / year_ending(WARMUP_DAYS + DAYS_PER_YEAR)
+    year_ending(last_day(run)) / year_ending(run.warmup[good as usize] + DAYS_PER_YEAR)
 }
 
 fn hungry_share(run: &Run) -> f64 {
-    mean(measured(run).map(|stats| stats.hungry_share))
+    mean(measured(run, WARMUP_DAYS).map(|stats| stats.hungry_share))
 }
 
 fn mean(values: impl Iterator<Item = f64>) -> f64 {
@@ -249,6 +256,7 @@ mod tests {
         Run {
             seed: 7,
             history: history.collect(),
+            warmup: [WARMUP_DAYS; Good::COUNT],
             longest_empty: [90; Good::COUNT],
             bot_years: Vec::new(),
             fingerprint: 0,
@@ -338,5 +346,31 @@ mod tests {
         assert!(criteria[0].measured.contains("день 5"));
         assert!(!evaluate(&[Ok(good_run())], Duration::from_secs(5))[5].passed);
         assert!(evaluate(&[Err("сбой".into())], Duration::ZERO).iter().all(|c| !c.passed));
+    }
+
+    /// У телефонов свой базовый год: первая волна продаж нарушением не считается.
+    #[test]
+    fn phones_have_their_own_base_year() {
+        let phones = Good::Phones as usize;
+        let mut run = good_run();
+        run.warmup[phones] = 720;
+        run.history[..=24].iter_mut().for_each(|stats| stats.goods[phones].price = None);
+        run.history[24].goods[phones].sales = 500.0;
+        assert_eq!(verdicts(run)[1..6], [true; 5]);
+
+        let mut run = good_run();
+        run.warmup[phones] = 720;
+        run.history[36].goods[phones].sales = 1.0;
+        assert!(!verdicts(run)[1]);
+    }
+
+    /// Выключенного товара в мире нет, требовать от него продаж незачем.
+    #[test]
+    fn missing_goods_are_skipped() {
+        let mut run = good_run();
+        for stats in &mut run.history {
+            stats.goods[Good::Shows as usize] = Default::default();
+        }
+        assert_eq!(verdicts(run), [true; 7]);
     }
 }

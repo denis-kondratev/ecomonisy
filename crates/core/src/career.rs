@@ -25,9 +25,14 @@ impl World {
         }
     }
 
-    /// Месячный день решений. Новичок сначала отработает месяц: до этого ему не с чем сравнивать.
+    /// Месячный день решений. Новичок сначала отработает месяц, а мастер по телефонам – несколько:
+    /// до этого ему не с чем сравнивать.
     pub(crate) fn is_decision_day(&self, bot: usize) -> bool {
-        self.is_review_day(bot) && !self.is_training(bot) && self.bots.work_days[bot] >= DAYS_PER_MONTH
+        let trial = match self.bots.profession[bot] {
+            Good::Phones => self.config.phones.income_days,
+            _ => DAYS_PER_MONTH,
+        };
+        self.is_review_day(bot) && !self.is_training(bot) && self.bots.work_days[bot] >= trial
     }
 
     /// Раз в месяц, в свой день, бот решает, не сменить ли профессию.
@@ -52,10 +57,16 @@ impl World {
     }
 
     pub(crate) fn change_profession(&mut self, bot: usize, profession: Good) -> Result<(), SimError> {
-        // Начатую вещь уже не продать, бот оставляет её себе.
+        // Начатую вещь уже не продать, бот оставляет её себе. Недоделанный телефон никому не нужен.
         let old = self.bots.profession[bot];
         let stock = self.goods.shop(old, bot);
-        self.goods.hand_over(old, bot, bot, stock - self.whole_lots(old, stock))?;
+        let unfinished = stock - self.whole_lots(old, stock);
+        if old == Good::Phones {
+            self.goods.lose(old, bot, unfinished)?;
+            self.bots.phone_rest[bot] = 0.0;
+        } else {
+            self.goods.hand_over(old, bot, bot, unfinished)?;
+        }
         let bots = &mut self.bots;
         bots.profession[bot] = profession;
         bots.training_left[bot] = self.config.career.training_days;
@@ -153,7 +164,9 @@ mod tests {
     fn emptied_profession_refills() {
         for seed in 1..4 {
             for lost in Good::ALL {
-                let mut world = World::new(WorldConfig { seed, ..mixed_config() }).unwrap();
+                let mut config = WorldConfig { seed, ..mixed_config() };
+                config.phones.available_from = 1;
+                let mut world = World::new(config).unwrap();
                 live(&mut world, 60);
                 let refuge = if lost == Good::Food { Good::Clothes } else { Good::Food };
                 for bot in 0..world.bots.len() {

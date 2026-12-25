@@ -18,10 +18,11 @@ impl World {
             if self.is_training(bot) {
                 continue;
             }
+            let income_days = self.income_days(bot);
             let bots = &mut self.bots;
             bots.work_days[bot] += 1;
             // Пока бот работает недавно, это обычное среднее за все дни работы.
-            let days = bots.work_days[bot].min(self.config.pricing.income_days);
+            let days = bots.work_days[bot].min(income_days);
             bots.income[bot] += (bots.income_today[bot] - bots.income[bot]) / f64::from(days);
         }
     }

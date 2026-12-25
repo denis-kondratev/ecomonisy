@@ -20,6 +20,7 @@ pub struct WorldConfig {
     pub production: Production,
     pub consumption: Consumption,
     pub needs: Needs,
+    pub phones: Phones,
     pub market: Market,
     pub pricing: Pricing,
     pub career: Career,
@@ -36,6 +37,7 @@ pub struct Switches {
     pub saving: bool,
     pub desired_income: bool,
     pub entertainment: bool,
+    pub phones: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -46,7 +48,7 @@ pub struct InitialMoney {
     pub deviation: Money,
 }
 
-/// Стартовые личные запасы бота, в единицах товара. Услуг в запасе не бывает.
+/// Стартовые личные запасы бота, в единицах товара. Билетов и телефонов на старте ни у кого нет.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InitialGoods {
@@ -61,7 +63,7 @@ impl InitialGoods {
             Good::Food => self.food,
             Good::Clothes => self.clothes,
             Good::Tools => self.tools,
-            Good::Shows => 0.0,
+            Good::Shows | Good::Phones => 0.0,
         }
     }
 }
@@ -100,6 +102,7 @@ pub struct PerGood<T> {
     pub clothes: T,
     pub tools: T,
     pub shows: T,
+    pub phones: T,
 }
 
 impl<T> PerGood<T> {
@@ -109,6 +112,7 @@ impl<T> PerGood<T> {
             Good::Clothes => &self.clothes,
             Good::Tools => &self.tools,
             Good::Shows => &self.shows,
+            Good::Phones => &self.phones,
         }
     }
 }
@@ -177,6 +181,7 @@ pub struct Needs {
     pub order: f64,
     pub food: NeedConfig,
     pub clothes: NeedConfig,
+    pub connection: NeedConfig,
     pub pleasure: NeedConfig,
 }
 
@@ -185,6 +190,7 @@ impl Needs {
         match need {
             Need::Food => &self.food,
             Need::Clothes => &self.clothes,
+            Need::Connection => &self.connection,
             Need::Pleasure => &self.pleasure,
         }
     }
@@ -199,6 +205,25 @@ pub struct NeedConfig {
     pub decay: f64,
     /// Насколько она растёт за день при полной норме потребления.
     pub effect: f64,
+}
+
+/// Телефон: когда появляется, сколько служит и как его делают.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Phones {
+    /// С какого дня телефоны есть в мире. Раньше нет ни товара, ни профессии.
+    pub available_from: u32,
+    /// Средний срок службы в днях.
+    pub lifetime: f64,
+    pub lifetime_deviation: f64,
+    /// Удовольствие за день пользования. Связь задана в `needs.connection`.
+    pub pleasure: f64,
+    /// Польза за день, ради которой бот готов копить `market.max_saving_days`. Ради меньшей копит меньше.
+    pub full_want: f64,
+    /// С таким запасом готовых телефонов мастер не работает.
+    pub workshop_stock: f64,
+    /// За сколько дней мастер судит о своём доходе. Телефоны продаются редко, поэтому срок большой.
+    pub income_days: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -255,7 +280,7 @@ pub struct SearchPricing {
     /// Случайный разброс продаж n единиц – `noise * sqrt(n)`. В его пределах продажи считаются обычными.
     pub noise: f64,
     /// Пока обычные продажи за срок меньше стольких единиц, судить о цене рано.
-    pub min_sales: f64,
+    pub min_sales: PerGood<f64>,
     /// Изменение цены, когда товар берут хорошо или плохо.
     pub step: f64,
     /// Проба, когда продажи обычные, а желаемый доход не достигнут.
@@ -344,8 +369,8 @@ impl WorldConfig {
             check(&format!("goods.{key}.initial_share"), config.initial_share, 0.0, 1.0)?;
             check(&format!("goods.{key}.output"), config.output, TINY, MAX_UNITS)?;
             check(&format!("goods.{key}.initial_price"), config.initial_price, 1.0, MAX_PRICE)?;
-            if good.is_service() && !config.whole_units {
-                return Err(ConfigError(format!("goods.{key}.whole_units: билет не делится на части")));
+            if matches!(good, Good::Shows | Good::Phones) && !config.whole_units {
+                return Err(ConfigError(format!("goods.{key}.whole_units: на части не делится")));
             }
             if !config.inputs.is_empty() {
                 return Err(ConfigError(format!(
@@ -378,13 +403,25 @@ impl WorldConfig {
         check("needs.hunger_threshold", needs.hunger_threshold, TINY, 1.0)?;
         check("needs.threshold", needs.threshold, TINY, 1.0)?;
         check("needs.order", needs.order, 0.0, 1.0)?;
-        for (name, need) in
-            [("food", &needs.food), ("clothes", &needs.clothes), ("pleasure", &needs.pleasure)]
-        {
+        for (name, need) in [
+            ("food", &needs.food),
+            ("clothes", &needs.clothes),
+            ("connection", &needs.connection),
+            ("pleasure", &needs.pleasure),
+        ] {
             check(&format!("needs.{name}.preference"), need.preference, 0.0, 100.0)?;
             check(&format!("needs.{name}.decay"), need.decay, 0.0, 1.0)?;
             check(&format!("needs.{name}.effect"), need.effect, 0.0, 1.0)?;
         }
+
+        let phones = &self.phones;
+        check("phones.available_from", phones.available_from, 1, u32::MAX)?;
+        check("phones.lifetime", phones.lifetime, 1.0, MAX_DAYS)?;
+        check("phones.lifetime_deviation", phones.lifetime_deviation, 0.0, MAX_DAYS)?;
+        check("phones.pleasure", phones.pleasure, 0.0, 1.0)?;
+        check("phones.full_want", phones.full_want, TINY, 100.0)?;
+        check("phones.workshop_stock", phones.workshop_stock, 1.0, MAX_UNITS)?;
+        check("phones.income_days", phones.income_days, 1, MAX_DAYS as u32)?;
 
         let market = &self.market;
         check("market.offers", market.offers, 1, 100)?;
@@ -404,10 +441,11 @@ impl WorldConfig {
         for good in Good::ALL {
             let name = format!("pricing.search.review_days.{}", good.key());
             check(&name, *search.review_days.get(good), 1, MAX_DAYS as u32)?;
+            let name = format!("pricing.search.min_sales.{}", good.key());
+            check(&name, *search.min_sales.get(good), 0.0, MAX_UNITS)?;
         }
         check("pricing.search.usual_sales", search.usual_sales, TINY, 1.0)?;
         check("pricing.search.noise", search.noise, 0.0, 10.0)?;
-        check("pricing.search.min_sales", search.min_sales, 0.0, MAX_UNITS)?;
         check("pricing.search.step", search.step, 0.0, 0.5)?;
         check("pricing.search.probe_step", search.probe_step, 0.0, 0.5)?;
         check("pricing.search.rivals_pull", search.rivals_pull, 0.0, 1.0)?;

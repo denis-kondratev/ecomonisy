@@ -45,6 +45,10 @@ pub(crate) struct Bots {
     /// Сколько дней осталось учиться новой профессии.
     pub training_left: Vec<u32>,
     pub career_changes: Vec<u32>,
+    /// Сколько дней ещё прослужит телефон, 0 – работающего телефона нет.
+    pub phone_left: Vec<u32>,
+    /// Сделанная часть телефона, которая меньше тысячной доли.
+    pub phone_rest: Vec<f64>,
     /// Копилка на вещь для себя.
     pub need_savings: Vec<Savings>,
     /// Копилка на инструменты.
@@ -75,6 +79,8 @@ impl Bots {
             review_day: Vec::with_capacity(count),
             training_left: vec![0; count],
             career_changes: vec![0; count],
+            phone_left: vec![0; count],
+            phone_rest: vec![0.0; count],
             need_savings: vec![Savings::default(); count],
             tool_savings: vec![Savings::default(); count],
             accounts,

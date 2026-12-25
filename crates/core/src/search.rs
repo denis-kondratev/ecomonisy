@@ -88,7 +88,7 @@ impl World {
         let search = &self.bots.price_search[bot];
         (self.day + self.bots.price_day[bot]).is_multiple_of(period)
             && search.days >= period
-            && search.wanted * config.usual_sales >= config.min_sales
+            && search.wanted * config.usual_sales >= *config.min_sales.get(good)
             // Если продавать было нечего, покупатели ничего о цене не сказали.
             && (search.sold > 0 || self.has_goods(good, bot))
     }
@@ -143,7 +143,7 @@ impl World {
 mod tests {
     use super::*;
     use crate::Goods;
-    use crate::config::{PriceRule, default_config, mixed_config};
+    use crate::config::{PerGood, PriceRule, default_config, mixed_config};
     use crate::goods::basics;
     use crate::goods::{UNIT, to_qty};
 
@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(review(&mut empty), PRICE, "продавать было нечего");
 
         let mut slow = world(0);
-        slow.config.pricing.search.min_sales = 16.0;
+        slow.config.pricing.search.min_sales.clothes = 16.0;
         assert_eq!(review(&mut slow), PRICE, "обычные продажи – 15 штук, судить рано");
         assert_eq!(slow.bots.price_search[0].days, PERIOD, "наблюдения не пропадают");
     }
@@ -315,7 +315,8 @@ mod tests {
     fn review_rhythm_depends_on_the_good() {
         let mut config = mixed_config();
         config.switches.career_change = false;
-        config.pricing.search.min_sales = 0.0;
+        config.pricing.search.min_sales =
+            PerGood { food: 0.0, clothes: 0.0, tools: 0.0, shows: 0.0, phones: 0.0 };
         let mut world = World::new(config).unwrap();
         let mut last = vec![0; world.bots.len()];
         let mut busiest = [0; Good::COUNT];
@@ -357,7 +358,8 @@ mod tests {
     fn observations_match_the_market() {
         let mut config = mixed_config();
         config.switches.career_change = false;
-        config.pricing.search.min_sales = 1e6;
+        config.pricing.search.min_sales =
+            PerGood { food: 1e6, clothes: 1e6, tools: 1e6, shows: 1e6, phones: 1e6 };
         let mut world = World::new(config).unwrap();
         let (mut sold, mut revenue) = (0, 0);
         for _ in 0..20 {

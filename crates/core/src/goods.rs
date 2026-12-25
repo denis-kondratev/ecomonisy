@@ -19,11 +19,12 @@ pub enum Good {
     Tools,
     /// Развлечения: билет на выступление артиста.
     Shows,
+    Phones,
 }
 
 impl Good {
-    pub const COUNT: usize = 4;
-    pub const ALL: [Self; Self::COUNT] = [Self::Food, Self::Clothes, Self::Tools, Self::Shows];
+    pub const COUNT: usize = 5;
+    pub const ALL: [Self; Self::COUNT] = [Self::Food, Self::Clothes, Self::Tools, Self::Shows, Self::Phones];
 
     /// Имя в настройках и CSV.
     pub fn key(self) -> &'static str {
@@ -32,6 +33,7 @@ impl Good {
             Self::Clothes => "clothes",
             Self::Tools => "tools",
             Self::Shows => "shows",
+            Self::Phones => "phones",
         }
     }
 
@@ -108,7 +110,7 @@ pub struct Flows {
     pub foraged: Qty,
     pub consumed: Qty,
     pub worn: Qty,
-    /// Пропало непроданным: пустые места в зале.
+    /// Пропало непроданным: пустые места в зале, недоделанный телефон ушедшего мастера.
     pub lost: Qty,
 }
 
@@ -248,7 +250,7 @@ fn withdraw(stocks: &mut [Qty], good: Good, bot: usize, qty: Qty) -> Result<(), 
     Ok(())
 }
 
-/// Количества еды, одежды и инструментов, остального нет.
+/// Количества еды, одежды и инструментов, новинок нет.
 #[cfg(test)]
 pub(crate) fn basics(food: Qty, clothes: Qty, tools: Qty) -> [Qty; Good::COUNT] {
     let mut all = [0; Good::COUNT];

@@ -22,6 +22,8 @@ pub struct Stats {
     pub hungry_share: f64,
     /// Еда от натурального хозяйства, в выпуск не входит.
     pub foraged_food: f64,
+    /// Боты с работающим телефоном.
+    pub phone_owners: u32,
     /// По порядку `Good::ALL`.
     pub goods: [GoodStats; Good::COUNT],
     /// От самых нерешительных к самым решительным.
@@ -163,6 +165,7 @@ impl World {
             top10_money_share: top_share(&money, 0.1),
             hungry_share: self.month.hungry_bot_days as f64 / bot_days.max(1) as f64,
             foraged_food: total_units(self.month.foraged_food),
+            phone_owners: self.bots.phone_left.iter().filter(|&&days| days > 0).count() as u32,
             goods,
             resolve_groups: self.trait_stats(&money, &self.bots.resolve, &self.month.resolve),
             ambition_groups: self.trait_stats(&money, &self.bots.ambition, &self.month.ambition),

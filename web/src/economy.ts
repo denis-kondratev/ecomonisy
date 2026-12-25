@@ -10,6 +10,7 @@ export const GOODS = [
   { name: "Одежда", worker: "Портные", color: "#e76624" },
   { name: "Инструменты", worker: "Инструментальщики", color: "#00a888" },
   { name: "Развлечения", worker: "Артисты", color: "#d65fb0" },
+  { name: "Телефоны", worker: "Мастера по телефонам", color: "#d9a514" },
 ] as const;
 
 export const TRAINING = { name: "Учатся", color: "#8b939e" } as const;

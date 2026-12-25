@@ -16,7 +16,10 @@ impl World {
             }
             let output =
                 self.full_output(bot) * self.health(bot) * pow(labor, self.config.production.labor_exponent);
-            self.goods.produce(self.bots.profession[bot], bot, to_qty(output))?;
+            let profession = self.bots.profession[bot];
+            let done =
+                if profession == Good::Phones { self.phone_progress(bot, output) } else { to_qty(output) };
+            self.goods.produce(profession, bot, done)?;
             if self.config.switches.tool_wear && !self.bots.profession[bot].is_service() {
                 let tools = self.goods.own(Good::Tools, bot);
                 // Округляем вверх, иначе остатки инструментов служили бы вечно.
@@ -48,8 +51,13 @@ impl World {
         if self.is_training(bot) {
             return 0.0;
         }
-        let stock = to_units(self.goods.shop(self.bots.profession[bot], bot));
-        let max_stock = self.config.production.max_stock_days * self.full_output(bot);
+        let profession = self.bots.profession[bot];
+        let stock = self.goods.shop(profession, bot);
+        let (stock, max_stock) = match profession {
+            // Недоделанный телефон – не запас, иначе мастер бросал бы работу на середине.
+            Good::Phones => (to_units(self.whole_lots(profession, stock)), self.config.phones.workshop_stock),
+            _ => (to_units(stock), self.config.production.max_stock_days * self.full_output(bot)),
+        };
         (1.0 - stock / max_stock).clamp(0.0, 1.0)
     }
 

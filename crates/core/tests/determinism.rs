@@ -52,7 +52,8 @@ fn fork_and_saved_state_continue_identically() {
 fn matches_golden_fingerprint() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden.txt");
     let mut world = default_world();
-    live(&mut world, DAYS_PER_YEAR);
+    // Третий год нужен, чтобы захватить телефоны.
+    live(&mut world, 3 * DAYS_PER_YEAR);
     let actual = format!("{:016x}", world.fingerprint());
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         std::fs::write(path, format!("{actual}\n")).unwrap();
@@ -67,6 +68,7 @@ fn stage_one_world_is_unchanged() {
     const OLD_GOODS: [Good; 3] = [Good::Food, Good::Clothes, Good::Tools];
     let mut config = default_world().config().clone();
     config.switches.entertainment = false;
+    config.switches.phones = false;
     let mut world = World::new(config).unwrap();
     let mut hash = 0xCBF2_9CE4_8422_2325u64;
     let mut add = |value: u64| hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01B3);

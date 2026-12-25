@@ -22,6 +22,8 @@ pub enum Purpose {
     PriceDay = 11,
     Rivals = 12,
     ShowOffers = 13,
+    PhoneOffers = 14,
+    PhoneLife = 15,
 }
 
 #[derive(Clone, Debug)]

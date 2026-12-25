@@ -58,8 +58,16 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
 }
 
 fn header() -> Vec<String> {
-    let common =
-        ["seed", "day", "money_supply", "money_gini", "top10_money_share", "hungry_share", "foraged_food"];
+    let common = [
+        "seed",
+        "day",
+        "money_supply",
+        "money_gini",
+        "top10_money_share",
+        "hungry_share",
+        "foraged_food",
+        "phone_owners",
+    ];
     let mut names = common.map(String::from).to_vec();
     for good in Good::ALL {
         for column in
@@ -88,6 +96,7 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
         stats.top10_money_share.to_string(),
         stats.hungry_share.to_string(),
         stats.foraged_food.to_string(),
+        stats.phone_owners.to_string(),
     ];
     for good in &stats.goods {
         // Пустая ячейка – товара ещё нет или его пока никто не делает.
