@@ -19,12 +19,14 @@ pub struct WorldConfig {
     pub consumption: Consumption,
     pub needs: Needs,
     pub market: Market,
+    pub pricing: Pricing,
 }
 
 /// Механики, которые можно отключить, чтобы проверить их вклад.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Switches {
+    pub cost_floor: bool,
     pub subsistence: bool,
     pub tool_wear: bool,
 }
@@ -168,6 +170,24 @@ pub struct Market {
     pub tool_payback_days: f64,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pricing {
+    /// Продавец держит запас на столько дней своего выпуска: меньше – цена растёт, больше – падает.
+    pub target_stock_days: f64,
+    /// Наибольшее изменение цены за день.
+    pub max_step: f64,
+    /// Скорость реакции у каждого бота своя, равномерно между границами.
+    pub min_speed: f64,
+    pub max_speed: f64,
+    /// После стольких дней без единой продажи можно продавать ниже себестоимости.
+    pub stale_days: u32,
+    /// То же, если денег меньше, чем на столько дней еды.
+    pub food_reserve_days: f64,
+    /// За сколько дней усредняется доход.
+    pub income_days: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError(String);
 
@@ -253,6 +273,16 @@ impl WorldConfig {
         check("market.clothes_share", market.clothes_share, 0.0, 1.0)?;
         check("market.tools_share", market.tools_share, 0.0, 1.0)?;
         check("market.tool_payback_days", market.tool_payback_days, 0.0, MAX_DAYS)?;
+
+        let pricing = &self.pricing;
+        let max_target = production.max_stock_days;
+        check("pricing.target_stock_days", pricing.target_stock_days, TINY, max_target)?;
+        check("pricing.max_step", pricing.max_step, 0.0, 0.5)?;
+        check("pricing.min_speed", pricing.min_speed, 0.0, 1.0)?;
+        check("pricing.max_speed", pricing.max_speed, pricing.min_speed, 1.0)?;
+        check("pricing.stale_days", pricing.stale_days, 1, MAX_DAYS as u32)?;
+        check("pricing.food_reserve_days", pricing.food_reserve_days, 0.0, MAX_DAYS)?;
+        check("pricing.income_days", pricing.income_days, 1, MAX_DAYS as u32)?;
         Ok(())
     }
 }

@@ -14,6 +14,7 @@ pub enum Purpose {
     Talent = 3,
     MarketOrder = 4,
     Offers = 5,
+    PriceSpeed = 6,
 }
 
 #[derive(Clone, Debug)]

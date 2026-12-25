@@ -1,6 +1,6 @@
 //! Поведение мира целиком на нескольких seed.
 
-use economy_core::{DAYS_PER_YEAR, World, WorldConfig};
+use economy_core::{DAYS_PER_YEAR, Good, World, WorldConfig};
 
 const SEEDS: std::ops::Range<u32> = 1..6;
 
@@ -38,6 +38,24 @@ fn bot_index_gives_no_advantage() {
     // У 5 миров по 1000 ботов случайное отклонение среднего – около 0,014.
     let mean = total / SEEDS.len() as f64;
     assert!(mean.abs() < 0.05, "корреляция номера и денег {mean}");
+}
+
+/// Цены складываются сами: неурожай делает еду дороже, изобилие – дешевле.
+#[test]
+fn food_price_follows_scarcity() {
+    let price = |seed: u32, output_factor: f64| {
+        let mut config = world(seed).config().clone();
+        config.goods.food.output *= output_factor;
+        let mut world = World::new(config).unwrap();
+        for _ in 0..60 {
+            world.step().unwrap();
+        }
+        world.market_price(Good::Food)
+    };
+    for seed in SEEDS {
+        let (scarce, normal, abundant) = (price(seed, 0.5), price(seed, 1.0), price(seed, 2.0));
+        assert!(scarce > normal && normal > abundant, "seed {seed}: {scarce} {normal} {abundant}");
+    }
 }
 
 fn index_correlation(values: &[i64]) -> f64 {

@@ -1,6 +1,6 @@
 //! Потребление, удовлетворённость и натуральное хозяйство (раздел 4 описания).
 
-use crate::goods::{Qty, UNIT, to_qty};
+use crate::goods::{Qty, to_qty, to_units};
 use crate::{Good, SimError, World};
 
 /// Товары, которые закрывают потребности бота.
@@ -12,16 +12,21 @@ impl World {
         for bot in 0..self.bots.len() {
             for good in NEEDS {
                 let qty = self.wanted(good, bot).min(self.goods.shop(good, bot));
-                if qty > 0 {
-                    self.goods.hand_over(good, bot, bot, qty)?;
-                }
+                self.take_own(good, bot, qty)?;
             }
             if self.bots.profession[bot] == Good::Tools {
                 let profitable = self.profitable_tools(bot, self.price(Good::Tools, bot));
                 let qty = profitable.min(self.goods.shop(Good::Tools, bot));
-                self.goods.hand_over(Good::Tools, bot, bot, qty)?;
+                self.take_own(Good::Tools, bot, qty)?;
             }
         }
+        Ok(())
+    }
+
+    /// Свой товар – тоже доход, иначе профессия фермера казалась бы беднее, чем она есть.
+    fn take_own(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), SimError> {
+        self.bots.income_today[bot] += to_units(qty) * self.price(good, bot);
+        self.goods.hand_over(good, bot, bot, qty)?;
         Ok(())
     }
 
@@ -74,7 +79,7 @@ impl World {
         if !self.config.switches.subsistence || missing <= 0 {
             return Ok(());
         }
-        let cost = missing as f64 * self.market_price[Good::Food as usize] / UNIT as f64;
+        let cost = to_units(missing) * self.market_price[Good::Food as usize];
         if (self.money(bot) as f64) < cost {
             self.goods.forage(Good::Food, bot, missing)?;
         }
@@ -87,6 +92,7 @@ mod tests {
     use super::*;
     use crate::Goods;
     use crate::config::default_config;
+    use crate::goods::UNIT;
 
     fn world(money: i64, food: Qty) -> World {
         let mut config = default_config();

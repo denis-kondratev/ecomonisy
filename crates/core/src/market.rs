@@ -188,6 +188,8 @@ impl World {
             let sales = &mut self.sales_today[good as usize];
             sales.qty += qty;
             sales.revenue += cost;
+            self.bots.income_today[seller] += cost as f64;
+            self.bots.unsold_days[good as usize][seller] = 0;
             wanted -= qty;
             budget -= cost;
         }

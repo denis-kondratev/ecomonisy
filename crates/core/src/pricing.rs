@@ -1,0 +1,210 @@
+//! Доход, себестоимость и пересмотр цен (разделы 5 и 6 описания).
+
+use crate::goods::to_units;
+use crate::{Good, World};
+
+/// Чем живёт средний работник профессии.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Earnings {
+    pub income: f64,
+    pub talent: f64,
+}
+
+impl World {
+    /// Учитывает сегодняшний доход в среднем за последние `income_days` дней работы.
+    pub(crate) fn update_incomes(&mut self) {
+        let bots = &mut self.bots;
+        for bot in 0..bots.len() {
+            bots.work_days[bot] += 1;
+            // Пока бот работает недавно, это обычное среднее за все дни работы.
+            let days = bots.work_days[bot].min(self.config.pricing.income_days);
+            bots.income[bot] += (bots.income_today[bot] - bots.income[bot]) / f64::from(days);
+        }
+    }
+
+    /// Средний доход и талант работающих в каждой профессии. `None` – никто не работает.
+    pub(crate) fn earnings(&self) -> [Option<Earnings>; Good::COUNT] {
+        Good::ALL.map(|profession| {
+            let (mut count, mut income, mut talent) = (0u32, 0.0, 0.0);
+            for bot in 0..self.bots.len() {
+                if self.bots.profession[bot] == profession {
+                    count += 1;
+                    income += self.bots.income[bot];
+                    talent += self.bots.talent[profession as usize][bot];
+                }
+            }
+            let count_f = f64::from(count);
+            (count > 0).then(|| Earnings { income: income / count_f, talent: talent / count_f })
+        })
+    }
+
+    /// Доход, на который бот может рассчитывать в профессии с учётом своего таланта.
+    pub(crate) fn expected_income(&self, bot: usize, profession: Good, earnings: Earnings) -> f64 {
+        earnings.income * self.bots.talent[profession as usize][bot] / earnings.talent
+    }
+
+    pub(crate) fn update_prices(&mut self, earnings: &[Option<Earnings>; Good::COUNT]) {
+        for bot in 0..self.bots.len() {
+            for good in Good::ALL {
+                let unsold = &mut self.bots.unsold_days[good as usize][bot];
+                *unsold = if self.goods.shop(good, bot) == 0 { 0 } else { *unsold + 1 };
+            }
+            let good = self.bots.profession[bot];
+            self.bots.price[good as usize][bot] = self.revised_price(bot, earnings);
+        }
+    }
+
+    /// Цена растёт, когда товара меньше целевого запаса, и падает, когда он залежался.
+    fn revised_price(&self, bot: usize, earnings: &[Option<Earnings>; Good::COUNT]) -> f64 {
+        let pricing = &self.config.pricing;
+        let good = self.bots.profession[bot];
+        let price = self.price(good, bot);
+        let target = pricing.target_stock_days * self.full_output(bot);
+        let gap = (target - to_units(self.goods.shop(good, bot))) / target;
+        let step = (self.bots.price_speed[bot] * gap).clamp(-pricing.max_step, pricing.max_step);
+        let mut revised = price * (1.0 + step);
+
+        if self.config.switches.cost_floor && !self.must_sell(good, bot) {
+            // Если себестоимость выросла, цена догоняет её не быстрее обычного шага.
+            let floor = self.unit_cost(bot, earnings).min(price * (1.0 + pricing.max_step));
+            revised = revised.max(floor);
+        }
+        revised.clamp(MIN_PRICE, MAX_PRICE)
+    }
+
+    /// Товар залежался или не хватает денег на еду: бот согласен продавать в убыток.
+    fn must_sell(&self, good: Good, bot: usize) -> bool {
+        let pricing = &self.config.pricing;
+        let food_budget = pricing.food_reserve_days
+            * self.config.consumption.food_per_day
+            * self.market_price[Good::Food as usize];
+        self.bots.unsold_days[good as usize][bot] >= pricing.stale_days
+            || (self.money(bot) as f64) < food_budget
+    }
+
+    /// Износ инструментов и труд за полный рабочий день на единицу выпуска.
+    /// Труд стоит столько, сколько бот заработал бы в лучшей из других профессий.
+    pub(crate) fn unit_cost(&self, bot: usize, earnings: &[Option<Earnings>; Good::COUNT]) -> f64 {
+        let labor = Good::ALL
+            .into_iter()
+            .filter(|&other| other != self.bots.profession[bot])
+            .filter_map(|other| Some(self.expected_income(bot, other, earnings[other as usize]?)))
+            .fold(0.0, f64::max);
+        (self.wear_cost(bot, 1.0) + labor) / self.full_output(bot)
+    }
+
+    /// Во сколько обходится износ инструментов за рабочий день.
+    pub(crate) fn wear_cost(&self, bot: usize, labor: f64) -> f64 {
+        if !self.config.switches.tool_wear {
+            return 0.0;
+        }
+        to_units(self.goods.own(Good::Tools, bot))
+            * self.config.production.tool_wear
+            * labor
+            * self.market_price[Good::Tools as usize]
+    }
+}
+
+/// Одна минимальная денежная единица.
+const MIN_PRICE: f64 = 1.0;
+/// Предел, при котором цена заведомо помещается в `Money`.
+const MAX_PRICE: f64 = 1e15;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Goods;
+    use crate::config::default_config;
+    use crate::goods::to_qty;
+
+    /// Мир, где у бота 0 запас на `stock_days` дней своего выпуска.
+    fn world(stock_days: f64) -> World {
+        let mut world = World::new(default_config()).unwrap();
+        world.config.switches.cost_floor = false;
+        world.goods = Goods::new(world.bots.len(), [0, 0, 1000]);
+        let stock = to_qty(world.full_output(0) * stock_days);
+        world.goods.produce(world.bots.profession[0], 0, stock).unwrap();
+        world
+    }
+
+    /// Во сколько раз изменится цена бота 0 за один пересмотр.
+    fn change(world: &World, earnings: Option<Earnings>) -> f64 {
+        world.revised_price(0, &[earnings; Good::COUNT]) / world.price(world.bots.profession[0], 0)
+    }
+
+    /// Доход, при котором себестоимость бота 0 равна `cost`.
+    fn earnings_for_cost(world: &World, cost: f64) -> Option<Earnings> {
+        let others = Good::ALL.into_iter().filter(|&good| good != world.bots.profession[0]);
+        let talent = others.map(|good| world.bots.talent[good as usize][0]).fold(0.0, f64::max);
+        let labor = cost * world.full_output(0) - world.wear_cost(0, 1.0);
+        Some(Earnings { income: labor, talent })
+    }
+
+    #[test]
+    fn shortage_raises_price_and_surplus_lowers_it() {
+        let target = default_config().pricing.target_stock_days;
+        assert!(change(&world(0.0), None) > 1.0);
+        assert!((change(&world(target), None) - 1.0).abs() < 0.001);
+        assert!(change(&world(target * 2.0), None) < 1.0);
+    }
+
+    #[test]
+    fn price_step_is_limited_and_speed_is_personal() {
+        let mut world = world(1000.0);
+        let max_step = world.config.pricing.max_step;
+        assert!((change(&world, None) - (1.0 - max_step)).abs() < 1e-9);
+        world.goods = Goods::new(world.bots.len(), [0; Good::COUNT]);
+        world.bots.price_speed[0] = 0.01;
+        let slow = change(&world, None);
+        world.bots.price_speed[0] = 0.03;
+        assert!(change(&world, None) > slow);
+    }
+
+    #[test]
+    fn price_does_not_fall_below_cost() {
+        let mut world = world(1000.0);
+        world.config.switches.cost_floor = true;
+        let price = world.price(world.bots.profession[0], 0);
+        let earnings = earnings_for_cost(&world, price * 0.99);
+        assert!((change(&world, earnings) - 0.99).abs() < 1e-9);
+        // Себестоимость резко выросла: цена догоняет её постепенно.
+        let earnings = earnings_for_cost(&world, price * 5.0);
+        assert!((change(&world, earnings) - 1.0 - world.config.pricing.max_step).abs() < 1e-9);
+
+        world.config.switches.cost_floor = false;
+        assert!(change(&world, earnings) < 1.0);
+    }
+
+    #[test]
+    fn stale_goods_and_poverty_allow_selling_at_a_loss() {
+        let mut stale = world(1000.0);
+        stale.config.switches.cost_floor = true;
+        let good = stale.bots.profession[0];
+        let mut poor = stale.clone();
+        let earnings = earnings_for_cost(&stale, stale.price(good, 0));
+        assert!(change(&stale, earnings) >= 1.0 - 1e-9);
+
+        stale.bots.unsold_days[good as usize][0] = stale.config.pricing.stale_days;
+        assert!(change(&stale, earnings) < 1.0);
+
+        poor.ledger.transfer(poor.bots.accounts[0], poor.bots.accounts[1], poor.money(0)).unwrap();
+        assert!(change(&poor, earnings) < 1.0);
+    }
+
+    #[test]
+    fn cost_includes_wear_and_best_alternative() {
+        let world = world(0.0);
+        let profession = world.bots.profession[0];
+        let mut earnings = Good::ALL.map(|_| Some(Earnings { income: 0.0, talent: 1.0 }));
+        let wear = world.wear_cost(0, 1.0) / world.full_output(0);
+        assert!(wear > 0.0 && (world.unit_cost(0, &earnings) - wear).abs() < 1e-9);
+
+        // Доход в своей профессии не важен, в другой – учитывается вместе с талантом.
+        earnings[profession as usize] = Some(Earnings { income: 9e9, talent: 1.0 });
+        assert!((world.unit_cost(0, &earnings) - wear).abs() < 1e-9);
+        let other = Good::ALL.into_iter().find(|&good| good != profession).unwrap();
+        earnings[other as usize] = Some(Earnings { income: 700.0, talent: 0.5 });
+        let expected = 700.0 * world.bots.talent[other as usize][0] / 0.5 / world.full_output(0);
+        assert!((world.unit_cost(0, &earnings) - wear - expected).abs() < 1e-9);
+    }
+}

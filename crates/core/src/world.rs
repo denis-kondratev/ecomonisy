@@ -52,6 +52,8 @@ impl World {
         self.take_own_goods()?;
         self.trade()?;
         self.consume()?;
+        self.update_incomes();
+        self.update_prices(&self.earnings());
         self.ledger.verify()?;
         self.goods.verify()?;
         Ok(())
@@ -67,6 +69,11 @@ impl World {
 
     pub fn goods(&self) -> &Goods {
         &self.goods
+    }
+
+    /// Последняя средняя цена единицы товара.
+    pub fn market_price(&self, good: Good) -> f64 {
+        self.market_price[good as usize]
     }
 
     pub fn bot_professions(&self) -> &[Good] {

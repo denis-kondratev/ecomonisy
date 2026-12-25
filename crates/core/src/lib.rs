@@ -8,6 +8,7 @@ pub mod ledger;
 mod market;
 pub mod math;
 mod needs;
+mod pricing;
 mod production;
 pub mod rng;
 pub mod stats;

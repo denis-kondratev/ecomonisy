@@ -10,6 +10,7 @@ impl World {
         for bot in 0..self.bots.len() {
             let labor = self.labor(bot);
             self.bots.labor[bot] = labor;
+            self.bots.income_today[bot] = -self.wear_cost(bot, labor);
             if labor == 0.0 {
                 continue;
             }
