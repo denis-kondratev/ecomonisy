@@ -82,8 +82,11 @@ async function start(): Promise<void> {
   const frame = (now: number) => {
     if (!running) return;
     try {
-      owed += (Math.min(now - previous, MAX_FRAME_MS) / 1000) * Number(speed.value);
-      previous = now;
+      // Первый кадр бывает не позже нажатия кнопки, а 0 * Infinity – это NaN, и мир встал бы навсегда.
+      if (now > previous) {
+        owed += (Math.min(now - previous, MAX_FRAME_MS) / 1000) * Number(speed.value);
+        previous = now;
+      }
       const months = history.length;
       const days = Math.floor(owed);
       if (days > 0) {
