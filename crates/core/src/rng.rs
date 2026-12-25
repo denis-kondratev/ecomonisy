@@ -10,6 +10,8 @@ use crate::math;
 #[repr(u64)]
 pub enum Purpose {
     InitialMoney = 1,
+    Profession = 2,
+    Talent = 3,
 }
 
 #[derive(Clone, Debug)]

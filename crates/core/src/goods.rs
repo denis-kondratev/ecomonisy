@@ -1,0 +1,257 @@
+//! Товары и склады. Количество меняется только через методы `Goods`, как деньги через `Ledger`.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// Количество товара в тысячных долях единицы.
+pub type Qty = i64;
+
+/// Тысячных долей в одной единице товара.
+pub const UNIT: Qty = 1000;
+
+/// Товар и одновременно профессия того, кто его делает.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Good {
+    Food,
+    Clothes,
+    Tools,
+}
+
+impl Good {
+    pub const COUNT: usize = 3;
+    pub const ALL: [Self; Self::COUNT] = [Self::Food, Self::Clothes, Self::Tools];
+
+    /// Имя в настройках и CSV.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Food => "food",
+            Self::Clothes => "clothes",
+            Self::Tools => "tools",
+        }
+    }
+}
+
+/// Переводит единицы из настроек в тысячные доли.
+pub fn to_qty(units: f64) -> Qty {
+    (units * UNIT as f64).round() as Qty
+}
+
+pub fn to_units(qty: Qty) -> f64 {
+    qty as f64 / UNIT as f64
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GoodsError {
+    NegativeQuantity { good: Good, qty: Qty },
+    Shortage { good: Good, bot: usize, available: Qty, qty: Qty },
+    Imbalance { good: Good, stored: Qty, expected: Qty, flows: Flows },
+}
+
+impl fmt::Display for GoodsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NegativeQuantity { good, qty } => {
+                write!(f, "отрицательное количество товара {}: {qty}", good.key())
+            }
+            Self::Shortage { good, bot, available, qty } => {
+                write!(f, "у бота {bot} есть {available} товара {}, нужно {qty}", good.key())
+            }
+            Self::Imbalance { good, stored, expected, flows } => write!(
+                f,
+                "товар {} не сходится: на складах {stored}, должно быть {expected}, за день {flows:?}",
+                good.key()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GoodsError {}
+
+/// Движение одного товара за день.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Flows {
+    /// Остаток по итогам прошлой сверки.
+    pub opening: Qty,
+    pub produced: Qty,
+    /// Добыто натуральным хозяйством, в выпуск не входит.
+    pub foraged: Qty,
+    pub consumed: Qty,
+    pub worn: Qty,
+}
+
+impl Flows {
+    fn closing(&self) -> Qty {
+        self.opening + self.produced + self.foraged - self.consumed - self.worn
+    }
+}
+
+/// Запасы одного товара у всех ботов.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Store {
+    /// Личные вещи: запас еды, гардероб, рабочие инструменты. Их не продают.
+    own: Vec<Qty>,
+    /// Товар на продажу.
+    shop: Vec<Qty>,
+    flows: Flows,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Goods {
+    stores: [Store; Good::COUNT],
+}
+
+impl Goods {
+    /// Раздаёт всем ботам одинаковый стартовый запас личных вещей.
+    pub fn new(population: usize, initial: [Qty; Good::COUNT]) -> Self {
+        let stores = initial.map(|qty| Store {
+            own: vec![qty; population],
+            shop: vec![0; population],
+            flows: Flows { opening: qty * population as Qty, ..Flows::default() },
+        });
+        Self { stores }
+    }
+
+    pub fn own(&self, good: Good, bot: usize) -> Qty {
+        self.stores[good as usize].own[bot]
+    }
+
+    pub fn shop(&self, good: Good, bot: usize) -> Qty {
+        self.stores[good as usize].shop[bot]
+    }
+
+    pub fn flows(&self, good: Good) -> &Flows {
+        &self.stores[good as usize].flows
+    }
+
+    /// Открывает новый день. Остаток берётся из прошлого баланса, а не из складов:
+    /// так сверка поймает и изменения между днями.
+    pub fn start_day(&mut self) {
+        for store in &mut self.stores {
+            store.flows = Flows { opening: store.flows.closing(), ..Flows::default() };
+        }
+    }
+
+    /// Выпуск поступает на продажу.
+    pub fn produce(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), GoodsError> {
+        check_qty(good, qty)?;
+        let store = &mut self.stores[good as usize];
+        store.shop[bot] += qty;
+        store.flows.produced += qty;
+        Ok(())
+    }
+
+    /// Натуральное хозяйство: товар сразу становится личным, поэтому продать его нельзя.
+    pub fn forage(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), GoodsError> {
+        check_qty(good, qty)?;
+        let store = &mut self.stores[good as usize];
+        store.own[bot] += qty;
+        store.flows.foraged += qty;
+        Ok(())
+    }
+
+    /// Передаёт товар с продажи в личные вещи покупателя. Производитель может взять и у себя.
+    pub fn hand_over(&mut self, good: Good, from: usize, to: usize, qty: Qty) -> Result<(), GoodsError> {
+        let store = &mut self.stores[good as usize];
+        withdraw(&mut store.shop, good, from, qty)?;
+        store.own[to] += qty;
+        Ok(())
+    }
+
+    pub fn consume(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), GoodsError> {
+        let store = &mut self.stores[good as usize];
+        withdraw(&mut store.own, good, bot, qty)?;
+        store.flows.consumed += qty;
+        Ok(())
+    }
+
+    pub fn wear(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), GoodsError> {
+        let store = &mut self.stores[good as usize];
+        withdraw(&mut store.own, good, bot, qty)?;
+        store.flows.worn += qty;
+        Ok(())
+    }
+
+    /// Сверка: было + произведено + добыто - потрачено - износилось = стало.
+    pub fn verify(&self) -> Result<(), GoodsError> {
+        for good in Good::ALL {
+            let store = &self.stores[good as usize];
+            let stored = store.own.iter().chain(&store.shop).sum();
+            let expected = store.flows.closing();
+            if stored != expected {
+                return Err(GoodsError::Imbalance { good, stored, expected, flows: store.flows.clone() });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_qty(good: Good, qty: Qty) -> Result<(), GoodsError> {
+    if qty < 0 { Err(GoodsError::NegativeQuantity { good, qty }) } else { Ok(()) }
+}
+
+fn withdraw(stocks: &mut [Qty], good: Good, bot: usize, qty: Qty) -> Result<(), GoodsError> {
+    check_qty(good, qty)?;
+    let available = stocks[bot];
+    if available < qty {
+        return Err(GoodsError::Shortage { good, bot, available, qty });
+    }
+    stocks[bot] = available - qty;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn two_bots() -> Goods {
+        Goods::new(2, [5 * UNIT, 2 * UNIT, UNIT])
+    }
+
+    #[test]
+    fn all_movements_balance() {
+        let mut goods = two_bots();
+        goods.verify().unwrap();
+        goods.start_day();
+        goods.produce(Good::Food, 0, 3000).unwrap();
+        goods.hand_over(Good::Food, 0, 1, 1200).unwrap();
+        goods.consume(Good::Food, 1, 1000).unwrap();
+        goods.forage(Good::Food, 0, 400).unwrap();
+        goods.wear(Good::Tools, 0, 7).unwrap();
+        goods.verify().unwrap();
+        assert_eq!(goods.shop(Good::Food, 0), 1800);
+        assert_eq!(goods.own(Good::Food, 1), 5200);
+
+        goods.start_day();
+        goods.verify().unwrap();
+        assert_eq!(goods.flows(Good::Food).opening, 12_400);
+        assert_eq!(goods.flows(Good::Food).produced, 0);
+    }
+
+    #[test]
+    fn foraged_food_cannot_be_sold() {
+        let mut goods = Goods::new(2, [0; Good::COUNT]);
+        goods.forage(Good::Food, 0, 400).unwrap();
+        assert!(matches!(goods.hand_over(Good::Food, 0, 1, 1), Err(GoodsError::Shortage { .. })));
+    }
+
+    #[test]
+    fn failed_operations_change_nothing() {
+        let mut goods = two_bots();
+        assert!(matches!(goods.produce(Good::Food, 0, -1), Err(GoodsError::NegativeQuantity { .. })));
+        assert!(matches!(goods.hand_over(Good::Food, 0, 1, 1), Err(GoodsError::Shortage { .. })));
+        assert!(matches!(goods.consume(Good::Food, 0, 5001), Err(GoodsError::Shortage { .. })));
+        assert!(matches!(goods.wear(Good::Tools, 0, -5), Err(GoodsError::NegativeQuantity { .. })));
+        goods.verify().unwrap();
+        assert_eq!(goods.own(Good::Food, 0), 5000);
+    }
+
+    #[test]
+    fn verify_catches_changes_between_days() {
+        let mut goods = two_bots();
+        goods.stores[Good::Clothes as usize].own[1] += 1;
+        goods.start_day();
+        assert!(matches!(goods.verify(), Err(GoodsError::Imbalance { good: Good::Clothes, .. })));
+    }
+}

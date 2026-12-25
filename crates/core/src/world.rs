@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+use crate::bots::Bots;
+use crate::goods::to_qty;
 use crate::rng::{Purpose, Rng};
 use crate::stats::gini;
-use crate::{AccountId, ConfigError, Ledger, LedgerError, Money, Stats, WorldConfig};
+use crate::{ConfigError, Good, Goods, Ledger, Money, SimError, Stats, WorldConfig};
 
 pub const DAYS_PER_MONTH: u32 = 30;
 pub const DAYS_PER_YEAR: u32 = 12 * DAYS_PER_MONTH;
@@ -10,18 +12,18 @@ pub const DAYS_PER_YEAR: u32 = 12 * DAYS_PER_MONTH;
 /// Полное состояние мира. `clone()` – это и есть «Развилка».
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct World {
-    config: WorldConfig,
-    day: u32,
-    ledger: Ledger,
-    /// Данные ботов лежат в отдельных массивах, индекс – номер бота.
-    bot_accounts: Vec<AccountId>,
+    pub(crate) config: WorldConfig,
+    pub(crate) day: u32,
+    pub(crate) ledger: Ledger,
+    pub(crate) goods: Goods,
+    pub(crate) bots: Bots,
 }
 
 impl World {
     pub fn new(config: WorldConfig) -> Result<Self, ConfigError> {
         config.validate()?;
         let mut ledger = Ledger::default();
-        let mut bot_accounts = Vec::with_capacity(config.population as usize);
+        let mut accounts = Vec::with_capacity(config.population as usize);
         for bot in 0..config.population {
             let account = ledger.open_account();
             let shift = Rng::new(u64::from(config.seed), 0, bot, Purpose::InitialMoney).normal();
@@ -29,16 +31,22 @@ impl World {
             ledger
                 .issue(account, money.round().max(0.0) as Money)
                 .expect("границы настроек исключают переполнение");
-            bot_accounts.push(account);
+            accounts.push(account);
         }
-        Ok(Self { config, day: 0, ledger, bot_accounts })
+        let initial = Good::ALL.map(|good| to_qty(*config.initial_goods.get(good)));
+        let goods = Goods::new(accounts.len(), initial);
+        let bots = Bots::new(&config, accounts);
+        Ok(Self { config, day: 0, ledger, goods, bots })
     }
 
-    /// Проживает один день. Ошибка означает нарушение денежной проверки.
-    pub fn step(&mut self) -> Result<(), LedgerError> {
+    /// Проживает один день. Ошибка означает, что деньги или товары не сходятся.
+    pub fn step(&mut self) -> Result<(), SimError> {
         self.day += 1;
+        self.goods.start_day();
         // Этап 1: производство → рынок → потребление → пересмотр цен.
-        self.ledger.verify()
+        self.ledger.verify()?;
+        self.goods.verify()?;
+        Ok(())
     }
 
     pub fn day(&self) -> u32 {
@@ -49,8 +57,20 @@ impl World {
         &self.config
     }
 
+    pub fn goods(&self) -> &Goods {
+        &self.goods
+    }
+
+    pub fn bot_professions(&self) -> &[Good] {
+        &self.bots.profession
+    }
+
+    pub fn bot_talents(&self, profession: Good) -> &[f64] {
+        &self.bots.talent[profession as usize]
+    }
+
     pub fn bot_money(&self) -> Vec<Money> {
-        self.bot_accounts.iter().map(|id| self.ledger.balances()[id.0 as usize]).collect()
+        self.bots.accounts.iter().map(|id| self.ledger.balances()[id.0 as usize]).collect()
     }
 
     pub fn stats(&self) -> Stats {

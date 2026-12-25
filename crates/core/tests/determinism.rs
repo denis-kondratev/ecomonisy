@@ -1,4 +1,4 @@
-use economy_core::{DAYS_PER_YEAR, World, WorldConfig};
+use economy_core::{DAYS_PER_YEAR, Good, World, WorldConfig};
 
 fn default_world() -> World {
     let config = WorldConfig::from_toml(include_str!("../../../configs/default.toml")).unwrap();
@@ -59,4 +59,30 @@ fn bad_configs_are_rejected() {
     assert!(WorldConfig::from_toml(&good.replace("population", "popluation")).is_err());
     assert!(WorldConfig::from_toml(&good.replace("population = 1000", "population = 0")).is_err());
     assert!(WorldConfig::from_toml(&good.replace("mean = ", "mean = -")).is_err());
+    assert!(WorldConfig::from_toml(&good.replace("mean = 1.0", "mean = nan")).is_err());
+    assert!(WorldConfig::from_toml(&good.replace("initial_share = 0.35", "initial_share = 0.5")).is_err());
+}
+
+#[test]
+fn recipes_with_inputs_are_rejected_for_now() {
+    let good = include_str!("../../../configs/default.toml");
+    let text = good.replacen("inputs = []", "inputs = [{ good = \"clothes\", amount = 0.5 }]", 2);
+    let error = WorldConfig::from_toml(&text).unwrap_err().to_string();
+    assert!(error.contains("goods.food.inputs"), "{error}");
+}
+
+#[test]
+fn professions_and_talents_follow_config() {
+    let world = default_world();
+    for profession in Good::ALL {
+        let count = world.bot_professions().iter().filter(|&&p| p == profession).count();
+        let expected = world.config().goods.get(profession).initial_share * 1000.0;
+        assert!((count as f64 - expected).abs() < 60.0, "{profession:?}: {count}, ожидалось {expected}");
+
+        let talents = world.bot_talents(profession);
+        let mean = talents.iter().sum::<f64>() / talents.len() as f64;
+        assert!((mean - 1.0).abs() < 0.03, "средний талант {mean}");
+        assert!(talents.iter().all(|&t| t >= world.config().talent.min));
+    }
+    assert_ne!(world.bot_talents(Good::Food), world.bot_talents(Good::Tools));
 }
