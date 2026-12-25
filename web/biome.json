@@ -1,0 +1,4 @@
+{
+  "files": { "includes": ["**", "!dist", "!src/wasm"] },
+  "formatter": { "indentStyle": "space", "lineWidth": 100 }
+}

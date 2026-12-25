@@ -1,0 +1,10 @@
+/target
+/.tools
+/out
+node_modules
+/web/dist
+/web/src/wasm
+.DS_Store
+**/.claude/.cc-writes
+.claude/settings.local.json
+/.cargo

@@ -1,0 +1,15 @@
+# Запреты, на которых держится повторяемость прогонов.
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "порядок обхода случаен, используй Vec или BTreeMap" },
+  { path = "std::collections::HashSet", reason = "порядок обхода случаен, используй Vec или BTreeSet" },
+  { path = "std::time::Instant", reason = "ядро не знает о реальном времени" },
+  { path = "std::time::SystemTime", reason = "ядро не знает о реальном времени" },
+]
+disallowed-methods = [
+  { path = "f64::powf", reason = "результат зависит от платформы, используй crate::math" },
+  { path = "f64::powi", reason = "результат зависит от платформы, используй crate::math" },
+  { path = "f64::exp", reason = "результат зависит от платформы, используй crate::math" },
+  { path = "f64::ln", reason = "результат зависит от платформы, используй crate::math" },
+  { path = "f64::sin", reason = "результат зависит от платформы, используй crate::math" },
+  { path = "f64::cos", reason = "результат зависит от платформы, используй crate::math" },
+]
