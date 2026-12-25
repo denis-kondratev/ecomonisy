@@ -39,6 +39,12 @@ pub struct Switches {
     pub desired_income: bool,
     pub entertainment: bool,
     pub phones: bool,
+    /// Голодный тратит больше обычного только на еду.
+    pub hunger_budget_for_food: bool,
+    /// Кому не на что есть и чей товар залежался, того робость не держит в профессии.
+    pub ruined_leave: bool,
+    /// В долгое дело идут, только если есть на что жить до первой продажи.
+    pub living_reserve: bool,
     /// Желание выделиться тем, чего нет у знакомых.
     pub standing_out: bool,
     /// Желание не отстать от знакомых.
@@ -338,6 +344,8 @@ pub struct Career {
     /// Вероятность перехода за месяц при наибольшем давлении у бота средней амбициозности.
     pub max_chance: f64,
     pub training_days: u32,
+    /// Если первую вещь делать дольше, нужны деньги на еду на весь этот срок и на учёбу.
+    pub long_work_days: f64,
     /// В опустевшей профессии ждут доход во столько раз больше лучшего среднего.
     pub empty_income_factor: f64,
 }
@@ -488,6 +496,7 @@ impl WorldConfig {
         check("career.ambition_weight", career.ambition_weight, 0.0, 1.0)?;
         check("career.max_chance", career.max_chance, 0.0, 1.0)?;
         check("career.training_days", career.training_days, 1, MAX_DAYS as u32)?;
+        check("career.long_work_days", career.long_work_days, 0.0, MAX_DAYS)?;
         check("career.empty_income_factor", career.empty_income_factor, 1.0, 100.0)?;
         Ok(())
     }

@@ -92,10 +92,23 @@ impl World {
         Good::ALL
             .into_iter()
             .filter(|&good| good != self.bots.profession[bot] && self.is_available(good))
+            .filter(|&good| self.can_afford_to_start(bot, good))
             // Там, где никто не работает, новичок ждёт высокий доход.
             .map(|good| (good, self.expected_income(bot, good, earnings[good as usize].unwrap_or(empty))))
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .expect("профессий больше одной")
+    }
+
+    /// Хватит ли боту на еду, пока он учится и делает первую вещь на продажу. Для быстрых дел это не важно:
+    /// иначе нищий не смог бы уйти никуда.
+    fn can_afford_to_start(&self, bot: usize, good: Good) -> bool {
+        if !self.config.switches.living_reserve || !self.config.goods.get(good).whole_units {
+            return true;
+        }
+        let days = 1.0 / self.output_in(good, bot);
+        let career = &self.config.career;
+        let idle = days + f64::from(career.training_days);
+        days <= career.long_work_days || self.money(bot) as f64 >= idle * self.daily_food_cost()
     }
 
     /// Вероятность перехода растёт с решимостью, выгодой, трудностями и нехваткой до желаемого дохода.
@@ -123,7 +136,10 @@ impl World {
         // потолка: иначе при большой выгоде, как на старте, разницы между ботами не было бы.
         let drive = career.ambition_weight * (2.0 * self.bots.ambition[bot] - 1.0);
         let push = pressure + drive * (pressure - escape);
-        (career.max_chance * self.bots.resolve[bot] * push).min(1.0)
+        // Разорившемуся без покупателей терять нечего, робость его больше не держит.
+        let ruined = self.config.switches.ruined_leave && self.is_ruined(bot);
+        let resolve = if ruined { 1.0 } else { self.bots.resolve[bot] };
+        (career.max_chance * resolve * push).min(1.0)
     }
 
     /// Насколько плохи дела, от 0 до 1: товар не продаётся или бот голодает.
@@ -489,5 +505,57 @@ mod tests {
         let before = world.bots.profession.clone();
         live(&mut world, 360);
         assert_eq!(world.bots.profession, before);
+    }
+
+    /// Все на рынке телефонов, а покупателей нет: бот 0 – робкий мастер без денег с готовыми телефонами.
+    fn ruined_master(rule: bool) -> World {
+        let mut world = world(1);
+        world.config.switches.ruined_leave = rule;
+        world.day = world.config.phones.available_from;
+        for bot in 0..100 {
+            world.bots.profession[bot] = Good::Phones;
+            world.bots.work_days[bot] = 200;
+            world.bots.resolve[bot] = 0.02;
+            world.goods.produce(Good::Phones, bot, 2 * UNIT).unwrap();
+            world.bots.unsold_days[Good::Phones as usize][bot] = world.config.phones.stale_days;
+            let money = world.money(bot);
+            world.ledger.transfer(world.bots.accounts[bot], world.bots.accounts[999], money - 1).unwrap();
+        }
+        // Телефон никому не по карману.
+        world.bots.price[Good::Phones as usize].fill(1e8);
+        world.market_price[Good::Phones as usize] = 1e8;
+        world
+    }
+
+    /// Разорившийся без покупателей за полгода уходит, даже если робок.
+    #[test]
+    fn ruined_master_does_not_stay_for_years() {
+        let stayed = |rule: bool| {
+            let mut world = ruined_master(rule);
+            live(&mut world, 180);
+            (0..100).filter(|&bot| world.bots.career_changes[bot] == 0).count()
+        };
+        let (with_rule, without) = (stayed(true), stayed(false));
+        assert!(with_rule <= 25, "с правилом остались {with_rule}");
+        assert!(without >= 80, "без правила остались {without}");
+    }
+
+    /// За телефон берётся тот, кому хватит на еду до первой продажи. Быстрые дела открыты и нищему.
+    #[test]
+    fn long_work_needs_money_to_live_on() {
+        let mut world = world(1);
+        world.day = world.config.phones.available_from;
+        let food = world.daily_food_cost();
+        let days = 1.0 / world.output_in(Good::Phones, 0) + f64::from(world.config.career.training_days);
+        let mut can_start = |money: f64, good: Good| {
+            let extra = world.money(0) - money as i64;
+            let (from, to) = if extra > 0 { (0, 1) } else { (1, 0) };
+            world.ledger.transfer(world.bots.accounts[from], world.bots.accounts[to], extra.abs()).unwrap();
+            world.can_afford_to_start(0, good)
+        };
+        assert!(!can_start(days * food * 0.9, Good::Phones) && can_start(days * food * 1.1, Good::Phones));
+        assert!(Good::ALL.into_iter().filter(|&good| good != Good::Phones).all(|good| can_start(1.0, good)));
+        world.config.switches.living_reserve = false;
+        assert!(world.can_afford_to_start(0, Good::Phones));
     }
 }

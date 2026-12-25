@@ -106,15 +106,28 @@ impl World {
         wished.clamp(MIN_PRICE, MAX_PRICE)
     }
 
+    /// Денег меньше, чем на `food_reserve_days` дней еды.
+    fn lacks_food_money(&self, bot: usize) -> bool {
+        (self.money(bot) as f64) < self.config.pricing.food_reserve_days * self.daily_food_cost()
+    }
+
+    pub(crate) fn daily_food_cost(&self) -> f64 {
+        self.config.consumption.food_per_day * self.market_price[Good::Food as usize]
+    }
+
+    /// Готовый товар давно не берут. Услуга не залёживается: завтра продаются уже другие места.
+    fn lies_stale(&self, good: Good, bot: usize) -> bool {
+        !good.is_service() && self.bots.unsold_days[good as usize][bot] >= self.stale_days(good)
+    }
+
     /// Товар залежался или не хватает денег на еду: бот согласен продавать в убыток.
     fn must_sell(&self, good: Good, bot: usize) -> bool {
-        let pricing = &self.config.pricing;
-        let food_budget = pricing.food_reserve_days
-            * self.config.consumption.food_per_day
-            * self.market_price[Good::Food as usize];
-        let lies_stale = self.bots.unsold_days[good as usize][bot] >= self.stale_days(good);
-        // Услуга не залёживается: завтра продаются уже другие места.
-        (lies_stale && !good.is_service()) || (self.money(bot) as f64) < food_budget
+        self.lies_stale(good, bot) || self.lacks_food_money(bot)
+    }
+
+    /// Покупателей нет, и есть не на что: держаться за профессию больше незачем.
+    pub(crate) fn is_ruined(&self, bot: usize) -> bool {
+        self.lies_stale(self.bots.profession[bot], bot) && self.lacks_food_money(bot)
     }
 
     /// Износ инструментов и труд за полный рабочий день на единицу выпуска.

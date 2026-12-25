@@ -38,11 +38,18 @@ impl World {
     }
 
     /// Личные покупки из одного дневного бюджета: первым идёт товар с большей пользой на единицу цены.
+    /// Голодный тратит больше обычного, но только на еду. Иначе, получив большие деньги, он за день
+    /// спустил бы их на одежду и снова остался бы без еды.
     fn buy_for_needs(&mut self, bot: usize, fair: &mut Fair, rng: &mut Rng) -> Result<(), SimError> {
         let market = &self.config.market;
         let hunger = 1.0 - self.bots.satisfaction[Need::Food as usize][bot];
         let share = market.daily_share + (market.hungry_share - market.daily_share) * hunger;
         let budget = self.budget(bot, share);
+        let usual = if self.config.switches.hunger_budget_for_food {
+            self.budget(bot, market.daily_share)
+        } else {
+            budget
+        };
 
         let mut wishes = PERSONAL.map(|good| {
             let qty = self.whole_lots(good, self.wanted(good, bot));
@@ -66,16 +73,17 @@ impl World {
                 Good::Food => 0.0,
                 _ => self.config.consumption.food_per_day * self.market_price[Good::Food as usize],
             };
-            let pace = self.daily_saving(budget).min(budget - food_cost as Money).max(0);
+            let pace = self.daily_saving(usual).min(usual - food_cost as Money).max(0);
             self.bots.need_savings[bot] =
-                self.reviewed(bot, &self.bots.need_savings[bot], &wishes, budget, pace);
+                self.reviewed(bot, &self.bots.need_savings[bot], &wishes, usual, pace);
         }
         wishes.sort_by(|a, b| b.value.total_cmp(&a.value));
         put_food_before_pleasures(&mut wishes);
-        let mut left = budget;
+        let mut spent = 0;
         for wish in wishes {
+            let limit = if wish.good == Good::Food { budget } else { usual };
             if wish.value > 0.0 {
-                left -= self.obtain(bot, wish, budget, left, fair)?;
+                spent += self.obtain(bot, wish, limit, (limit - spent).max(0), fair)?;
             }
         }
         Ok(())
@@ -575,5 +583,22 @@ mod tests {
         world.bots.satisfaction[Need::Pleasure as usize].fill(0.0);
         visit(&mut world, REVIEW_DAY);
         assert_eq!(world.bots.need_savings[BUYER], Savings::default());
+    }
+
+    /// Голодный с большой выручкой наедается, но не спускает всё за день на одежду.
+    #[test]
+    fn hungry_bot_overspends_only_on_food() {
+        let clothes_after = |only_food: bool| {
+            let mut world = shop();
+            world.config.switches.hunger_budget_for_food = only_food;
+            world.config.switches.saving = false;
+            world.bots.satisfaction[Need::Food as usize][BUYER] = 0.3;
+            world.bots.satisfaction[Need::Clothes as usize][BUYER] = 0.0;
+            visit(&mut world, 1);
+            assert!(bought(&world, Good::Food) > 0);
+            bought(&world, Good::Clothes)
+        };
+        assert!(clothes_after(false) >= 3 * UNIT, "{}", clothes_after(false));
+        assert_eq!(clothes_after(true), 0, "обычного бюджета на одежду не хватает");
     }
 }

@@ -34,8 +34,12 @@ impl World {
 
     /// Выпуск сытого бота за полный рабочий день, в единицах товара. У артиста – мест в зале.
     pub(crate) fn full_output(&self, bot: usize) -> f64 {
+        self.output_in(self.bots.profession[bot], bot)
+    }
+
+    /// То же в любой профессии, с нынешними инструментами бота.
+    pub(crate) fn output_in(&self, profession: Good, bot: usize) -> f64 {
         let production = &self.config.production;
-        let profession = self.bots.profession[bot];
         if profession.is_service() {
             // Инструменты не помогут обслужить больше людей за день.
             return self.config.goods.get(profession).output * self.bots.talent[profession as usize][bot];
