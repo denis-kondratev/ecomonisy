@@ -88,7 +88,7 @@ REWORK_WORLDS = {
     "base": ("всё включено", {}),
     "rework.no_rescue": ("новость, без правил против нищеты", NO_RESCUE),
     "rework.no_food_first": ("без бюджета голодного", OFF["hunger_budget_for_food"]),
-    "rework.no_leave": ("без ухода разорившихся", OFF["ruined_leave"]),
+    "rework.leave": ("с уходом разорившихся", {"switches.ruined_leave": True}),
     "rework.no_reserve": ("без запаса на долгое дело", OFF["living_reserve"]),
     "rework.no_caution": ("без осторожности", OFF["caution"]),
     "rework.no_envy": ("без зависти", OFF["envy"]),
@@ -707,7 +707,7 @@ def command_rework(args, config):
     table(["Месяц волны", *(str(3 * i) for i in range(1, 13))], rows)
 
     print(f"\n## Нищие: денег меньше {POOR // 100} монет, ботов на мир в конце года")
-    worlds = ("rework.before", "rework.no_news", "base", "rework.no_leave")
+    worlds = ("rework.before", "rework.no_news", "base", "rework.leave")
     poor = {}
     for name in worlds:
         path = args.out / f"{name}-bots.csv"
