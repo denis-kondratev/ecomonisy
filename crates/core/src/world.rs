@@ -17,6 +17,8 @@ pub struct World {
     pub(crate) ledger: Ledger,
     pub(crate) goods: Goods,
     pub(crate) bots: Bots,
+    /// Последняя средняя цена единицы каждого товара.
+    pub(crate) market_price: [f64; Good::COUNT],
 }
 
 impl World {
@@ -36,14 +38,17 @@ impl World {
         let initial = Good::ALL.map(|good| to_qty(*config.initial_goods.get(good)));
         let goods = Goods::new(accounts.len(), initial);
         let bots = Bots::new(&config, accounts);
-        Ok(Self { config, day: 0, ledger, goods, bots })
+        let market_price = Good::ALL.map(|good| config.goods.get(good).initial_price);
+        Ok(Self { config, day: 0, ledger, goods, bots, market_price })
     }
 
     /// Проживает один день. Ошибка означает, что деньги или товары не сходятся.
     pub fn step(&mut self) -> Result<(), SimError> {
         self.day += 1;
         self.goods.start_day();
-        // Этап 1: производство → рынок → потребление → пересмотр цен.
+        self.produce()?;
+        self.take_own_goods()?;
+        self.consume()?;
         self.ledger.verify()?;
         self.goods.verify()?;
         Ok(())
@@ -69,8 +74,12 @@ impl World {
         &self.bots.talent[profession as usize]
     }
 
+    pub(crate) fn money(&self, bot: usize) -> Money {
+        self.ledger.balances()[self.bots.accounts[bot].0 as usize]
+    }
+
     pub fn bot_money(&self) -> Vec<Money> {
-        self.bots.accounts.iter().map(|id| self.ledger.balances()[id.0 as usize]).collect()
+        (0..self.bots.len()).map(|bot| self.money(bot)).collect()
     }
 
     pub fn stats(&self) -> Stats {

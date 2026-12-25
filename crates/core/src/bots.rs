@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::needs::NEEDS;
 use crate::rng::{Purpose, Rng};
 use crate::{AccountId, Good, WorldConfig};
 
@@ -10,14 +11,21 @@ pub(crate) struct Bots {
     pub profession: Vec<Good>,
     /// Талант в каждой профессии: `talent[профессия][бот]`.
     pub talent: [Vec<f64>; Good::COUNT],
+    /// Удовлетворённость едой и одеждой: `satisfaction[товар][бот]`.
+    pub satisfaction: [Vec<f64>; NEEDS.len()],
+    /// Доля рабочего дня, отработанная сегодня.
+    pub labor: Vec<f64>,
 }
 
 impl Bots {
     pub fn new(config: &WorldConfig, accounts: Vec<AccountId>) -> Self {
         let seed = u64::from(config.seed);
+        let count = accounts.len();
         let mut bots = Self {
-            profession: Vec::with_capacity(accounts.len()),
-            talent: std::array::from_fn(|_| Vec::with_capacity(accounts.len())),
+            profession: Vec::with_capacity(count),
+            talent: std::array::from_fn(|_| Vec::with_capacity(count)),
+            satisfaction: std::array::from_fn(|_| vec![config.needs.initial; count]),
+            labor: vec![0.0; count],
             accounts,
         };
         for bot in 0..config.population {
@@ -31,6 +39,10 @@ impl Bots {
             }
         }
         bots
+    }
+
+    pub fn len(&self) -> usize {
+        self.accounts.len()
     }
 }
 

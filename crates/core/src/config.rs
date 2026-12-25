@@ -10,10 +10,22 @@ use crate::{Good, Money};
 pub struct WorldConfig {
     pub seed: u32,
     pub population: u32,
+    pub switches: Switches,
     pub initial_money: InitialMoney,
     pub initial_goods: InitialGoods,
     pub talent: Talent,
     pub goods: PerGood<GoodConfig>,
+    pub production: Production,
+    pub consumption: Consumption,
+    pub needs: Needs,
+}
+
+/// Механики, которые можно отключить, чтобы проверить их вклад.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Switches {
+    pub subsistence: bool,
+    pub tool_wear: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -60,6 +72,10 @@ impl<T> PerGood<T> {
 pub struct GoodConfig {
     /// Доля ботов этой профессии на старте.
     pub initial_share: f64,
+    /// Выпуск за полный день при таланте 1 и капитале 1.
+    pub output: f64,
+    /// Цена единицы в первый день.
+    pub initial_price: f64,
     /// Рецепт: сырьё на единицу товара.
     pub inputs: Vec<RecipeInput>,
 }
@@ -69,6 +85,66 @@ pub struct GoodConfig {
 pub struct RecipeInput {
     pub good: Good,
     pub amount: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Production {
+    pub labor_exponent: f64,
+    pub capital_exponent: f64,
+    /// Капитал бота без инструментов.
+    pub bare_hands: f64,
+    /// Доля инструментов, которая изнашивается за полный рабочий день.
+    pub tool_wear: f64,
+    /// Доля выпуска, которая остаётся у совсем голодного бота.
+    pub hungry_productivity: f64,
+    /// При запасе на столько дней своего выпуска бот перестаёт работать.
+    pub max_stock_days: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Consumption {
+    pub food_per_day: f64,
+    /// На сколько дней бот запасается едой.
+    pub food_stock_days: f64,
+    /// Гардероб, с которым потребность в одежде закрывается полностью.
+    pub wardrobe: f64,
+    /// Доля гардероба, которая изнашивается за день.
+    pub clothes_wear: f64,
+    /// Дневной минимум еды от натурального хозяйства.
+    pub subsistence_food: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Needs {
+    /// Удовлетворённость на старте.
+    pub initial: f64,
+    /// Ниже этой удовлетворённости едой бот считается голодным.
+    pub hunger_threshold: f64,
+    pub food: Need,
+    pub clothes: Need,
+}
+
+impl Needs {
+    /// Потребность, которую закрывает товар. Инструменты потребностей не закрывают.
+    pub(crate) fn get(&self, good: Good) -> &Need {
+        match good {
+            Good::Food => &self.food,
+            Good::Clothes => &self.clothes,
+            Good::Tools => unreachable!("инструменты не закрывают потребностей"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Need {
+    /// Насколько удовлетворённость падает за день.
+    pub decay: f64,
+    /// Насколько она растёт за день при полной норме потребления.
+    pub effect: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +162,10 @@ const MAX_POPULATION: u32 = 1_000_000;
 const MAX_INITIAL_MONEY: Money = 1_000_000_000_000;
 const MAX_UNITS: f64 = 1_000_000.0;
 const MAX_TALENT: f64 = 100.0;
+const MAX_PRICE: f64 = 1e9;
+const MAX_DAYS: f64 = 3600.0;
+/// Наименьшее значение для чисел, на которые делим.
+const TINY: f64 = 0.001;
 
 impl WorldConfig {
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
@@ -106,6 +186,8 @@ impl WorldConfig {
             check(&format!("initial_goods.{key}"), *self.initial_goods.get(good), 0.0, MAX_UNITS)?;
             let config = self.goods.get(good);
             check(&format!("goods.{key}.initial_share"), config.initial_share, 0.0, 1.0)?;
+            check(&format!("goods.{key}.output"), config.output, TINY, MAX_UNITS)?;
+            check(&format!("goods.{key}.initial_price"), config.initial_price, 1.0, MAX_PRICE)?;
             if !config.inputs.is_empty() {
                 return Err(ConfigError(format!(
                     "goods.{key}.inputs: сырьё пока не поддерживается, список должен быть пустым"
@@ -115,6 +197,29 @@ impl WorldConfig {
         let shares: f64 = Good::ALL.iter().map(|&good| self.goods.get(good).initial_share).sum();
         if (shares - 1.0).abs() > 1e-6 {
             return Err(ConfigError(format!("сумма goods.*.initial_share должна быть 1, сейчас {shares}")));
+        }
+
+        let production = &self.production;
+        check("production.labor_exponent", production.labor_exponent, 0.0, 1.0)?;
+        check("production.capital_exponent", production.capital_exponent, 0.0, 0.99)?;
+        check("production.bare_hands", production.bare_hands, TINY, MAX_UNITS)?;
+        check("production.tool_wear", production.tool_wear, 0.0, 1.0)?;
+        check("production.hungry_productivity", production.hungry_productivity, 0.0, 1.0)?;
+        check("production.max_stock_days", production.max_stock_days, 1.0, MAX_DAYS)?;
+
+        let consumption = &self.consumption;
+        check("consumption.food_per_day", consumption.food_per_day, TINY, MAX_UNITS)?;
+        check("consumption.food_stock_days", consumption.food_stock_days, 1.0, MAX_DAYS)?;
+        check("consumption.wardrobe", consumption.wardrobe, TINY, MAX_UNITS)?;
+        check("consumption.clothes_wear", consumption.clothes_wear, 0.0, 1.0)?;
+        check("consumption.subsistence_food", consumption.subsistence_food, 0.0, consumption.food_per_day)?;
+
+        let needs = &self.needs;
+        check("needs.initial", needs.initial, 0.0, 1.0)?;
+        check("needs.hunger_threshold", needs.hunger_threshold, TINY, 1.0)?;
+        for (name, need) in [("food", &needs.food), ("clothes", &needs.clothes)] {
+            check(&format!("needs.{name}.decay"), need.decay, 0.0, 1.0)?;
+            check(&format!("needs.{name}.effect"), need.effect, 0.0, 1.0)?;
         }
         Ok(())
     }
@@ -132,4 +237,10 @@ fn check<T: Copy + PartialOrd + fmt::Display>(
     } else {
         Err(ConfigError(format!("{name} должно быть от {min} до {max}, сейчас {value}")))
     }
+}
+
+/// Настройки по умолчанию для тестов ядра.
+#[cfg(test)]
+pub(crate) fn default_config() -> WorldConfig {
+    WorldConfig::from_toml(include_str!("../../../configs/default.toml")).unwrap()
 }
