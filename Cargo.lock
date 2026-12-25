@@ -181,7 +181,6 @@ name = "economy-wasm"
 version = "0.1.0"
 dependencies = [
  "economy-core",
- "serde",
  "serde_json",
  "wasm-bindgen",
 ]

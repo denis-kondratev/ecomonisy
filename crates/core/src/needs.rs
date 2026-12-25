@@ -70,7 +70,7 @@ impl World {
 
             let clothes = self.goods.own(Good::Clothes, bot);
             self.satisfy(Good::Clothes, bot, (clothes as f64 / wardrobe as f64).min(1.0));
-            let worn = (clothes as f64 * consumption.clothes_wear).ceil() as Qty;
+            let worn = ((clothes as f64 * consumption.clothes_wear).ceil() as Qty).min(clothes);
             self.goods.wear(Good::Clothes, bot, worn)?;
         }
         Ok(())

@@ -5,7 +5,8 @@ use crate::rng::Purpose;
 use crate::{DAYS_PER_MONTH, Good, World};
 
 impl World {
-    pub(crate) fn is_training(&self, bot: usize) -> bool {
+    /// Учится ли бот новой профессии. Ученик ничего не производит.
+    pub fn is_training(&self, bot: usize) -> bool {
         self.bots.training_left[bot] > 0
     }
 
@@ -55,7 +56,13 @@ impl World {
 
     fn best_alternative(&self, bot: usize, earnings: &[Option<Earnings>; Good::COUNT]) -> (Good, f64) {
         let best_income = earnings.iter().flatten().map(|e| e.income).fold(0.0, f64::max);
-        let empty = Earnings { income: best_income * self.config.career.empty_income_factor, talent: 1.0 };
+        // Если нигде ничего не зарабатывают, ориентир – стоимость дневной еды: пустая профессия
+        // не должна остаться пустой навсегда.
+        let food_cost = self.config.consumption.food_per_day * self.market_price[Good::Food as usize];
+        let empty = Earnings {
+            income: best_income.max(food_cost) * self.config.career.empty_income_factor,
+            talent: self.config.talent.mean,
+        };
         Good::ALL
             .into_iter()
             .filter(|&good| good != self.bots.profession[bot])
@@ -132,6 +139,34 @@ mod tests {
                 assert!(working(&world, lost) > 10, "seed {seed}: {lost:?} {}", working(&world, lost));
             }
         }
+    }
+
+    /// Опустевшая профессия должна манить, даже когда нигде ничего не зарабатывают.
+    #[test]
+    fn empty_profession_attracts_when_nobody_earns() {
+        let mut world = world(1);
+        world.bots.profession.fill(Good::Food);
+        for income in [0.0, -5.0] {
+            world.bots.income.fill(income);
+            let earnings = world.earnings();
+            let (_, expected) = world.best_alternative(0, &earnings);
+            assert!(expected > 0.0, "доход {income}");
+            assert!(world.change_chance(0, expected) > 0.0, "доход {income}");
+        }
+    }
+
+    /// Средний талант в пустой профессии неизвестен, поэтому берётся из настроек.
+    #[test]
+    fn empty_profession_uses_mean_talent() {
+        let mut world = world(1);
+        world.config.talent.mean = 2.0;
+        world.bots.profession.fill(Good::Food);
+        world.bots.income.fill(1000.0);
+        for good in [Good::Clothes, Good::Tools] {
+            world.bots.talent[good as usize][0] = 2.0;
+        }
+        let (_, expected) = world.best_alternative(0, &world.earnings());
+        assert!((expected - 1000.0 * world.config.career.empty_income_factor).abs() < 1e-9, "{expected}");
     }
 
     #[test]

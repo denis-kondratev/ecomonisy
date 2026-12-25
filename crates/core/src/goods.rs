@@ -42,11 +42,31 @@ pub fn to_units(qty: Qty) -> f64 {
     qty as f64 / UNIT as f64
 }
 
+/// То же для сумм по многим ботам и дням, которые могут не поместиться в `Qty`.
+pub(crate) fn total_units(qty: i128) -> f64 {
+    qty as f64 / UNIT as f64
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GoodsError {
-    NegativeQuantity { good: Good, qty: Qty },
-    Shortage { good: Good, bot: usize, available: Qty, qty: Qty },
-    Imbalance { good: Good, stored: Qty, expected: Qty, flows: Flows },
+    NegativeQuantity {
+        good: Good,
+        qty: Qty,
+    },
+    Shortage {
+        good: Good,
+        bot: usize,
+        available: Qty,
+        qty: Qty,
+    },
+    /// Количество не помещается в счётчик.
+    Overflow(Good),
+    Imbalance {
+        good: Good,
+        stored: Qty,
+        expected: Qty,
+        flows: Flows,
+    },
 }
 
 impl fmt::Display for GoodsError {
@@ -58,6 +78,7 @@ impl fmt::Display for GoodsError {
             Self::Shortage { good, bot, available, qty } => {
                 write!(f, "у бота {bot} есть {available} товара {}, нужно {qty}", good.key())
             }
+            Self::Overflow(good) => write!(f, "слишком много товара {}", good.key()),
             Self::Imbalance { good, stored, expected, flows } => write!(
                 f,
                 "товар {} не сходится: на складах {stored}, должно быть {expected}, за день {flows:?}",
@@ -135,7 +156,7 @@ impl Goods {
 
     /// Выпуск поступает на продажу.
     pub fn produce(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), GoodsError> {
-        check_qty(good, qty)?;
+        self.check_supply(good, qty)?;
         let store = &mut self.stores[good as usize];
         store.shop[bot] += qty;
         store.flows.produced += qty;
@@ -144,7 +165,7 @@ impl Goods {
 
     /// Натуральное хозяйство: товар сразу становится личным, поэтому продать его нельзя.
     pub fn forage(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), GoodsError> {
-        check_qty(good, qty)?;
+        self.check_supply(good, qty)?;
         let store = &mut self.stores[good as usize];
         store.own[bot] += qty;
         store.flows.foraged += qty;
@@ -171,6 +192,14 @@ impl Goods {
         withdraw(&mut store.own, good, bot, qty)?;
         store.flows.worn += qty;
         Ok(())
+    }
+
+    /// Новый товар не должен переполнить общую сумму за день, тогда поместятся и запасы каждого бота.
+    fn check_supply(&self, good: Good, qty: Qty) -> Result<(), GoodsError> {
+        check_qty(good, qty)?;
+        let flows = self.flows(good);
+        let supply = flows.opening + flows.produced + flows.foraged;
+        supply.checked_add(qty).map(|_| ()).ok_or(GoodsError::Overflow(good))
     }
 
     /// Сверка: было + произведено + добыто - потрачено - износилось = стало.
@@ -245,6 +274,16 @@ mod tests {
         assert!(matches!(goods.wear(Good::Tools, 0, -5), Err(GoodsError::NegativeQuantity { .. })));
         goods.verify().unwrap();
         assert_eq!(goods.own(Good::Food, 0), 5000);
+    }
+
+    /// Складываются запасы всех ботов, поэтому переполниться может и общая сумма.
+    #[test]
+    fn overflow_is_an_error() {
+        let mut goods = two_bots();
+        goods.produce(Good::Food, 0, Qty::MAX / 2).unwrap();
+        assert_eq!(goods.produce(Good::Food, 1, Qty::MAX / 2 + 1), Err(GoodsError::Overflow(Good::Food)));
+        assert_eq!(goods.forage(Good::Food, 0, Qty::MAX), Err(GoodsError::Overflow(Good::Food)));
+        goods.verify().unwrap();
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Рынок: покупатель видит несколько случайных продавцов и берёт самое дешёвое (раздел 6 описания).
 
-use crate::goods::{Qty, UNIT, to_qty, to_units};
+use crate::goods::{Qty, UNIT, to_qty, to_units, total_units};
 use crate::math::pow;
 use crate::needs::NEEDS;
 use crate::rng::{Purpose, Rng};
@@ -9,14 +9,15 @@ use crate::{Good, Money, SimError, World};
 /// Продажи одного товара.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Sales {
-    pub qty: Qty,
-    pub revenue: Money,
+    // Сумма по всем ботам и дням месяца может не поместиться в 64 бита.
+    pub qty: i128,
+    pub revenue: i128,
 }
 
 impl Sales {
     /// Средняя цена единицы. `None` – продаж не было.
     pub fn average_price(self) -> Option<f64> {
-        (self.qty > 0).then(|| self.revenue as f64 / to_units(self.qty))
+        (self.qty > 0).then(|| self.revenue as f64 / total_units(self.qty))
     }
 }
 
@@ -193,8 +194,8 @@ impl World {
             self.ledger.transfer(self.bots.accounts[buyer], self.bots.accounts[seller], cost)?;
             self.goods.hand_over(good, seller, buyer, qty)?;
             let sales = &mut self.sales_today[good as usize];
-            sales.qty += qty;
-            sales.revenue += cost;
+            sales.qty += i128::from(qty);
+            sales.revenue += i128::from(cost);
             self.bots.income_today[seller] += cost as f64;
             self.bots.sold_today[good as usize][seller] = true;
             wanted -= qty;

@@ -21,6 +21,8 @@ impl World {
                 let tools = self.goods.own(Good::Tools, bot);
                 // Округляем вверх, иначе остатки инструментов служили бы вечно.
                 let worn = (tools as f64 * self.config.production.tool_wear * labor).ceil() as i64;
+                // У огромных чисел `f64` теряет младшие знаки, износ не должен превысить запас.
+                let worn = worn.min(tools);
                 self.goods.wear(Good::Tools, bot, worn)?;
             }
         }

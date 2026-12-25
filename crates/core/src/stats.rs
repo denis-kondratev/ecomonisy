@@ -2,10 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::goods::to_units;
+use crate::goods::total_units;
 use crate::market::Sales;
 use crate::needs::NEEDS;
-use crate::{DAYS_PER_MONTH, Good, Money, Qty, World};
+use crate::{DAYS_PER_MONTH, Good, Money, World};
 
 /// На сколько равных промежутков делится решимость от 0 до 1.
 pub const RESOLVE_GROUPS: usize = 5;
@@ -55,8 +55,8 @@ pub struct ResolveStats {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct MonthTotals {
     days: u32,
-    output: [Qty; Good::COUNT],
-    foraged_food: Qty,
+    output: [i128; Good::COUNT],
+    foraged_food: i128,
     sales: [Sales; Good::COUNT],
     hungry_bot_days: u64,
     income: [f64; RESOLVE_GROUPS],
@@ -74,11 +74,11 @@ impl World {
         self.month.days += 1;
         for good in Good::ALL {
             let i = good as usize;
-            self.month.output[i] += self.goods.flows(good).produced;
+            self.month.output[i] += i128::from(self.goods.flows(good).produced);
             self.month.sales[i].qty += self.sales_today[i].qty;
             self.month.sales[i].revenue += self.sales_today[i].revenue;
         }
-        self.month.foraged_food += self.goods.flows(Good::Food).foraged;
+        self.month.foraged_food += i128::from(self.goods.flows(Good::Food).foraged);
         for bot in 0..self.bots.len() {
             self.month.hungry_bot_days += u64::from(self.satiety(bot) < 1.0);
             self.month.income[self.resolve_group(bot)] += self.bots.income_today[bot];
@@ -117,8 +117,8 @@ impl World {
             let sales = self.month.sales[i];
             GoodStats {
                 price: sales.average_price().unwrap_or(self.market_price[i]),
-                output: to_units(self.month.output[i]),
-                sales: to_units(sales.qty),
+                output: total_units(self.month.output[i]),
+                sales: total_units(sales.qty),
                 workers: workers[i],
                 trainees: trainees[i],
             }
@@ -129,7 +129,7 @@ impl World {
             money_gini: gini(&money),
             top10_money_share: top_share(&money, 0.1),
             hungry_share: self.month.hungry_bot_days as f64 / bot_days.max(1) as f64,
-            foraged_food: to_units(self.month.foraged_food),
+            foraged_food: total_units(self.month.foraged_food),
             goods,
             resolve_groups: self.resolve_stats(&money),
         }
@@ -204,17 +204,17 @@ mod tests {
     fn monthly_flows_match_daily_movements() {
         let mut world = World::new(crate::config::default_config()).unwrap();
         for _ in 0..2 {
-            let (mut output, mut sales, mut revenue) = (0, 0, 0);
+            let (mut output, mut sales, mut revenue) = (0i128, 0, 0);
             for _ in 0..DAYS_PER_MONTH {
                 world.step().unwrap();
-                output += world.goods.flows(Good::Food).produced;
+                output += i128::from(world.goods.flows(Good::Food).produced);
                 sales += world.sales_today[0].qty;
                 revenue += world.sales_today[0].revenue;
             }
             let stats = world.stats();
-            assert_eq!(stats.goods[0].output, to_units(output));
-            assert_eq!(stats.goods[0].sales, to_units(sales));
-            assert_eq!(stats.goods[0].price, revenue as f64 / to_units(sales));
+            assert_eq!(stats.goods[0].output, total_units(output));
+            assert_eq!(stats.goods[0].sales, total_units(sales));
+            assert_eq!(stats.goods[0].price, revenue as f64 / total_units(sales));
         }
     }
 

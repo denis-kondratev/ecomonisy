@@ -1,6 +1,6 @@
 //! Поведение мира целиком на нескольких seed.
 
-use economy_core::{DAYS_PER_YEAR, Good, World, WorldConfig};
+use economy_core::{DAYS_PER_YEAR, Good, GoodsError, SimError, World, WorldConfig};
 
 const SEEDS: std::ops::Range<u32> = 1..6;
 
@@ -22,6 +22,23 @@ fn nobody_goes_negative() {
         }
         assert_eq!(world.stats().money_supply, supply);
     }
+}
+
+/// Крайние, но допустимые настройки не должны ронять программу паникой.
+#[test]
+fn extreme_output_is_an_error_not_a_panic() {
+    let mut config = world(1).config().clone();
+    config.population = 50;
+    config.initial_goods.tools = 1e6;
+    config.production.capital_exponent = 0.99;
+    config.production.max_stock_days = 3600.0;
+    config.talent.mean = 100.0;
+    for good in [&mut config.goods.food, &mut config.goods.clothes, &mut config.goods.tools] {
+        good.output = 1e6;
+    }
+    let mut world = World::new(config).unwrap();
+    let error = (0..60).find_map(|_| world.step().err());
+    assert!(matches!(error, Some(SimError::Goods(GoodsError::Overflow(_)))), "{error:?}");
 }
 
 /// Если бы первые по списку имели преимущество, деньги коррелировали бы с номером бота.

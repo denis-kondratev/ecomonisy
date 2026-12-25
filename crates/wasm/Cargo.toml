@@ -10,7 +10,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 economy-core.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 # Точная версия: должна совпадать с wasm-bindgen-cli, её читает scripts/build-wasm.sh.
 wasm-bindgen = "=0.2.131"

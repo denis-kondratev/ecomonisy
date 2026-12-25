@@ -1,19 +1,7 @@
 //! Тонкий мост в браузер. Правил экономики здесь быть не должно.
 
 use economy_core::{World, WorldConfig};
-use serde::Deserialize;
 use wasm_bindgen::prelude::*;
-
-/// Дни учёбы не видны снаружи ядра, поэтому читаются из сохранённого состояния мира.
-#[derive(Deserialize)]
-struct SavedWorld {
-    bots: SavedBots,
-}
-
-#[derive(Deserialize)]
-struct SavedBots {
-    training_left: Vec<u32>,
-}
 
 #[wasm_bindgen]
 pub struct Simulation {
@@ -59,9 +47,8 @@ impl Simulation {
 
     /// 1 – бот учится новой профессии, 0 – работает.
     #[wasm_bindgen(js_name = botTraining)]
-    pub fn bot_training(&self) -> Result<Vec<u8>, JsError> {
-        let saved: SavedWorld = serde_json::from_slice(&serde_json::to_vec(&self.world)?)?;
-        Ok(saved.bots.training_left.iter().map(|&days| u8::from(days > 0)).collect())
+    pub fn bot_training(&self) -> Vec<u8> {
+        (0..self.world.bot_professions().len()).map(|bot| u8::from(self.world.is_training(bot))).collect()
     }
 
     pub fn fingerprint(&self) -> String {
