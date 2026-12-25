@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::needs::NEEDS;
 use crate::rng::{Purpose, Rng};
-use crate::{AccountId, Good, WorldConfig};
+use crate::{AccountId, DAYS_PER_MONTH, Good, WorldConfig};
 
 /// Данные ботов лежат в отдельных массивах, индекс – номер бота.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,6 +27,13 @@ pub(crate) struct Bots {
     pub income: Vec<f64>,
     /// Сколько дней бот работает в нынешней профессии.
     pub work_days: Vec<u32>,
+    /// Решимость от 0 до 1: насколько охотно бот меняет профессию.
+    pub resolve: Vec<f64>,
+    /// День месяца, когда бот думает о смене профессии.
+    pub career_day: Vec<u32>,
+    /// Сколько дней осталось учиться новой профессии.
+    pub training_left: Vec<u32>,
+    pub career_changes: Vec<u32>,
 }
 
 impl Bots {
@@ -44,6 +51,10 @@ impl Bots {
             income_today: vec![0.0; count],
             income: vec![0.0; count],
             work_days: vec![0; count],
+            resolve: Vec::with_capacity(count),
+            career_day: Vec::with_capacity(count),
+            training_left: vec![0; count],
+            career_changes: vec![0; count],
             accounts,
         };
         for bot in 0..config.population {
@@ -59,6 +70,10 @@ impl Bots {
             let draw = Rng::new(seed, 0, bot, Purpose::PriceSpeed).uniform();
             let pricing = &config.pricing;
             bots.price_speed.push(pricing.min_speed + draw * (pricing.max_speed - pricing.min_speed));
+
+            bots.resolve.push(Rng::new(seed, 0, bot, Purpose::Resolve).uniform());
+            let day = Rng::new(seed, 0, bot, Purpose::CareerDay).below(DAYS_PER_MONTH as usize);
+            bots.career_day.push(day as u32);
         }
         bots
     }

@@ -37,8 +37,11 @@ impl World {
             * pow(capital, production.capital_exponent)
     }
 
-    /// Доля рабочего дня: чем полнее склад, тем она меньше.
+    /// Доля рабочего дня: чем полнее склад, тем она меньше. Ученик не производит ничего.
     fn labor(&self, bot: usize) -> f64 {
+        if self.is_training(bot) {
+            return 0.0;
+        }
         let stock = to_units(self.goods.shop(self.bots.profession[bot], bot));
         let max_stock = self.config.production.max_stock_days * self.full_output(bot);
         (1.0 - stock / max_stock).clamp(0.0, 1.0)

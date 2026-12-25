@@ -53,7 +53,10 @@ impl World {
         self.trade()?;
         self.consume()?;
         self.update_incomes();
-        self.update_prices(&self.earnings());
+        let earnings = self.earnings();
+        self.update_prices(&earnings);
+        self.continue_training();
+        self.reconsider_professions(&earnings);
         self.ledger.verify()?;
         self.goods.verify()?;
         Ok(())

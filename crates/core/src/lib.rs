@@ -1,6 +1,7 @@
 //! Ядро симуляции: модель и правила. Без ввода-вывода, времени и графики.
 
 mod bots;
+mod career;
 pub mod config;
 pub mod error;
 pub mod goods;

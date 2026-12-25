@@ -13,8 +13,11 @@ pub(crate) struct Earnings {
 impl World {
     /// Учитывает сегодняшний доход в среднем за последние `income_days` дней работы.
     pub(crate) fn update_incomes(&mut self) {
-        let bots = &mut self.bots;
-        for bot in 0..bots.len() {
+        for bot in 0..self.bots.len() {
+            if self.is_training(bot) {
+                continue;
+            }
+            let bots = &mut self.bots;
             bots.work_days[bot] += 1;
             // Пока бот работает недавно, это обычное среднее за все дни работы.
             let days = bots.work_days[bot].min(self.config.pricing.income_days);
@@ -27,7 +30,7 @@ impl World {
         Good::ALL.map(|profession| {
             let (mut count, mut income, mut talent) = (0u32, 0.0, 0.0);
             for bot in 0..self.bots.len() {
-                if self.bots.profession[bot] == profession {
+                if self.bots.profession[bot] == profession && !self.is_training(bot) {
                     count += 1;
                     income += self.bots.income[bot];
                     talent += self.bots.talent[profession as usize][bot];
@@ -49,8 +52,17 @@ impl World {
                 let unsold = &mut self.bots.unsold_days[good as usize][bot];
                 *unsold = if self.goods.shop(good, bot) == 0 { 0 } else { *unsold + 1 };
             }
-            let good = self.bots.profession[bot];
-            self.bots.price[good as usize][bot] = self.revised_price(bot, earnings);
+            for good in Good::ALL {
+                if good != self.bots.profession[bot] {
+                    // Остатки от прошлой профессии: распродажа, пока не купят.
+                    if self.goods.shop(good, bot) > 0 {
+                        let price = self.price(good, bot) * (1.0 - self.config.pricing.max_step);
+                        self.bots.price[good as usize][bot] = price.max(MIN_PRICE);
+                    }
+                } else if !self.is_training(bot) {
+                    self.bots.price[good as usize][bot] = self.revised_price(bot, earnings);
+                }
+            }
         }
     }
 

@@ -1,0 +1,215 @@
+//! Смена профессии (раздел 5 описания).
+
+use crate::pricing::Earnings;
+use crate::rng::Purpose;
+use crate::{DAYS_PER_MONTH, Good, World};
+
+impl World {
+    pub(crate) fn is_training(&self, bot: usize) -> bool {
+        self.bots.training_left[bot] > 0
+    }
+
+    /// Заканчивается ещё один день учёбы. После последнего бот выходит на рынок с рыночной ценой.
+    pub(crate) fn continue_training(&mut self) {
+        for bot in 0..self.bots.len() {
+            if self.is_training(bot) {
+                self.bots.training_left[bot] -= 1;
+                if !self.is_training(bot) {
+                    let good = self.bots.profession[bot] as usize;
+                    self.bots.price[good][bot] = self.market_price[good];
+                }
+            }
+        }
+    }
+
+    /// Раз в месяц, в свой день, бот решает, не сменить ли профессию.
+    pub(crate) fn reconsider_professions(&mut self, earnings: &[Option<Earnings>; Good::COUNT]) {
+        if !self.config.switches.career_change {
+            return;
+        }
+        for bot in 0..self.bots.len() {
+            // Новичок сначала отработает месяц: до этого ему не с чем сравнивать.
+            if self.day % DAYS_PER_MONTH != self.bots.career_day[bot]
+                || self.is_training(bot)
+                || self.bots.work_days[bot] < DAYS_PER_MONTH
+            {
+                continue;
+            }
+            let (profession, income) = self.best_alternative(bot, earnings);
+            let chance = self.change_chance(bot, income);
+            if self.rng(bot, Purpose::CareerChange).uniform() < chance {
+                self.change_profession(bot, profession);
+            }
+        }
+    }
+
+    fn change_profession(&mut self, bot: usize, profession: Good) {
+        let bots = &mut self.bots;
+        bots.profession[bot] = profession;
+        bots.training_left[bot] = self.config.career.training_days;
+        bots.career_changes[bot] += 1;
+        bots.work_days[bot] = 0;
+        bots.income[bot] = 0.0;
+    }
+
+    fn best_alternative(&self, bot: usize, earnings: &[Option<Earnings>; Good::COUNT]) -> (Good, f64) {
+        let best_income = earnings.iter().flatten().map(|e| e.income).fold(0.0, f64::max);
+        let empty = Earnings { income: best_income * self.config.career.empty_income_factor, talent: 1.0 };
+        Good::ALL
+            .into_iter()
+            .filter(|&good| good != self.bots.profession[bot])
+            // Там, где никто не работает, новичок ждёт высокий доход.
+            .map(|good| (good, self.expected_income(bot, good, earnings[good as usize].unwrap_or(empty))))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("профессий больше одной")
+    }
+
+    /// Вероятность перехода растёт с решимостью, выгодой и трудностями.
+    fn change_chance(&self, bot: usize, expected_income: f64) -> f64 {
+        let career = &self.config.career;
+        let income = self.bots.income[bot];
+        let gain = if expected_income <= 0.0 {
+            0.0
+        } else if income <= 0.0 {
+            f64::INFINITY
+        } else {
+            expected_income / income - 1.0
+        };
+        if gain <= career.min_gain {
+            return 0.0;
+        }
+        let pressure = gain / career.full_gain + career.trouble_weight * self.trouble(bot);
+        career.max_chance * self.bots.resolve[bot] * pressure.min(1.0)
+    }
+
+    /// Насколько плохи дела, от 0 до 1: товар не продаётся или бот голодает.
+    fn trouble(&self, bot: usize) -> f64 {
+        let unsold = self.bots.unsold_days[self.bots.profession[bot] as usize][bot];
+        let stale = f64::from(unsold) / f64::from(self.config.pricing.stale_days);
+        stale.min(1.0).max(1.0 - self.satiety(bot))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::default_config;
+    use crate::goods::UNIT;
+
+    fn world(seed: u32) -> World {
+        let mut config = default_config();
+        config.seed = seed;
+        World::new(config).unwrap()
+    }
+
+    fn live(world: &mut World, days: u32) {
+        for _ in 0..days {
+            world.step().unwrap();
+        }
+    }
+
+    fn working(world: &World, profession: Good) -> usize {
+        (0..world.bots.len())
+            .filter(|&bot| world.bots.profession[bot] == profession && !world.is_training(bot))
+            .count()
+    }
+
+    #[test]
+    fn emptied_profession_refills() {
+        for seed in 1..4 {
+            for lost in Good::ALL {
+                let mut world = world(seed);
+                live(&mut world, 60);
+                let refuge = if lost == Good::Food { Good::Clothes } else { Good::Food };
+                for bot in 0..world.bots.len() {
+                    if world.bots.profession[bot] == lost {
+                        world.bots.profession[bot] = refuge;
+                    }
+                }
+                assert_eq!(working(&world, lost), 0);
+                live(&mut world, 90);
+                assert!(working(&world, lost) > 10, "seed {seed}: {lost:?} {}", working(&world, lost));
+            }
+        }
+    }
+
+    #[test]
+    fn resolute_bots_change_more_often() {
+        let (mut timid, mut resolute) = (0, 0);
+        for seed in 1..4 {
+            let mut world = world(seed);
+            live(&mut world, 720);
+            for bot in 0..world.bots.len() {
+                match world.bots.resolve[bot] {
+                    r if r < 0.2 => timid += world.bots.career_changes[bot],
+                    r if r >= 0.8 => resolute += world.bots.career_changes[bot],
+                    _ => {}
+                }
+            }
+        }
+        assert!(resolute > 2 * timid, "решительные {resolute}, нерешительные {timid}");
+    }
+
+    #[test]
+    fn chance_grows_with_resolve_gain_and_trouble() {
+        let mut world = world(1);
+        world.bots.income[0] = 100.0;
+        world.bots.resolve[0] = 0.5;
+        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        let threshold = 100.0 * (1.0 + world.config.career.min_gain);
+        assert_eq!(world.change_chance(0, threshold), 0.0);
+        let base = world.change_chance(0, 130.0);
+        assert!(base > 0.0);
+        assert!(world.change_chance(0, 150.0) > base);
+
+        world.bots.satisfaction[Good::Food as usize][0] = 0.0;
+        assert!(world.change_chance(0, 130.0) > base);
+        assert_eq!(world.change_chance(0, 110.0), 0.0, "без выгоды трудности не заставят уйти");
+
+        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.resolve[0] = 1.0;
+        assert!(world.change_chance(0, 130.0) > base);
+        world.bots.income[0] = 0.0;
+        assert_eq!(world.change_chance(0, 1.0), world.config.career.max_chance);
+    }
+
+    #[test]
+    fn training_takes_a_month_without_output() {
+        let mut world = world(1);
+        let new = if world.bots.profession[0] == Good::Food { Good::Clothes } else { Good::Food };
+        world.change_profession(0, new);
+        for _ in 0..world.config.career.training_days {
+            assert!(world.is_training(0));
+            live(&mut world, 1);
+            assert_eq!(world.bots.labor[0], 0.0);
+            assert_eq!(world.goods.shop(new, 0), 0);
+        }
+        assert!(!world.is_training(0));
+        live(&mut world, 1);
+        assert!(world.bots.labor[0] > 0.0);
+    }
+
+    #[test]
+    fn leftovers_of_old_profession_are_sold_off() {
+        let mut world = world(1);
+        world.config.switches.career_change = false;
+        let old = world.bots.profession[0];
+        let new = if old == Good::Food { Good::Clothes } else { Good::Food };
+        world.goods.produce(old, 0, UNIT / 2).unwrap();
+        world.change_profession(0, new);
+        let price = world.price(old, 0);
+        live(&mut world, 1);
+        assert!(world.goods.shop(old, 0) == 0 || world.price(old, 0) < price);
+        live(&mut world, 60);
+        assert_eq!(world.goods.shop(old, 0), 0);
+    }
+
+    #[test]
+    fn career_change_can_be_switched_off() {
+        let mut world = world(1);
+        world.config.switches.career_change = false;
+        let before = world.bots.profession.clone();
+        live(&mut world, 360);
+        assert_eq!(world.bots.profession, before);
+    }
+}

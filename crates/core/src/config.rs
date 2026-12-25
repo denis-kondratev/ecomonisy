@@ -20,6 +20,7 @@ pub struct WorldConfig {
     pub needs: Needs,
     pub market: Market,
     pub pricing: Pricing,
+    pub career: Career,
 }
 
 /// Механики, которые можно отключить, чтобы проверить их вклад.
@@ -27,6 +28,7 @@ pub struct WorldConfig {
 #[serde(deny_unknown_fields)]
 pub struct Switches {
     pub cost_floor: bool,
+    pub career_change: bool,
     pub subsistence: bool,
     pub tool_wear: bool,
 }
@@ -188,6 +190,22 @@ pub struct Pricing {
     pub income_days: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Career {
+    /// Меньшая выгода не стоит перехода: 0,2 – это 20% дохода.
+    pub min_gain: f64,
+    /// Выгода, при которой давление наибольшее.
+    pub full_gain: f64,
+    /// Вклад трудностей в давление.
+    pub trouble_weight: f64,
+    /// Наибольшая вероятность перехода за месяц.
+    pub max_chance: f64,
+    pub training_days: u32,
+    /// В опустевшей профессии ждут доход во столько раз больше лучшего среднего.
+    pub empty_income_factor: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError(String);
 
@@ -283,6 +301,14 @@ impl WorldConfig {
         check("pricing.stale_days", pricing.stale_days, 1, MAX_DAYS as u32)?;
         check("pricing.food_reserve_days", pricing.food_reserve_days, 0.0, MAX_DAYS)?;
         check("pricing.income_days", pricing.income_days, 1, MAX_DAYS as u32)?;
+
+        let career = &self.career;
+        check("career.min_gain", career.min_gain, 0.0, 100.0)?;
+        check("career.full_gain", career.full_gain, TINY, 100.0)?;
+        check("career.trouble_weight", career.trouble_weight, 0.0, 1.0)?;
+        check("career.max_chance", career.max_chance, 0.0, 1.0)?;
+        check("career.training_days", career.training_days, 1, MAX_DAYS as u32)?;
+        check("career.empty_income_factor", career.empty_income_factor, 1.0, 100.0)?;
         Ok(())
     }
 }
