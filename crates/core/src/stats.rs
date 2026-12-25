@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::goods::total_units;
 use crate::market::Sales;
-use crate::needs::NEEDS;
+use crate::needs::Need;
 use crate::{DAYS_PER_MONTH, Good, Money, World};
 
 /// На сколько равных промежутков делятся решимость и амбициозность от 0 до 1.
@@ -178,7 +178,7 @@ impl World {
             let satisfaction: f64 = self.bots.satisfaction.iter().map(|values| values[bot]).sum();
             group.bots += 1;
             group.money += money as f64;
-            group.satisfaction += satisfaction / NEEDS.len() as f64;
+            group.satisfaction += satisfaction / Need::COUNT as f64;
         }
         for (i, group) in groups.iter_mut().enumerate() {
             // В маленьком мире группа может оказаться пустой.
@@ -281,8 +281,8 @@ mod tests {
             world.bots.resolve[bot] = (group as f64 + 0.5) / TRAIT_GROUPS as f64;
             // Амбициозность в обратном порядке: группы двух черт не должны перепутаться.
             world.bots.ambition[bot] = 1.0 - world.bots.resolve[bot];
-            world.bots.satisfaction[Good::Food as usize][bot] = 1.0;
-            world.bots.satisfaction[Good::Clothes as usize][bot] = group as f64 / 10.0;
+            world.bots.satisfaction[Need::Food as usize][bot] = 1.0;
+            world.bots.satisfaction[Need::Clothes as usize][bot] = group as f64 / 10.0;
         }
         for day in 1..=2 {
             for bot in 0..world.bots.len() {

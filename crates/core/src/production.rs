@@ -61,6 +61,7 @@ mod tests {
     use super::*;
     use crate::config::default_config;
     use crate::goods::{Goods, UNIT};
+    use crate::needs::Need;
 
     /// Мир, где у всех одинаковый запас инструментов.
     fn world_with_tools(units: i64) -> World {
@@ -87,8 +88,8 @@ mod tests {
     #[test]
     fn hunger_lowers_output() {
         let (mut fed, mut hungry) = (world_with_tools(1), world_with_tools(1));
-        fed.bots.satisfaction[Good::Food as usize].fill(1.0);
-        hungry.bots.satisfaction[Good::Food as usize].fill(0.0);
+        fed.bots.satisfaction[Need::Food as usize].fill(1.0);
+        hungry.bots.satisfaction[Need::Food as usize].fill(0.0);
         fed.produce().unwrap();
         hungry.produce().unwrap();
         let expected = fed.config.production.hungry_productivity;

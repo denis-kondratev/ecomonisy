@@ -60,6 +60,30 @@ fn matches_golden_fingerprint() {
     assert_eq!(actual, std::fs::read_to_string(path).unwrap().trim());
 }
 
+/// Мир этапа 1: выключенные новинки не должны менять в нём ни одной монеты и ни одного товара.
+/// Файл снят с ядра этапа 1 и больше не обновляется.
+#[test]
+fn stage_one_world_is_unchanged() {
+    const OLD_GOODS: [Good; 3] = [Good::Food, Good::Clothes, Good::Tools];
+    let mut world = default_world();
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    let mut add = |value: u64| hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01B3);
+    // Третий год нужен, чтобы захватить и появление новинок.
+    for _ in 0..30 {
+        live(&mut world, 30);
+        for (bot, &money) in world.bot_money().iter().enumerate() {
+            add(money as u64);
+            add(world.bot_professions()[bot] as u64);
+            for good in OLD_GOODS {
+                add(world.goods().own(good, bot) as u64);
+                add(world.goods().shop(good, bot) as u64);
+            }
+        }
+        OLD_GOODS.into_iter().for_each(|good| add(world.market_price(good).to_bits()));
+    }
+    assert_eq!(format!("{hash:016x}"), include_str!("stage-1.txt").trim());
+}
+
 #[test]
 fn bad_configs_are_rejected() {
     let good = include_str!("../../../configs/default.toml");

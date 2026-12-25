@@ -148,6 +148,7 @@ mod tests {
     use super::*;
     use crate::config::{PriceRule, default_config, mixed_config};
     use crate::goods::UNIT;
+    use crate::needs::Need;
 
     /// Производство → рынок → потребление → пересмотр цен: еда, сделанная сегодня,
     /// сегодня же продана по вчерашней цене и съедена.
@@ -157,12 +158,12 @@ mod tests {
         // По этому правилу цену меняют в первый же день.
         world.config.pricing.rule = PriceRule::Stock;
         world.goods = Goods::new(world.bots.len(), [0, 0, 8 * UNIT]);
-        world.bots.satisfaction[Good::Food as usize].fill(0.0);
+        world.bots.satisfaction[Need::Food as usize].fill(0.0);
         world.step().unwrap();
         let flows = world.goods.flows(Good::Food);
         assert!(flows.produced > 0 && flows.consumed > 0, "{flows:?}");
         let buyers = (0..world.bots.len()).filter(|&bot| world.bots.profession[bot] != Good::Food);
-        let fed = buyers.filter(|&bot| world.bots.satisfaction[Good::Food as usize][bot] > 0.0).count();
+        let fed = buyers.filter(|&bot| world.bots.satisfaction[Need::Food as usize][bot] > 0.0).count();
         assert!(fed > 0, "купленное сегодня съедено сегодня");
         let start = world.config.goods.food.initial_price;
         assert!((world.market_price[Good::Food as usize] / start - 1.0).abs() < 0.01, "старая цена");

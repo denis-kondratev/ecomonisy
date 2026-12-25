@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::budget::Savings;
-use crate::needs::NEEDS;
+use crate::needs::Need;
 use crate::rng::{Purpose, Rng};
 use crate::search::PriceSearch;
 use crate::{AccountId, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, WorldConfig};
@@ -13,8 +13,8 @@ pub(crate) struct Bots {
     pub profession: Vec<Good>,
     /// Талант в каждой профессии: `talent[профессия][бот]`.
     pub talent: [Vec<f64>; Good::COUNT],
-    /// Удовлетворённость едой и одеждой: `satisfaction[товар][бот]`.
-    pub satisfaction: [Vec<f64>; NEEDS.len()],
+    /// Удовлетворённость от 0 до 1: `satisfaction[потребность][бот]`.
+    pub satisfaction: [Vec<f64>; Need::COUNT],
     /// Доля рабочего дня, отработанная сегодня.
     pub labor: Vec<f64>,
     /// Цена единицы, по которой бот продаёт товар: `price[товар][бот]`.

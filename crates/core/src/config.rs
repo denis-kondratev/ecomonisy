@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::needs::Need;
 use crate::{Good, Money};
 
 /// Параметры мира. Опечатка в имени поля – ошибка, а не тихое значение по умолчанию.
@@ -154,24 +155,22 @@ pub struct Needs {
     pub threshold: f64,
     /// Насколько строго незакрытая еда ослабляет желание одежды.
     pub order: f64,
-    pub food: Need,
-    pub clothes: Need,
+    pub food: NeedConfig,
+    pub clothes: NeedConfig,
 }
 
 impl Needs {
-    /// Потребность, которую закрывает товар. Инструменты потребностей не закрывают.
-    pub(crate) fn get(&self, good: Good) -> &Need {
-        match good {
-            Good::Food => &self.food,
-            Good::Clothes => &self.clothes,
-            Good::Tools => unreachable!("инструменты не закрывают потребностей"),
+    pub(crate) fn get(&self, need: Need) -> &NeedConfig {
+        match need {
+            Need::Food => &self.food,
+            Need::Clothes => &self.clothes,
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Need {
+pub struct NeedConfig {
     /// Вес потребности при выборе между товарами.
     pub preference: f64,
     /// Насколько удовлетворённость падает за день.

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::goods::{Qty, UNIT, to_qty, to_units};
 use crate::market::Fair;
 use crate::math::pow;
-use crate::needs::NEEDS;
+use crate::needs::{Need, PERSONAL};
 use crate::rng::Rng;
 use crate::{DAYS_PER_MONTH, Good, Money, SimError, World};
 
@@ -40,14 +40,14 @@ impl World {
     /// Личные покупки из одного дневного бюджета: первым идёт товар с большей пользой на единицу цены.
     fn buy_for_needs(&mut self, bot: usize, fair: &mut Fair, rng: &mut Rng) -> Result<(), SimError> {
         let market = &self.config.market;
-        let hunger = 1.0 - self.bots.satisfaction[Good::Food as usize][bot];
+        let hunger = 1.0 - self.bots.satisfaction[Need::Food as usize][bot];
         let share = market.daily_share + (market.hungry_share - market.daily_share) * hunger;
         let budget = self.budget(bot, share);
 
-        let mut wishes = NEEDS.map(|good| {
+        let mut wishes = PERSONAL.map(|good| {
             let qty = self.whole_lots(good, self.wanted(good, bot));
             let price = self.find_offers(good, bot, fair, rng);
-            let value = if qty > 0 { self.priority(good, bot) / price } else { 0.0 };
+            let value = if qty > 0 { self.benefit(good, bot) / price } else { 0.0 };
             Wish { good, qty, price, value }
         });
         if self.is_review_day(bot) {
@@ -206,26 +206,6 @@ impl World {
         let capital = pow(exponent * revenue_at_unit_capital * payback / tool_price, 1.0 / (1.0 - exponent));
         (to_qty(capital - production.bare_hands) - owned).max(0)
     }
-
-    /// Насколько сильно бот хочет товар: польза единицы, раздел 4 описания.
-    fn priority(&self, good: Good, bot: usize) -> f64 {
-        let needs = &self.config.needs;
-        let need = needs.get(good);
-        // Товар нужен на завтра, поэтому считаем, что сегодняшний спад уже случился.
-        let after_decay =
-            |good: Good| (self.bots.satisfaction[good as usize][bot] - needs.get(good).decay).clamp(0.0, 1.0);
-        let priority = need.preference * (1.0 - after_decay(good));
-        let consumption = &self.config.consumption;
-        match good {
-            Good::Food => priority * need.effect / consumption.food_per_day,
-            _ => {
-                let food_closed = (after_decay(Good::Food) / needs.threshold).min(1.0);
-                let gate = 1.0 - needs.order * (1.0 - food_closed);
-                let daily_norm = consumption.wardrobe * consumption.clothes_wear;
-                priority * gate * self.satiety(bot) * need.effect / daily_norm
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -234,7 +214,6 @@ mod tests {
     use crate::Goods;
     use crate::config::default_config;
 
-    const FOOD: usize = Good::Food as usize;
     const CLOTHES: usize = Good::Clothes as usize;
     const TOOLS: usize = Good::Tools as usize;
     const BUYER: usize = 0;
@@ -254,7 +233,7 @@ mod tests {
         world.goods = Goods::new(2, [0; Good::COUNT]);
         world.bots.profession = vec![Good::Clothes, Good::Food];
         world.bots.review_day.fill(REVIEW_DAY);
-        world.bots.satisfaction[FOOD].fill(1.0);
+        world.bots.satisfaction[Need::Food as usize].fill(1.0);
         for good in Good::ALL {
             world.goods.produce(good, SELLER, 100 * UNIT).unwrap();
         }
@@ -290,8 +269,8 @@ mod tests {
             let mut world = shop();
             world.config.market.hungry_share = world.config.market.daily_share;
             set_prices(&mut world, [1000.0, 1000.0, 8000.0]);
-            world.bots.satisfaction[FOOD][BUYER] = 0.4;
-            world.bots.satisfaction[CLOTHES][BUYER] = 0.5;
+            world.bots.satisfaction[Need::Food as usize][BUYER] = 0.4;
+            world.bots.satisfaction[Need::Clothes as usize][BUYER] = 0.5;
             change(&mut world);
             visit(&mut world, 1);
             assert_eq!(world.money(BUYER), 99_000);
@@ -321,7 +300,7 @@ mod tests {
         assert_eq!(
             first_choice(|w| {
                 w.config.needs.clothes.preference = 100.0;
-                w.bots.satisfaction[FOOD][BUYER] = 0.0;
+                w.bots.satisfaction[Need::Food as usize][BUYER] = 0.0;
             }),
             Good::Food
         );
@@ -405,7 +384,7 @@ mod tests {
         let spent = 100_000 - world.money(BUYER);
         assert!(spent > 400 && spent <= 500, "бюджет 1000, но свободны только 500: {spent}");
 
-        world.bots.satisfaction[FOOD][BUYER] = 0.1;
+        world.bots.satisfaction[Need::Food as usize][BUYER] = 0.1;
         visit(&mut world, 2);
         assert!(world.money(BUYER) < 20_000, "голодный тратит отложенное на еду");
         assert_eq!(world.bots.need_savings[BUYER], Savings { goal: Some(Good::Clothes), amount: 0 });

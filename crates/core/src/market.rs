@@ -135,6 +135,7 @@ mod tests {
     use super::*;
     use crate::Goods;
     use crate::config::default_config;
+    use crate::needs::Need;
 
     /// Покупатель 0 и продавцы с единицей еды каждый. Личных запасов ни у кого нет.
     fn food_market(prices: &[f64]) -> World {
@@ -161,7 +162,7 @@ mod tests {
     fn buyer_takes_cheapest_offers_first() {
         let mut world = food_market(&[300.0, 100.0, 200.0]);
         // Нужно три единицы, но бюджет ограничен долей денег.
-        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         world.config.market.daily_share = 150.0 / world.money(0) as f64;
         visit(&mut world, 0);
         assert_eq!(world.goods.shop(Good::Food, 2), 0, "самое дешёвое раскуплено");
@@ -175,7 +176,7 @@ mod tests {
         let mut world = food_market(&[250.0, 250.0]);
         world.config.market.daily_share = 1.0;
         world.goods = Goods::new(world.bots.len(), [0; Good::COUNT]);
-        world.bots.satisfaction[Good::Food as usize].fill(1.0);
+        world.bots.satisfaction[Need::Food as usize].fill(1.0);
         world.goods.produce(Good::Clothes, 1, 2 * UNIT + 700).unwrap();
         world.goods.produce(Good::Clothes, 2, 900).unwrap();
         world.goods.produce(Good::Food, 1, 700).unwrap();
@@ -208,7 +209,7 @@ mod tests {
     fn hungry_bot_spends_larger_share_on_food() {
         let spent = |satisfaction: f64| {
             let mut world = food_market(&[60_000.0, 60_000.0]);
-            world.bots.satisfaction[Good::Food as usize][0] = satisfaction;
+            world.bots.satisfaction[Need::Food as usize][0] = satisfaction;
             let before = world.money(0);
             visit(&mut world, 0);
             (before - world.money(0)) as f64 / before as f64

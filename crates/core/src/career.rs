@@ -129,6 +129,7 @@ mod tests {
     use crate::WorldConfig;
     use crate::config::{default_config, mixed_config};
     use crate::goods::{Goods, UNIT};
+    use crate::needs::Need;
 
     fn world(seed: u32) -> World {
         let mut config = default_config();
@@ -235,18 +236,18 @@ mod tests {
         world.bots.income[0] = 100.0;
         world.bots.resolve[0] = 0.5;
         world.bots.ambition[0] = 0.5;
-        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         let threshold = 100.0 * (1.0 + world.config.career.min_gain);
         assert_eq!(world.change_chance(0, threshold), 0.0);
         let base = world.change_chance(0, 130.0);
         assert!(base > 0.0);
         assert!(world.change_chance(0, 150.0) > base);
 
-        world.bots.satisfaction[Good::Food as usize][0] = 0.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 0.0;
         assert!(world.change_chance(0, 130.0) > base);
         assert_eq!(world.change_chance(0, 110.0), 0.0, "без выгоды трудности не заставят уйти");
 
-        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         world.bots.resolve[0] = 1.0;
         assert!(world.change_chance(0, 130.0) > base);
         world.bots.income[0] = 0.0;
@@ -258,7 +259,7 @@ mod tests {
     fn content_bots_stay_and_shortfall_pushes() {
         let mut world = world(1);
         world.bots.resolve[0] = 1.0;
-        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         world.market_price[Good::Food as usize] = 100.0;
         world.bots.income[0] = 200.0;
         let mut chance = |goal: f64| {
@@ -279,7 +280,7 @@ mod tests {
         let mut world = world(1);
         world.config.career.ambition_weight = 0.5;
         world.bots.resolve[0] = 0.8;
-        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         world.bots.income[0] = 100.0;
         world.bots.goal[0] = 1e6;
         change(&mut world);
@@ -310,7 +311,7 @@ mod tests {
                 tempted(1.3, |w| {
                     w.config.career.goal_weight = 0.0;
                     w.bots.ambition[0] = ambition;
-                    w.bots.satisfaction[Good::Food as usize][0] = satisfaction;
+                    w.bots.satisfaction[Need::Food as usize][0] = satisfaction;
                 })
             };
             chance(0.0) - chance(1.0)
@@ -329,10 +330,10 @@ mod tests {
                 let chance = tempted(offer, |w| {
                     w.config.career.ambition_weight = 0.0;
                     w.bots.ambition[0] = ambition;
-                    w.bots.satisfaction[Good::Food as usize][0] = satisfaction;
+                    w.bots.satisfaction[Need::Food as usize][0] = satisfaction;
                 });
                 let mut world = world(1);
-                world.bots.satisfaction[Good::Food as usize][0] = satisfaction;
+                world.bots.satisfaction[Need::Food as usize][0] = satisfaction;
                 world.bots.income[0] = 100.0;
                 world.bots.goal[0] = 1e6;
                 let career = &world.config.career;
@@ -369,7 +370,7 @@ mod tests {
     #[test]
     fn stale_goods_count_as_trouble() {
         let mut world = world(1);
-        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         let own = world.bots.profession[0] as usize;
         let stale_days = world.config.pricing.stale_days;
         assert_eq!(world.trouble(0), 0.0);
