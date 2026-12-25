@@ -77,6 +77,9 @@ fn food_price_follows_scarcity() {
     let price = |seed: u32, output_factor: f64| {
         let mut config = world(seed).config().clone();
         config.goods.food.output *= output_factor;
+        // Фермеры сыты и так, поэтому рынку еды нужны и другие профессии.
+        config.goods.food.initial_share = 0.4;
+        config.goods.clothes.initial_share = 0.6;
         let mut world = World::new(config).unwrap();
         for _ in 0..60 {
             world.step().unwrap();
@@ -86,6 +89,26 @@ fn food_price_follows_scarcity() {
     for seed in SEEDS {
         let (scarce, normal, abundant) = (price(seed, 0.5), price(seed, 1.0), price(seed, 2.0));
         assert!(scarce > normal && normal > abundant, "seed {seed}: {scarce} {normal} {abundant}");
+    }
+}
+
+/// На старте все фермеры. Остальные профессии появляются только потому, что кто-то решился уйти.
+#[test]
+fn professions_emerge_from_an_all_farmer_start() {
+    for seed in SEEDS {
+        let mut world = world(seed);
+        assert!(world.bot_professions().iter().all(|&profession| profession == Good::Food));
+        let mut without_change = world.config().clone();
+        without_change.switches.career_change = false;
+        let mut without_change = World::new(without_change).unwrap();
+        for _ in 0..DAYS_PER_YEAR {
+            world.step().unwrap();
+            without_change.step().unwrap();
+        }
+        let workers = world.workers();
+        assert!(workers.iter().all(|&count| count > 50), "seed {seed}: {workers:?}");
+        assert!(world.stats().goods.iter().all(|good| good.sales > 0.0));
+        assert_eq!(without_change.workers(), [1000, 0, 0]);
     }
 }
 

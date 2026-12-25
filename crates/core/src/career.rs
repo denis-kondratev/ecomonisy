@@ -122,7 +122,8 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::default_config;
+    use crate::WorldConfig;
+    use crate::config::{default_config, mixed_config};
     use crate::goods::{Goods, UNIT};
 
     fn world(seed: u32) -> World {
@@ -147,7 +148,7 @@ mod tests {
     fn emptied_profession_refills() {
         for seed in 1..4 {
             for lost in Good::ALL {
-                let mut world = world(seed);
+                let mut world = World::new(WorldConfig { seed, ..mixed_config() }).unwrap();
                 live(&mut world, 60);
                 let refuge = if lost == Good::Food { Good::Clothes } else { Good::Food };
                 for bot in 0..world.bots.len() {
@@ -205,6 +206,23 @@ mod tests {
             }
         }
         assert!(resolute > 2 * timid, "решительные {resolute}, нерешительные {timid}");
+    }
+
+    /// Еду первыми бросают решительные.
+    #[test]
+    fn first_to_leave_farming_are_resolute() {
+        for seed in 1..4 {
+            let mut world = world(seed);
+            live(&mut world, 60);
+            let movers: Vec<usize> =
+                (0..world.bots.len()).filter(|&bot| world.bots.career_changes[bot] > 0).collect();
+            assert!(movers.len() > 50, "seed {seed}: {}", movers.len());
+            let mean = |values: &[f64], bots: &[usize]| {
+                bots.iter().map(|&bot| values[bot]).sum::<f64>() / bots.len() as f64
+            };
+            let resolve = mean(&world.bots.resolve, &movers);
+            assert!(resolve > 0.6, "seed {seed}: у первых решимость {resolve}, у всех 0,5");
+        }
     }
 
     #[test]

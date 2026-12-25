@@ -421,3 +421,13 @@ fn check<T: Copy + PartialOrd + fmt::Display>(
 pub(crate) fn default_config() -> WorldConfig {
     WorldConfig::from_toml(include_str!("../../../configs/default.toml")).unwrap()
 }
+
+/// То же, но с работниками во всех профессиях с первого дня.
+#[cfg(test)]
+pub(crate) fn mixed_config() -> WorldConfig {
+    let mut config = default_config();
+    config.goods.food.initial_share = 0.4;
+    config.goods.clothes.initial_share = 0.4;
+    config.goods.tools.initial_share = 0.2;
+    config
+}

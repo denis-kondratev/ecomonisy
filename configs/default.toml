@@ -45,21 +45,21 @@ decline = 0.03    # снижение цели за неудачный месяц
 [goods.food]
 output = 3.0          # выпуск за полный день при таланте 1 и капитале 1
 initial_price = 250.0 # цена единицы в первый день
-initial_share = 0.35  # доля ботов этой профессии на старте, сумма долей равна 1
+initial_share = 1.0   # доля ботов этой профессии на старте, сумма долей равна 1. Начинают все фермерами
 whole_units = false   # продаётся любыми долями, а не только целыми штуками
 inputs = []
 
 [goods.clothes]
 output = 0.3
 initial_price = 3000.0
-initial_share = 0.45
+initial_share = 0.0
 whole_units = true
 inputs = []
 
 [goods.tools]
 output = 0.1
 initial_price = 8000.0
-initial_share = 0.2
+initial_share = 0.0
 whole_units = true
 inputs = []
 

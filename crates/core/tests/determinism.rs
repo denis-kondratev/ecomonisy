@@ -67,7 +67,7 @@ fn bad_configs_are_rejected() {
     assert!(WorldConfig::from_toml(&good.replace("population = 1000", "population = 0")).is_err());
     assert!(WorldConfig::from_toml(&good.replace("mean = ", "mean = -")).is_err());
     assert!(WorldConfig::from_toml(&good.replace("mean = 1.0", "mean = nan")).is_err());
-    assert!(WorldConfig::from_toml(&good.replace("initial_share = 0.35", "initial_share = 0.9")).is_err());
+    assert!(WorldConfig::from_toml(&good.replace("initial_share = 1.0", "initial_share = 0.9")).is_err());
 }
 
 #[test]
@@ -80,7 +80,11 @@ fn recipes_with_inputs_are_rejected_for_now() {
 
 #[test]
 fn professions_and_talents_follow_config() {
-    let world = default_world();
+    let mut config = default_world().config().clone();
+    config.goods.food.initial_share = 0.5;
+    config.goods.clothes.initial_share = 0.3;
+    config.goods.tools.initial_share = 0.2;
+    let world = World::new(config).unwrap();
     for profession in Good::ALL {
         let count = world.bot_professions().iter().filter(|&&p| p == profession).count();
         let expected = world.config().goods.get(profession).initial_share * 1000.0;

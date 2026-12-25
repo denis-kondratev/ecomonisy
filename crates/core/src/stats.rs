@@ -202,7 +202,7 @@ mod tests {
     /// Месячные показатели складываются из дневных, а новый месяц начинается с нуля.
     #[test]
     fn monthly_flows_match_daily_movements() {
-        let mut world = World::new(crate::config::default_config()).unwrap();
+        let mut world = World::new(crate::config::mixed_config()).unwrap();
         for _ in 0..2 {
             let (mut output, mut sales, mut revenue) = (0i128, 0, 0);
             for _ in 0..DAYS_PER_MONTH {

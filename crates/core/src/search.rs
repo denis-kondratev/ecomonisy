@@ -143,7 +143,7 @@ impl World {
 mod tests {
     use super::*;
     use crate::Goods;
-    use crate::config::{PriceRule, default_config};
+    use crate::config::{PriceRule, default_config, mixed_config};
     use crate::goods::{UNIT, to_qty};
 
     const PRICE: f64 = 1000.0;
@@ -312,10 +312,7 @@ mod tests {
     /// Каждый товар пересматривают в своём ритме, а продавцы одного товара – в разные дни.
     #[test]
     fn review_rhythm_depends_on_the_good() {
-        let mut config = default_config();
-        config.goods.food.initial_share = 0.4;
-        config.goods.clothes.initial_share = 0.3;
-        config.goods.tools.initial_share = 0.3;
+        let mut config = mixed_config();
         config.switches.career_change = false;
         config.pricing.search.min_sales = 0.0;
         let mut world = World::new(config).unwrap();
@@ -352,10 +349,7 @@ mod tests {
     /// Наблюдения продавцов складываются в продажи всего рынка, а взятое себе в планы продаж не входит.
     #[test]
     fn observations_match_the_market() {
-        let mut config = default_config();
-        config.goods.food.initial_share = 0.5;
-        config.goods.clothes.initial_share = 0.5;
-        config.goods.tools.initial_share = 0.0;
+        let mut config = mixed_config();
         config.switches.career_change = false;
         config.pricing.search.min_sales = 1e6;
         let mut world = World::new(config).unwrap();

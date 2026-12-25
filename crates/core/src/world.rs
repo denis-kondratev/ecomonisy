@@ -125,14 +125,14 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{PriceRule, default_config};
+    use crate::config::{PriceRule, default_config, mixed_config};
     use crate::goods::UNIT;
 
     /// Производство → рынок → потребление → пересмотр цен: еда, сделанная сегодня,
     /// сегодня же продана по вчерашней цене и съедена.
     #[test]
     fn day_goes_from_production_to_market_to_consumption() {
-        let mut world = World::new(default_config()).unwrap();
+        let mut world = World::new(mixed_config()).unwrap();
         // По этому правилу цену меняют в первый же день.
         world.config.pricing.rule = PriceRule::Stock;
         world.goods = Goods::new(world.bots.len(), [0, 0, 8 * UNIT]);
