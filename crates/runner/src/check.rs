@@ -236,7 +236,13 @@ mod tests {
             }
             stats
         });
-        Run { seed: 7, history: history.collect(), longest_empty: [90; Good::COUNT], fingerprint: 0 }
+        Run {
+            seed: 7,
+            history: history.collect(),
+            longest_empty: [90; Good::COUNT],
+            bot_years: Vec::new(),
+            fingerprint: 0,
+        }
     }
 
     fn verdicts(run: Run) -> Vec<bool> {

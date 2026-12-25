@@ -24,6 +24,16 @@ pub struct World {
     pub(crate) month: MonthTotals,
 }
 
+/// Что видно об одном боте снаружи.
+#[derive(Clone, Copy, Debug)]
+pub struct BotView {
+    pub profession: Good,
+    pub resolve: f64,
+    pub ambition: f64,
+    pub money: Money,
+    pub income_today: f64,
+}
+
 impl World {
     pub fn new(config: WorldConfig) -> Result<Self, ConfigError> {
         config.validate()?;
@@ -90,6 +100,17 @@ impl World {
     /// Последняя средняя цена единицы товара.
     pub fn market_price(&self, good: Good) -> f64 {
         self.market_price[good as usize]
+    }
+
+    pub fn bot(&self, bot: usize) -> BotView {
+        let bots = &self.bots;
+        BotView {
+            profession: bots.profession[bot],
+            resolve: bots.resolve[bot],
+            ambition: bots.ambition[bot],
+            money: self.money(bot),
+            income_today: bots.income_today[bot],
+        }
     }
 
     pub fn bot_professions(&self) -> &[Good] {

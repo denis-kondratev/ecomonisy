@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use economy_core::{Good, RESOLVE_GROUPS, Stats};
+use economy_core::{Good, PriceSpread, Stats, TRAIT_GROUPS};
 
-use crate::{AnyError, Run};
+use crate::{AnyError, BotYear, Run};
 
 pub fn write_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result<(), AnyError> {
     if let Some(dir) = path.parent() {
@@ -21,19 +21,59 @@ pub fn write_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result
     Ok(())
 }
 
+/// Одна строка на seed, год и бота.
+pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result<(), AnyError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut writer = csv::Writer::from_path(path)?;
+    writer.write_record([
+        "seed",
+        "year",
+        "bot",
+        "resolve",
+        "ambition",
+        "first_move",
+        "profession",
+        "money",
+        "income",
+    ])?;
+    for run in runs {
+        for BotYear { year, bot, first_move, view, income } in &run.bot_years {
+            writer.write_record([
+                run.seed.to_string(),
+                year.to_string(),
+                bot.to_string(),
+                view.resolve.to_string(),
+                view.ambition.to_string(),
+                first_move.map_or(String::new(), |day| day.to_string()),
+                view.profession.key().to_string(),
+                view.money.to_string(),
+                income.to_string(),
+            ])?;
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
 fn header() -> Vec<String> {
     let common =
         ["seed", "day", "money_supply", "money_gini", "top10_money_share", "hungry_share", "foraged_food"];
     let mut names = common.map(String::from).to_vec();
     for good in Good::ALL {
-        for column in ["price", "output", "sales", "workers", "trainees"] {
+        for column in
+            ["price", "asked_low", "asked_median", "asked_high", "output", "sales", "workers", "trainees"]
+        {
             names.push(format!("{}_{column}", good.key()));
         }
     }
-    // resolve1 – самые нерешительные, resolve5 – самые решительные.
-    for group in 1..=RESOLVE_GROUPS {
-        for column in ["bots", "money", "income", "satisfaction", "career_changes"] {
-            names.push(format!("resolve{group}_{column}"));
+    // Группа 1 – самые нерешительные или скромные, 5 – самые решительные или амбициозные.
+    for name in ["resolve", "ambition"] {
+        for group in 1..=TRAIT_GROUPS {
+            for column in ["bots", "money", "income", "satisfaction", "career_changes"] {
+                names.push(format!("{name}{group}_{column}"));
+            }
         }
     }
     names
@@ -50,10 +90,14 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
         stats.foraged_food.to_string(),
     ];
     for good in &stats.goods {
-        values.extend([good.price, good.output, good.sales].map(|value| value.to_string()));
+        values.push(good.price.to_string());
+        // Пустая ячейка – товар пока никто не делает.
+        let asked = |pick: fn(PriceSpread) -> f64| good.asked.map_or(String::new(), |p| pick(p).to_string());
+        values.extend([asked(|p| p.low), asked(|p| p.median), asked(|p| p.high)]);
+        values.extend([good.output, good.sales].map(|value| value.to_string()));
         values.extend([good.workers, good.trainees].map(|value| value.to_string()));
     }
-    for group in &stats.resolve_groups {
+    for group in stats.resolve_groups.iter().chain(&stats.ambition_groups) {
         values.push(group.bots.to_string());
         values.extend([group.money, group.income, group.satisfaction].map(|value| value.to_string()));
         values.push(group.career_changes.to_string());

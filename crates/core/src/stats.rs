@@ -7,8 +7,8 @@ use crate::market::Sales;
 use crate::needs::NEEDS;
 use crate::{DAYS_PER_MONTH, Good, Money, World};
 
-/// На сколько равных промежутков делится решимость от 0 до 1.
-pub const RESOLVE_GROUPS: usize = 5;
+/// На сколько равных промежутков делятся решимость и амбициозность от 0 до 1.
+pub const TRAIT_GROUPS: usize = 5;
 
 /// Показатели мира на конец дня. Выпуск, продажи и доходы – с начала месяца.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -25,7 +25,9 @@ pub struct Stats {
     /// По порядку `Good::ALL`.
     pub goods: [GoodStats; Good::COUNT],
     /// От самых нерешительных к самым решительным.
-    pub resolve_groups: [ResolveStats; RESOLVE_GROUPS],
+    pub resolve_groups: [TraitStats; TRAIT_GROUPS],
+    /// От самых скромных к самым амбициозным. Крайние группы малы: характер распределён колоколом.
+    pub ambition_groups: [TraitStats; TRAIT_GROUPS],
 }
 
 /// Товар и профессия, которая его делает.
@@ -33,15 +35,27 @@ pub struct Stats {
 pub struct GoodStats {
     /// Средняя цена проданной единицы, без продаж – последняя известная.
     pub price: f64,
+    /// Цены, которые просят работники профессии в конец дня. `None` – никто не работает.
+    pub asked: Option<PriceSpread>,
     pub output: f64,
     pub sales: f64,
     pub workers: u32,
     pub trainees: u32,
 }
 
-/// Средние на одного бота с такой решимостью.
+/// Разброс цен у продавцов одного товара.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
-pub struct ResolveStats {
+pub struct PriceSpread {
+    /// Десятая часть продавцов просит не больше этой цены.
+    pub low: f64,
+    pub median: f64,
+    /// Десятая часть продавцов просит не меньше этой цены.
+    pub high: f64,
+}
+
+/// Средние на одного бота группы с похожим характером.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct TraitStats {
     pub bots: u32,
     pub money: f64,
     /// Дневной доход: выручка и свой товар, взятый себе, минус износ инструментов.
@@ -59,8 +73,15 @@ pub(crate) struct MonthTotals {
     foraged_food: i128,
     sales: [Sales; Good::COUNT],
     hungry_bot_days: u64,
-    income: [f64; RESOLVE_GROUPS],
-    career_changes: [u32; RESOLVE_GROUPS],
+    resolve: GroupTotals,
+    ambition: GroupTotals,
+}
+
+/// То же по группам одной черты.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct GroupTotals {
+    income: [f64; TRAIT_GROUPS],
+    career_changes: [u32; TRAIT_GROUPS],
 }
 
 impl World {
@@ -81,16 +102,24 @@ impl World {
         self.month.foraged_food += i128::from(self.goods.flows(Good::Food).foraged);
         for bot in 0..self.bots.len() {
             self.month.hungry_bot_days += u64::from(self.is_hungry(bot));
-            self.month.income[self.resolve_group(bot)] += self.bots.income_today[bot];
+            let income = self.bots.income_today[bot];
+            self.month.resolve.income[trait_group(self.bots.resolve[bot])] += income;
+            self.month.ambition.income[trait_group(self.bots.ambition[bot])] += income;
         }
     }
 
     pub(crate) fn record_career_change(&mut self, bot: usize) {
-        self.month.career_changes[self.resolve_group(bot)] += 1;
+        self.month.resolve.career_changes[trait_group(self.bots.resolve[bot])] += 1;
+        self.month.ambition.career_changes[trait_group(self.bots.ambition[bot])] += 1;
     }
 
-    fn resolve_group(&self, bot: usize) -> usize {
-        ((self.bots.resolve[bot] * RESOLVE_GROUPS as f64) as usize).min(RESOLVE_GROUPS - 1)
+    fn asked_prices(&self, good: Good) -> Option<PriceSpread> {
+        let mut prices: Vec<f64> =
+            self.workers_of(good).into_iter().map(|bot| self.price(good, bot)).collect();
+        prices.sort_by(f64::total_cmp);
+        let last = prices.len().checked_sub(1)?;
+        let at = |share: f64| prices[(last as f64 * share).round() as usize];
+        Some(PriceSpread { low: at(0.1), median: at(0.5), high: at(0.9) })
     }
 
     /// Сколько ботов работает в каждой профессии, без учеников.
@@ -117,6 +146,7 @@ impl World {
             let sales = self.month.sales[i];
             GoodStats {
                 price: sales.average_price().unwrap_or(self.market_price[i]),
+                asked: self.asked_prices(good),
                 output: total_units(self.month.output[i]),
                 sales: total_units(sales.qty),
                 workers: workers[i],
@@ -131,14 +161,20 @@ impl World {
             hungry_share: self.month.hungry_bot_days as f64 / bot_days.max(1) as f64,
             foraged_food: total_units(self.month.foraged_food),
             goods,
-            resolve_groups: self.resolve_stats(&money),
+            resolve_groups: self.trait_stats(&money, &self.bots.resolve, &self.month.resolve),
+            ambition_groups: self.trait_stats(&money, &self.bots.ambition, &self.month.ambition),
         }
     }
 
-    fn resolve_stats(&self, money: &[Money]) -> [ResolveStats; RESOLVE_GROUPS] {
-        let mut groups = [ResolveStats::default(); RESOLVE_GROUPS];
+    fn trait_stats(
+        &self,
+        money: &[Money],
+        values: &[f64],
+        totals: &GroupTotals,
+    ) -> [TraitStats; TRAIT_GROUPS] {
+        let mut groups = [TraitStats::default(); TRAIT_GROUPS];
         for (bot, &money) in money.iter().enumerate() {
-            let group = &mut groups[self.resolve_group(bot)];
+            let group = &mut groups[trait_group(values[bot])];
             let satisfaction: f64 = self.bots.satisfaction.iter().map(|values| values[bot]).sum();
             group.bots += 1;
             group.money += money as f64;
@@ -149,11 +185,15 @@ impl World {
             let bots = f64::from(group.bots.max(1));
             group.money /= bots;
             group.satisfaction /= bots;
-            group.income = self.month.income[i] / (bots * f64::from(self.month.days.max(1)));
-            group.career_changes = self.month.career_changes[i];
+            group.income = totals.income[i] / (bots * f64::from(self.month.days.max(1)));
+            group.career_changes = totals.career_changes[i];
         }
         groups
     }
+}
+
+fn trait_group(value: f64) -> usize {
+    ((value * TRAIT_GROUPS as f64) as usize).min(TRAIT_GROUPS - 1)
 }
 
 /// Доля суммы у самых богатых. `share` – какая часть ботов считается богатой.
@@ -237,27 +277,46 @@ mod tests {
     fn groups_report_income_satisfaction_and_changes() {
         let mut world = World::new(crate::config::default_config()).unwrap();
         for bot in 0..world.bots.len() {
-            let group = bot % RESOLVE_GROUPS;
-            world.bots.resolve[bot] = (group as f64 + 0.5) / RESOLVE_GROUPS as f64;
+            let group = bot % TRAIT_GROUPS;
+            world.bots.resolve[bot] = (group as f64 + 0.5) / TRAIT_GROUPS as f64;
+            // Амбициозность в обратном порядке: группы двух черт не должны перепутаться.
+            world.bots.ambition[bot] = 1.0 - world.bots.resolve[bot];
             world.bots.satisfaction[Good::Food as usize][bot] = 1.0;
             world.bots.satisfaction[Good::Clothes as usize][bot] = group as f64 / 10.0;
         }
         for day in 1..=2 {
             for bot in 0..world.bots.len() {
-                world.bots.income_today[bot] = f64::from(day) * (bot % RESOLVE_GROUPS) as f64;
+                world.bots.income_today[bot] = f64::from(day) * (bot % TRAIT_GROUPS) as f64;
             }
             world.record_day();
         }
         for bot in [4, 9, 1] {
             world.change_profession(bot, Good::Food).unwrap();
         }
-        let groups = world.stats().resolve_groups;
+        let stats = world.stats();
+        let groups = stats.resolve_groups;
+        let mut ambition = stats.ambition_groups;
+        ambition.reverse();
+        assert_eq!(ambition, groups);
         for (i, group) in groups.iter().enumerate() {
             assert_eq!(group.bots, 200);
             assert!((group.income - 1.5 * i as f64).abs() < 1e-9, "среднее за два дня: {}", group.income);
             assert!((group.satisfaction - (1.0 + i as f64 / 10.0) / 2.0).abs() < 1e-9);
         }
         assert_eq!(groups.map(|group| group.career_changes), [0, 1, 0, 0, 2]);
+    }
+
+    #[test]
+    fn asked_prices_show_the_spread_between_sellers() {
+        let mut world = World::new(crate::config::default_config()).unwrap();
+        for bot in 0..world.bots.len() {
+            world.bots.price[Good::Food as usize][bot] = (bot + 1) as f64;
+        }
+        // Бот 0 ушёл в портные и учится, поэтому цену одежды пока никто не назначает.
+        world.change_profession(0, Good::Clothes).unwrap();
+        let goods = world.stats().goods;
+        assert_eq!(goods[0].asked, Some(PriceSpread { low: 102.0, median: 501.0, high: 900.0 }));
+        assert_eq!(goods[1].asked, None);
     }
 
     #[test]
@@ -271,6 +330,7 @@ mod tests {
         assert_eq!(stats.goods.iter().map(|g| g.workers + g.trainees).sum::<u32>(), bots);
         assert_eq!(stats.resolve_groups.iter().map(|g| g.bots).sum::<u32>(), bots);
         assert!(stats.resolve_groups.iter().all(|g| g.bots > 150), "решимость распределена равномерно");
+        assert_eq!(stats.ambition_groups.iter().map(|g| g.bots).sum::<u32>(), bots);
         let money: f64 = stats.resolve_groups.iter().map(|g| g.money * f64::from(g.bots)).sum();
         assert!((money / stats.money_supply as f64 - 1.0).abs() < 1e-9);
     }

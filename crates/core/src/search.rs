@@ -75,7 +75,7 @@ impl World {
         }
     }
 
-    fn workers_of(&self, good: Good) -> Vec<usize> {
+    pub(crate) fn workers_of(&self, good: Good) -> Vec<usize> {
         let works = |&bot: &usize| self.bots.profession[bot] == good && !self.is_training(bot);
         (0..self.bots.len()).filter(works).collect()
     }

@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::Parser;
-use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Stats, World, WorldConfig};
+use economy_core::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Stats, World, WorldConfig};
 use rayon::prelude::*;
 
 /// Сколько раз замеряем скорость. Берём лучший результат: остальные портит загрузка компьютера.
@@ -33,6 +33,9 @@ struct Args {
     /// Куда записать показатели за каждый месяц
     #[arg(long)]
     csv: Option<PathBuf>,
+    /// Куда записать данные каждого бота за каждый год
+    #[arg(long)]
+    bots_csv: Option<PathBuf>,
     /// Проверить критерии готовности этапа 1. Код выхода 1, если хотя бы один не выполнен
     #[arg(long)]
     check: bool,
@@ -43,7 +46,52 @@ pub struct Run {
     pub history: Vec<Stats>,
     /// Самый долгий простой профессии, который застал дни после прогрева, вместе с его началом до них.
     pub longest_empty: [u32; Good::COUNT],
+    /// Данные ботов по годам, если их просили.
+    pub bot_years: Vec<BotYear>,
     fingerprint: u64,
+}
+
+/// Бот в конце года.
+pub struct BotYear {
+    pub year: u32,
+    pub bot: usize,
+    /// День первой смены профессии.
+    pub first_move: Option<u32>,
+    pub view: BotView,
+    /// Средний дневной доход за год.
+    pub income: f64,
+}
+
+/// Следит за каждым ботом отдельно.
+struct BotDiary {
+    start: Vec<Good>,
+    first_move: Vec<Option<u32>>,
+    income: Vec<f64>,
+    years: Vec<BotYear>,
+}
+
+impl BotDiary {
+    fn new(world: &World) -> Self {
+        let start = world.bot_professions().to_vec();
+        let count = start.len();
+        Self { start, first_move: vec![None; count], income: vec![0.0; count], years: Vec::new() }
+    }
+
+    fn record(&mut self, world: &World) {
+        let day = world.day();
+        for bot in 0..self.start.len() {
+            let view = world.bot(bot);
+            if self.first_move[bot].is_none() && view.profession != self.start[bot] {
+                self.first_move[bot] = Some(day);
+            }
+            self.income[bot] += view.income_today;
+            if day.is_multiple_of(DAYS_PER_YEAR) {
+                let income = std::mem::take(&mut self.income[bot]) / f64::from(DAYS_PER_YEAR);
+                let year = day / DAYS_PER_YEAR;
+                self.years.push(BotYear { year, bot, first_move: self.first_move[bot], view, income });
+            }
+        }
+    }
 }
 
 /// Сколько дней подряд профессии пустуют.
@@ -83,7 +131,7 @@ fn main() -> Result<ExitCode, AnyError> {
     let single_run = if args.check {
         let measure = || {
             let started = Instant::now();
-            let _ = run(config.clone(), days);
+            let _ = run(config.clone(), days, false);
             started.elapsed()
         };
         (0..SPEED_RUNS).map(|_| measure()).min()
@@ -94,7 +142,7 @@ fn main() -> Result<ExitCode, AnyError> {
     let started = Instant::now();
     let results: Vec<Result<Run, String>> = (config.seed..end)
         .into_par_iter()
-        .map(|seed| run(WorldConfig { seed, ..config.clone() }, days))
+        .map(|seed| run(WorldConfig { seed, ..config.clone() }, days, args.bots_csv.is_some()))
         .collect();
     for run in results.iter().flatten() {
         let last = run.history.last().expect("есть хотя бы нулевой день");
@@ -115,6 +163,10 @@ fn main() -> Result<ExitCode, AnyError> {
         table::write_csv(path, results.iter().flatten())?;
         println!("Показатели: {}", path.display());
     }
+    if let Some(path) = &args.bots_csv {
+        table::write_bots_csv(path, results.iter().flatten())?;
+        println!("Боты по годам: {}", path.display());
+    }
     if let Some(single_run) = single_run {
         if seeds != check::PLAN_SEEDS || args.years != check::PLAN_YEARS || config.population != 1000 {
             println!("Внимание: план требует 20 seed, 10 лет и 1000 ботов, этот запуск отличается.");
@@ -133,24 +185,45 @@ fn main() -> Result<ExitCode, AnyError> {
     }
 }
 
-fn run(config: WorldConfig, days: u32) -> Result<Run, String> {
+fn run(config: WorldConfig, days: u32, with_bots: bool) -> Result<Run, String> {
     let seed = config.seed;
     let mut world = World::new(config).map_err(|e| e.to_string())?;
     let mut history = vec![world.stats()];
     let mut empty = EmptyStreaks::default();
+    let mut diary = with_bots.then(|| BotDiary::new(&world));
     for _ in 0..days {
         world.step().map_err(|e| format!("seed {seed}, день {}: {e}", world.day()))?;
         empty.record(world.day(), world.workers());
+        if let Some(diary) = &mut diary {
+            diary.record(&world);
+        }
         if world.day().is_multiple_of(DAYS_PER_MONTH) {
             history.push(world.stats());
         }
     }
-    Ok(Run { seed, history, longest_empty: empty.longest, fingerprint: world.fingerprint() })
+    let bot_years = diary.map_or(Vec::new(), |diary| diary.years);
+    Ok(Run { seed, history, longest_empty: empty.longest, bot_years, fingerprint: world.fingerprint() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_diary_covers_every_year_and_notices_moves() {
+        let config = WorldConfig::from_toml(include_str!("../../../configs/default.toml")).unwrap();
+        let run = run(config, 2 * DAYS_PER_YEAR, true).unwrap();
+        assert_eq!(run.bot_years.len(), 2000);
+        for year in &run.bot_years {
+            let farmer = year.view.profession == Good::Food;
+            assert!(farmer || year.first_move.is_some_and(|day| day <= year.year * DAYS_PER_YEAR));
+        }
+        // Доход по ботам и по группам – одни и те же деньги.
+        let by_bots: f64 = run.bot_years.iter().filter(|year| year.year == 2).map(|year| year.income).sum();
+        let groups = run.history[13..].iter().flat_map(|month| month.resolve_groups);
+        let by_groups: f64 = groups.map(|group| group.income * f64::from(group.bots) / 12.0).sum();
+        assert!((by_bots / by_groups - 1.0).abs() < 1e-9, "{by_bots} и {by_groups}");
+    }
 
     fn longest_food_gap(empty_days: std::ops::RangeInclusive<u32>) -> u32 {
         let mut streaks = EmptyStreaks::default();
