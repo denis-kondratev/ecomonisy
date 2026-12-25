@@ -3,12 +3,12 @@
 
   cargo build --release -p economy-runner
   python3 scripts/calibrate.py run --out out/calibration        # все варианты, можно прервать и продолжить
-  python3 scripts/calibrate.py run --out out/calibration --only consumption.wardrobe,switches --seconds 50
+  python3 scripts/calibrate.py run --out out/calibration --only wardrobe,market.,switches --seconds 50
   python3 scripts/calibrate.py table --out out/calibration      # сводка в Markdown
   python3 scripts/calibrate.py resolve --out out/calibration    # пять групп решимости, вариант base
 
 Критерии считает сам `economy --check`. Здесь к ним добавлены абсолютные показатели: критерии сравнивают
-цены со 2-м годом и не заметят мир, который рухнул раньше. Пометки в таблице – подсказки, а не критерии.
+цены со 2-м годом и не заметят мир, который рухнул раньше. Пометка в таблице – подсказка, а не критерий.
 Нужен Python 3.11 или новее, сторонних пакетов нет.
 """
 
@@ -34,8 +34,10 @@ SEEDS = 20
 # Двойное значение вышло бы за допустимые границы, поэтому берём верхнюю.
 MAX_ONE = {
     "needs.initial", "needs.hunger_threshold", "needs.threshold", "needs.order",
-    "production.labor_exponent", "production.hungry_productivity",
+    "production.labor_exponent", "production.hungry_productivity", "market.hungry_share",
 }  # fmt: skip
+# Дополнительные значения там, где важна граница, а не только ×0,5 и ×2.
+EXTRA = {"consumption.wardrobe": (25, 35, 70, 85), "initial_goods.tools": (1,)}
 # Квантиль Стьюдента 0,975 для 19 степеней свободы.
 T95 = 2.093
 
@@ -83,10 +85,10 @@ def variants(config):
             continue
         yield f"{path}_x0.5", {path: value * 0.5}
         high = 1.0 if path in MAX_ONE else value * 2
-        if path == "market.hungry_food_share":
-            # Вместе с долей на одежду больше 1 – бот потратил бы больше, чем имеет.
-            high = 1.0 - config["market"]["clothes_share"]
         yield f"{path}_{'x2' if high == value * 2 else 'max'}", {path: high}
+    for path, values in EXTRA.items():
+        for value in values:
+            yield f"{path}={value}", {path: value}
     # Сумма долей профессий равна 1, поэтому разницу отдаём портным.
     shares = {good: config["goods"][good]["initial_share"] for good in GOODS}
     for good in ("food", "tools"):
@@ -151,8 +153,8 @@ def summary(config, rows):
     supply = mean([r["money_supply"] for r in rows])
     last = max(r["day"] for r in rows)
     year = lambda number: [r for r in rows if (number - 1) * YEAR < r["day"] <= number * YEAR]
-    final, second = year(last // YEAR), year(2)
-    result = {"peak": [], "end": [], "drift": []}
+    final = year(last // YEAR)
+    result = {"peak": [], "end": []}
     for good in GOODS:
         column = f"{good}_price"
         initial = config["goods"][good]["initial_price"]
@@ -160,12 +162,6 @@ def summary(config, rows):
         peak = max(mean([r[column] for r in rows if r["day"] == day]) for day in months)
         result["peak"].append(peak / initial)
         result["end"].append(mean([r[column] for r in final]) / initial)
-        by_seed = [
-            mean([r[column] for r in final if r["seed"] == seed])
-            / mean([r[column] for r in second if r["seed"] == seed])
-            for seed in {r["seed"] for r in rows}
-        ]
-        result["drift"].append(statistics.median(by_seed))
     spending = [r["clothes_price"] * r["clothes_sales"] / 30 / supply for r in final]
     result["clothes_spending"] = mean(spending)
     result["gini"] = mean([r["money_gini"] for r in final])
@@ -174,20 +170,11 @@ def summary(config, rows):
     return result
 
 
-def notes(item):
-    found = []
-    if min(item["end"]) < 0.05:
-        found.append("цены рухнули")
-    elif min(item["drift"]) < 0.7 or max(item["drift"]) > 1.4:
-        found.append("цены дрейфуют")
-    return ", ".join(found)
-
-
 def command_table(args, config):
-    print("Цены – еда / одежда / инструменты. Пик и 10-й год – к стартовой цене, дрейф – 10-й год ко 2-му.\n")
+    print("Цены – еда / одежда / инструменты. Пик и 10-й год – к стартовой цене, критерии 2, 3 и 7 – худшее по seed.\n")
     print(
-        "| Вариант | Не выполнены | Продажи, мин. | Цена к 2-му году | Голодных | Пик 1-го года "
-        "| 10-й год | Дрейф | На одежду, % денег в день | Джини | Выпуск в месяц | Пометка |"
+        "| Вариант | Не выполнены | Продажи, мин. | Цена к 2-му году | Последний год ко 2-му | Голодных "
+        "| Пик 1-го года | 10-й год | На одежду, % денег в день | Джини | Выпуск в месяц | Пометка |"
     )
     print("|" + "---|" * 12)
     base = None
@@ -206,9 +193,9 @@ def command_table(args, config):
         output = " / ".join(f"{value / start:.0%}" for value, start in zip(item["output"], base))
         print(
             f"| `{name}` | {failed(text) or '–'} | {measured(text, 2)} | {measured(text, 3)} "
-            f"| {item['hungry']:.2%} | {slashed(item['peak'], '.1f')} | {slashed(item['end'], '.2f')} "
-            f"| {slashed(item['drift'], '.2f')} | {item['clothes_spending']:.2%} | {item['gini']:.2f} "
-            f"| {output} | {notes(item)} |"
+            f"| {measured(text, 7)} | {item['hungry']:.2%} "
+            f"| {slashed(item['peak'], '.1f')} | {slashed(item['end'], '.2f')} | {item['clothes_spending']:.2%} | {item['gini']:.2f} "
+            f"| {output} | {'цены рухнули' if min(item['end']) < 0.05 else ''} |"
         )
 
 
