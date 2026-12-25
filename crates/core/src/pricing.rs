@@ -38,7 +38,7 @@ impl World {
                 }
             }
             let count_f = f64::from(count);
-            (count > 0).then(|| Earnings { income: income / count_f, talent: talent / count_f })
+            (count > 0).then_some(Earnings { income: income / count_f, talent: talent / count_f })
         })
     }
 
