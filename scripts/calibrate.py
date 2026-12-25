@@ -7,6 +7,7 @@
   python3 scripts/calibrate.py table --out out/calibration      # сводка в Markdown
   python3 scripts/calibrate.py compare --out out/calibration    # старые и новые цены, два старта
   python3 scripts/calibrate.py traits --out out/calibration     # группы решимости и амбициозности, вариант base
+  python3 scripts/calibrate.py ambition --out out/calibration   # тяга амбициозных к выгоде: 0, половина, база, двойная
   python3 scripts/calibrate.py movers --out out/calibration     # кто первым бросил фермерство, первые 2 года
 
 Критерии считает сам `economy --check`. Здесь к ним добавлены абсолютные показатели: критерии сравнивают
@@ -41,7 +42,7 @@ MAX_ONE = {
     "pricing.search.usual_sales",
 }  # fmt: skip
 # Дополнительные значения там, где важна граница, а не только ×0,5 и ×2.
-EXTRA = {"consumption.wardrobe": (25, 35, 70, 85), "initial_goods.tools": (1,)}
+EXTRA = {"consumption.wardrobe": (25, 35, 70, 85), "initial_goods.tools": (1,), "career.ambition_weight": (0,)}
 MIXED = {"goods.food.initial_share": 0.35, "goods.clothes.initial_share": 0.45, "goods.tools.initial_share": 0.2}
 OLD_PRICES = {"pricing.rule": "stock"}
 # Старые и новые цены на одних seed, с одними фермерами и со смешанным стартом. Последний – мир до новых правил.
@@ -50,7 +51,10 @@ COMPARED = {
     "compare.new_mixed": ("новые цены, смешанный старт", MIXED),
     "compare.old_farmers": ("старые цены, все фермеры", OLD_PRICES),
     "compare.old_mixed": ("старые цены, смешанный старт", {**OLD_PRICES, **MIXED}),
-    "compare.old_world": ("то же без желаемого дохода", {**OLD_PRICES, **MIXED, "switches.desired_income": False}),
+    "compare.old_world": (
+        "то же без желаемого дохода и тяги амбициозных к выгоде",
+        {**OLD_PRICES, **MIXED, "switches.desired_income": False, "career.ambition_weight": 0},
+    ),
 }
 # Квантиль Стьюдента 0,975 для 19 степеней свободы.
 T95 = 2.093
@@ -330,6 +334,94 @@ def command_traits(args, _config):
             print(f"| {title} | " + " | ".join(cells) + " |")
 
 
+# Сила правила «амбициозного манит выгода».
+DRIVES = {
+    "без правила": "career.ambition_weight=0",
+    "×0,5": "career.ambition_weight_x0.5",
+    "по умолчанию": "base",
+    "×2": "career.ambition_weight_x2",
+}
+MIXES = {
+    "высокие обе": lambda bot: bot["resolve"] >= 0.6 and bot["ambition"] >= 0.6,
+    "только решимость": lambda bot: bot["resolve"] >= 0.6 and bot["ambition"] < 0.4,
+    "только амбициозность": lambda bot: bot["resolve"] < 0.4 and bot["ambition"] >= 0.6,
+    "низкие обе": lambda bot: bot["resolve"] < 0.4 and bot["ambition"] < 0.4,
+}
+
+
+def command_ambition(args, _config):
+    worlds, movers = {}, {}
+    for title, name in DRIVES.items():
+        path = args.out / f"{name}-bots.csv"
+        command = [args.binary, "--config", args.out / f"{name}.toml", "--years", "1", "--seeds", str(SEEDS)]
+        subprocess.run([*command, "--bots-csv", path], check=True, capture_output=True)
+        movers[title] = by_seed(read(path))
+        worlds[title] = by_seed(read(args.out / f"{name}.csv"))
+    header = lambda first: print(f"\n| {first} | " + " | ".join(DRIVES) + " |\n" + "|---" * (len(DRIVES) + 1) + "|")
+
+    groups = {
+        f"{name} {g / 5:.1f}–{(g + 1) / 5:.1f}": lambda bot, trait=trait, g=g: min(int(bot[trait] * 5), 4) == g
+        for trait, name in (("ambition", "амбициозность"), ("resolve", "решимость"))
+        for g in range(5)
+    } | MIXES
+    print("Ушли из фермеров к 60-му / 360-му дню")
+    header("Группа")
+    for name, belongs in groups.items():
+        cells = []
+        for runs in movers.values():
+            own = [bot["first_move"] or math.inf for bots in runs.values() for bot in bots if belongs(bot)]
+            cells.append(" / ".join(f"{mean([day <= limit for day in own]):.1%}" for limit in (60, 360)))
+        print(f"| {name} | " + " | ".join(cells) + " |")
+
+    print("\nПервые 100 ушедших (в скобках – доля группы среди всех ботов)")
+    header("")
+    first = {
+        title: [sorted((b for b in bots if b["first_move"]), key=lambda b: b["first_move"])[:100] for bots in runs.values()]
+        for title, runs in movers.items()
+    }
+    for trait, name in (("resolve", "средняя решимость"), ("ambition", "средняя амбициозность")):
+        print(f"| {name} | " + " | ".join(f"{mean([b[trait] for w in ws for b in w]):.3f}" for ws in first.values()) + " |")
+    everyone = [bot for bots in movers["без правила"].values() for bot in bots]
+    for name, belongs in MIXES.items():
+        share = mean([belongs(bot) for bot in everyone])
+        cells = [f"{mean([belongs(b) for w in ws for b in w]):.1%}" for ws in first.values()]
+        print(f"| {name} ({share:.1%}) | " + " | ".join(cells) + " |")
+
+    print("\nОкупается ли амбициозность: разница групп за 2–10-й годы")
+    header("")
+    for column, name, digits in (("money", "деньги", 0), ("income", "доход в день", 1)):
+        for contrast, (a, b) in CONTRASTS.items():
+            cells = []
+            for runs in worlds.values():
+                rows = [[r for r in own if r["day"] > WARMUP] for own in runs.values()]
+                gap = lambda r: r[f"ambition{a + 1}_{column}"] - r[f"ambition{b + 1}_{column}"]
+                cells.append(show_interval([mean([gap(r) for r in own]) for own in rows], digits))
+            print(f"| {name}, {contrast} | " + " | ".join(cells) + " |")
+
+    print("\nМир целиком. Критерии – худшее по seed, остальное – средние за 2–10-й годы, в скобках разница с миром без правила")
+    header("")
+    texts = [(args.out / f"{name}.txt").read_text() for name in DRIVES.values()]
+    print("| не выполнены | " + " | ".join(failed(text) or "–" for text in texts) + " |")
+    for number in range(1, 8):
+        print(f"| критерий {number} | " + " | ".join(measured(text, number) for text in texts) + " |")
+    changes = lambda r: 12 * sum(r[f"ambition{g}_career_changes"] for g in GROUPS) / 1000
+    totals = {
+        "выпуск еды": (lambda r: r["food_output"], 0),
+        "выпуск одежды": (lambda r: r["clothes_output"], 0),
+        "выпуск инструментов": (lambda r: r["tools_output"], 1),
+        "Джини": (lambda r: r["money_gini"], 4),
+        "голодных, %": (lambda r: 100 * r["hungry_share"], 3),
+        "переходов на бота в год": (changes, 4),
+    }
+    for name, (value, digits) in totals.items():
+        yearly = [[mean([value(r) for r in own if r["day"] > WARMUP]) for own in runs.values()] for runs in worlds.values()]
+        cells = [f"{mean(yearly[0]):.{digits}f}"]
+        for values in yearly[1:]:
+            gap = show_interval([new - old for new, old in zip(values, yearly[0])], digits)
+            cells.append(f"{mean(values):.{digits}f} ({gap})")
+        print(f"| {name} | " + " | ".join(cells) + " |")
+
+
 def command_movers(args, _config):
     path = args.out / "movers.csv"
     command = [args.binary, "--config", args.config, "--years", "2", "--seeds", str(SEEDS), "--bots-csv", path]
@@ -372,7 +464,7 @@ def command_movers(args, _config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("run", "table", "compare", "traits", "movers"))
+    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers"))
     parser.add_argument("--out", type=Path, default=ROOT / "out/calibration", help="папка результатов")
     parser.add_argument("--config", type=Path, default=ROOT / "configs/default.toml")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/economy")
@@ -386,6 +478,7 @@ def main():
         "table": command_table,
         "compare": command_compare,
         "traits": command_traits,
+        "ambition": command_ambition,
         "movers": command_movers,
     }
     commands[args.command](args, config)
