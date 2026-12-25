@@ -266,7 +266,9 @@ pub struct Career {
     pub trouble_weight: f64,
     /// Вклад нехватки до желаемого дохода в давление.
     pub goal_weight: f64,
-    /// Наибольшая вероятность перехода за месяц.
+    /// Насколько амбициозность усиливает стремление к выгоде: множитель от `1 - вес` до `1 + вес`.
+    pub ambition_weight: f64,
+    /// Вероятность перехода за месяц при наибольшем давлении у бота средней амбициозности.
     pub max_chance: f64,
     pub training_days: u32,
     /// В опустевшей профессии ждут доход во столько раз больше лучшего среднего.
@@ -395,6 +397,7 @@ impl WorldConfig {
         check("career.full_gain", career.full_gain, TINY, 100.0)?;
         check("career.trouble_weight", career.trouble_weight, 0.0, 1.0)?;
         check("career.goal_weight", career.goal_weight, 0.0, 1.0)?;
+        check("career.ambition_weight", career.ambition_weight, 0.0, 1.0)?;
         check("career.max_chance", career.max_chance, 0.0, 1.0)?;
         check("career.training_days", career.training_days, 1, MAX_DAYS as u32)?;
         check("career.empty_income_factor", career.empty_income_factor, 1.0, 100.0)?;

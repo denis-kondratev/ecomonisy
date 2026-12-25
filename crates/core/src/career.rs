@@ -88,6 +88,7 @@ impl World {
     }
 
     /// Вероятность перехода растёт с решимостью, выгодой, трудностями и нехваткой до желаемого дохода.
+    /// Амбициозного выгода манит сильнее, скромного слабее, а от беды все бегут одинаково.
     /// Довольный бот от добра добра не ищет.
     fn change_chance(&self, bot: usize, expected_income: f64) -> f64 {
         if self.is_content(bot) {
@@ -105,10 +106,13 @@ impl World {
         if gain <= career.min_gain {
             return 0.0;
         }
-        let pressure = gain / career.full_gain
-            + career.trouble_weight * self.trouble(bot)
-            + career.goal_weight * self.shortfall(bot);
-        career.max_chance * self.bots.resolve[bot] * pressure.min(1.0)
+        let escape = career.trouble_weight * self.trouble(bot);
+        let pressure = (gain / career.full_gain + escape + career.goal_weight * self.shortfall(bot)).min(1.0);
+        // Стремление к выгоде – то, что давление добавляет к бегству от беды. Черта действует уже после
+        // потолка: иначе при большой выгоде, как на старте, разницы между ботами не было бы.
+        let drive = career.ambition_weight * (2.0 * self.bots.ambition[bot] - 1.0);
+        let push = pressure + drive * (pressure - escape);
+        (career.max_chance * self.bots.resolve[bot] * push).min(1.0)
     }
 
     /// Насколько плохи дела, от 0 до 1: товар не продаётся или бот голодает.
@@ -230,6 +234,7 @@ mod tests {
         let mut world = world(1);
         world.bots.income[0] = 100.0;
         world.bots.resolve[0] = 0.5;
+        world.bots.ambition[0] = 0.5;
         world.bots.satisfaction[Good::Food as usize][0] = 1.0;
         let threshold = 100.0 * (1.0 + world.config.career.min_gain);
         assert_eq!(world.change_chance(0, threshold), 0.0);
@@ -267,6 +272,77 @@ mod tests {
         world.bots.goal[0] = 2.0;
         world.config.switches.desired_income = false;
         assert!(world.change_chance(0, 280.0) > 0.0);
+    }
+
+    /// Бот, которому в другой профессии предлагают в `offer` раз больше.
+    fn tempted(offer: f64, change: impl Fn(&mut World)) -> f64 {
+        let mut world = world(1);
+        world.config.career.ambition_weight = 0.5;
+        world.bots.resolve[0] = 0.8;
+        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.income[0] = 100.0;
+        world.bots.goal[0] = 1e6;
+        change(&mut world);
+        world.change_chance(0, 100.0 * offer)
+    }
+
+    /// При малой выгоде и при огромной, когда давление уже на потолке.
+    #[test]
+    fn ambitious_bots_are_drawn_to_better_pay() {
+        for offer in [1.3, 50.0] {
+            let chance = |ambition: f64| tempted(offer, |w| w.bots.ambition[0] = ambition);
+            assert!(chance(0.9) > chance(0.5) && chance(0.5) > chance(0.1), "выгода {offer}");
+            assert!((chance(0.9) + chance(0.1) - 2.0 * chance(0.5)).abs() < 1e-12, "среднее не сдвигается");
+        }
+        assert_eq!(tempted(1.1, |w| w.bots.ambition[0] = 1.0), 0.0, "выгода слишком мала");
+        let certain = tempted(50.0, |w| {
+            w.bots.ambition[0] = 1.0;
+            w.bots.resolve[0] = 1.0;
+            w.config.career.max_chance = 1.0;
+        });
+        assert_eq!(certain, 1.0, "вероятность не больше единицы");
+    }
+
+    #[test]
+    fn ambition_does_not_change_the_flight_from_trouble() {
+        let added_by_trouble = |ambition: f64| {
+            let chance = |satisfaction: f64| {
+                tempted(1.3, |w| {
+                    w.config.career.goal_weight = 0.0;
+                    w.bots.ambition[0] = ambition;
+                    w.bots.satisfaction[Good::Food as usize][0] = satisfaction;
+                })
+            };
+            chance(0.0) - chance(1.0)
+        };
+        assert!(added_by_trouble(0.5) > 0.0);
+        for ambition in [0.0, 1.0] {
+            assert!((added_by_trouble(ambition) - added_by_trouble(0.5)).abs() < 1e-12, "{ambition}");
+        }
+    }
+
+    /// С нулевой силой остаётся прежняя формула, до последнего знака и при любой амбициозности.
+    #[test]
+    fn zero_weight_switches_ambition_drive_off() {
+        for (offer, satisfaction) in [(1.3, 1.0), (1.3, 0.2), (50.0, 0.0)] {
+            for ambition in [0.0, 0.3, 1.0] {
+                let chance = tempted(offer, |w| {
+                    w.config.career.ambition_weight = 0.0;
+                    w.bots.ambition[0] = ambition;
+                    w.bots.satisfaction[Good::Food as usize][0] = satisfaction;
+                });
+                let mut world = world(1);
+                world.bots.satisfaction[Good::Food as usize][0] = satisfaction;
+                world.bots.income[0] = 100.0;
+                world.bots.goal[0] = 1e6;
+                let career = &world.config.career;
+                let gain: f64 = 100.0 * offer / 100.0 - 1.0;
+                let pressure = gain / career.full_gain
+                    + career.trouble_weight * world.trouble(0)
+                    + career.goal_weight * world.shortfall(0);
+                assert_eq!(chance, career.max_chance * 0.8 * pressure.min(1.0));
+            }
+        }
     }
 
     /// То же в живом мире: скромные довольны чаще и поэтому меняют профессию реже амбициозных.
