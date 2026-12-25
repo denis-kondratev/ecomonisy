@@ -30,7 +30,7 @@ pnpm dev
 cargo run --release -p economy-runner -- --years 10 --seeds 20 --csv out/runs.csv
 ```
 
-Проверка критериев готовности этапа 2а (20 seed по 10 лет и те же миры без зависти). Код выхода 1, если хотя бы один не выполнен. Сейчас не выполнены критерии 2 и 10, причины – в отчёте `docs/reports/stage-2a-trends.md`:
+Проверка критериев готовности этапа 2а (20 seed по 10 лет и те же миры без зависти). Код выхода 1, если хотя бы один не выполнен. Сейчас не выполнен критерий 10, причина – в отчёте `docs/reports/stage-2a-trends.md`:
 
 ```bash
 cargo run --release -p economy-runner -- --check
