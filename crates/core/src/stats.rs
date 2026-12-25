@@ -33,8 +33,8 @@ pub struct Stats {
 /// Товар и профессия, которая его делает.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct GoodStats {
-    /// Средняя цена проданной единицы, без продаж – последняя известная.
-    pub price: f64,
+    /// Средняя цена проданной единицы, без продаж – последняя известная. `None` – товара в мире ещё нет.
+    pub price: Option<f64>,
     /// Цены, которые просят работники профессии в конец дня. `None` – никто не работает.
     pub asked: Option<PriceSpread>,
     pub output: f64,
@@ -60,7 +60,10 @@ pub struct TraitStats {
     pub money: f64,
     /// Дневной доход: выручка и свой товар, взятый себе, минус износ инструментов.
     pub income: f64,
+    /// Едой и одеждой, от 0 до 1.
     pub satisfaction: f64,
+    /// Удовольствиями, от 0 до 1.
+    pub pleasure: f64,
     /// Число переходов всей группы за месяц.
     pub career_changes: u32,
 }
@@ -145,7 +148,7 @@ impl World {
             let i = good as usize;
             let sales = self.month.sales[i];
             GoodStats {
-                price: sales.average_price().unwrap_or(self.market_price[i]),
+                price: self.is_available(good).then(|| sales.average_price().unwrap_or(self.market_price[i])),
                 asked: self.asked_prices(good),
                 output: total_units(self.month.output[i]),
                 sales: total_units(sales.qty),
@@ -175,16 +178,18 @@ impl World {
         let mut groups = [TraitStats::default(); TRAIT_GROUPS];
         for (bot, &money) in money.iter().enumerate() {
             let group = &mut groups[trait_group(values[bot])];
-            let satisfaction: f64 = self.bots.satisfaction.iter().map(|values| values[bot]).sum();
+            let satisfaction = |need: Need| self.bots.satisfaction[need as usize][bot];
             group.bots += 1;
             group.money += money as f64;
-            group.satisfaction += satisfaction / Need::COUNT as f64;
+            group.satisfaction += (satisfaction(Need::Food) + satisfaction(Need::Clothes)) / 2.0;
+            group.pleasure += satisfaction(Need::Pleasure);
         }
         for (i, group) in groups.iter_mut().enumerate() {
             // В маленьком мире группа может оказаться пустой.
             let bots = f64::from(group.bots.max(1));
             group.money /= bots;
             group.satisfaction /= bots;
+            group.pleasure /= bots;
             group.income = totals.income[i] / (bots * f64::from(self.month.days.max(1)));
             group.career_changes = totals.career_changes[i];
         }
@@ -254,7 +259,7 @@ mod tests {
             let stats = world.stats();
             assert_eq!(stats.goods[0].output, total_units(output));
             assert_eq!(stats.goods[0].sales, total_units(sales));
-            assert_eq!(stats.goods[0].price, revenue as f64 / total_units(sales));
+            assert_eq!(stats.goods[0].price, Some(revenue as f64 / total_units(sales)));
         }
     }
 

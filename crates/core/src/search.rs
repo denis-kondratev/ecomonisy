@@ -144,6 +144,7 @@ mod tests {
     use super::*;
     use crate::Goods;
     use crate::config::{PriceRule, default_config, mixed_config};
+    use crate::goods::basics;
     use crate::goods::{UNIT, to_qty};
 
     const PRICE: f64 = 1000.0;
@@ -158,7 +159,7 @@ mod tests {
         config.pricing.rule = PriceRule::Search;
         config.pricing.search.review_days.clothes = PERIOD;
         config.pricing.search.usual_sales = 0.75;
-        world.goods = Goods::new(world.bots.len(), [0, 0, 8 * UNIT]);
+        world.goods = Goods::new(world.bots.len(), basics(0, 0, 8 * UNIT));
         world.bots.profession.fill(Good::Clothes);
         for bot in 0..world.bots.len() {
             world.goods.produce(Good::Clothes, bot, 5 * UNIT).unwrap();
@@ -337,6 +338,11 @@ mod tests {
             }
         }
         for good in Good::ALL {
+            let sellers = world.workers_of(good).len();
+            // Начинают без артистов, а смена профессии выключена.
+            if sellers == 0 {
+                continue;
+            }
             let period = *world.config.pricing.search.review_days.get(good);
             let intervals = &intervals[good as usize];
             assert!(intervals.iter().all(|days| days % period == 0), "{good:?}");
@@ -387,5 +393,54 @@ mod tests {
         };
         assert_eq!(prices(PriceRule::Search), 0, "продажи обычные, а у остальных ещё не срок");
         assert_eq!(prices(PriceRule::Stock), 1000, "по остатку цену меняют все и каждый день");
+    }
+
+    /// Бот 0 – артист. За неделю он мог принять 140 зрителей.
+    fn artist(sold: i64) -> World {
+        let mut world = world(0);
+        world.bots.profession.fill(Good::Shows);
+        world.bots.talent[Good::Shows as usize].fill(1.0);
+        world.bots.satisfaction[crate::needs::Need::Food as usize].fill(1.0);
+        world.bots.price[Good::Shows as usize].fill(PRICE);
+        world.config.pricing.search.review_days.shows = 7;
+        world.day = 7;
+        let search = &mut world.bots.price_search[0];
+        search.days = 6;
+        search.wanted = 120.0;
+        search.sold = sold * UNIT;
+        search.revenue = sold * PRICE as Money;
+        world
+    }
+
+    #[test]
+    fn full_house_raises_the_ticket_price_and_empty_one_lowers_it() {
+        let price_after = |sold: i64| {
+            let mut world = artist(sold);
+            world.goods.produce(Good::Shows, 0, 20 * UNIT).unwrap();
+            world.search_prices(&[None; Good::COUNT]);
+            world.price(Good::Shows, 0)
+        };
+        assert!(price_after(140) > PRICE);
+        assert_eq!(price_after(105), PRICE, "обычная неделя");
+        assert!(price_after(30) < PRICE);
+        assert!(price_after(0) < PRICE);
+    }
+
+    /// Правила про залежалый товар у услуг нет: ниже себестоимости артиста гонит только нужда.
+    #[test]
+    fn empty_house_is_not_stale_stock() {
+        let price = |poor: bool| {
+            let mut world = artist(0);
+            world.config.switches.cost_floor = true;
+            world.goods.produce(Good::Shows, 0, 20 * UNIT).unwrap();
+            world.bots.unsold_days[Good::Shows as usize][0] = 100;
+            if poor {
+                world.config.pricing.food_reserve_days = 1e6;
+            }
+            world.search_prices(&[Some(Earnings { income: 1e9, talent: 1.0 }); Good::COUNT]);
+            world.price(Good::Shows, 0)
+        };
+        assert!(price(false) > PRICE);
+        assert!(price(true) < PRICE);
     }
 }

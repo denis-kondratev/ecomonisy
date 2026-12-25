@@ -80,7 +80,7 @@ impl World {
         };
         Good::ALL
             .into_iter()
-            .filter(|&good| good != self.bots.profession[bot])
+            .filter(|&good| good != self.bots.profession[bot] && self.is_available(good))
             // Там, где никто не работает, новичок ждёт высокий доход.
             .map(|good| (good, self.expected_income(bot, good, earnings[good as usize].unwrap_or(empty))))
             .max_by(|a, b| a.1.total_cmp(&b.1))

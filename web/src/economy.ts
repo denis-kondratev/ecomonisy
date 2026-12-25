@@ -9,6 +9,7 @@ export const GOODS = [
   { name: "Еда", worker: "Фермеры", color: "#338ced" },
   { name: "Одежда", worker: "Портные", color: "#e76624" },
   { name: "Инструменты", worker: "Инструментальщики", color: "#00a888" },
+  { name: "Развлечения", worker: "Артисты", color: "#d65fb0" },
 ] as const;
 
 export const TRAINING = { name: "Учатся", color: "#8b939e" } as const;
@@ -41,8 +42,8 @@ export interface PriceSpread {
 }
 
 export interface GoodStats {
-  /** Монет за единицу. */
-  price: number;
+  /** Монет за единицу. `null` – товара в мире ещё нет. */
+  price: number | null;
   /** `null` – товар пока никто не делает. */
   asked: PriceSpread | null;
   output: number;
@@ -89,7 +90,7 @@ interface CoreStats {
   top10_money_share: number;
   hungry_share: number;
   goods: {
-    price: number;
+    price: number | null;
     asked: PriceSpread | null;
     output: number;
     workers: number;
@@ -122,7 +123,7 @@ export function readStats(simulation: Simulation): Stats {
     top10Share: core.top10_money_share,
     hungryShare: core.hungry_share,
     goods: core.goods.map(({ price, asked, output, workers, trainees }) => ({
-      price: price / MINOR_UNITS,
+      price: price === null ? null : price / MINOR_UNITS,
       asked: asked && readSpread(asked),
       output,
       workers,

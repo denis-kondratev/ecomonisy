@@ -48,7 +48,7 @@ impl World {
                 .expect("границы настроек исключают переполнение");
             accounts.push(account);
         }
-        let initial = Good::ALL.map(|good| to_qty(*config.initial_goods.get(good)));
+        let initial = Good::ALL.map(|good| to_qty(config.initial_goods.get(good)));
         let goods = Goods::new(accounts.len(), initial);
         let bots = Bots::new(&config, accounts);
         let market_price = Good::ALL.map(|good| config.goods.get(good).initial_price);
@@ -76,6 +76,7 @@ impl World {
         self.update_incomes();
         let earnings = self.earnings();
         self.update_prices(&earnings);
+        self.close_shows()?;
         self.continue_training();
         self.reconsider_professions(&earnings)?;
         self.review_goals();
@@ -121,6 +122,14 @@ impl World {
         &self.bots.talent[profession as usize]
     }
 
+    /// Есть ли товар в этом мире сегодня. Без него нет и профессии.
+    pub fn is_available(&self, good: Good) -> bool {
+        match good {
+            Good::Food | Good::Clothes | Good::Tools => true,
+            Good::Shows => self.config.switches.entertainment,
+        }
+    }
+
     /// Случайность сегодняшнего дня для одного бота.
     pub(crate) fn rng(&self, bot: usize, purpose: Purpose) -> Rng {
         Rng::new(u64::from(self.config.seed), self.day, bot as u32, purpose)
@@ -148,6 +157,7 @@ mod tests {
     use super::*;
     use crate::config::{PriceRule, default_config, mixed_config};
     use crate::goods::UNIT;
+    use crate::goods::basics;
     use crate::needs::Need;
 
     /// Производство → рынок → потребление → пересмотр цен: еда, сделанная сегодня,
@@ -157,7 +167,7 @@ mod tests {
         let mut world = World::new(mixed_config()).unwrap();
         // По этому правилу цену меняют в первый же день.
         world.config.pricing.rule = PriceRule::Stock;
-        world.goods = Goods::new(world.bots.len(), [0, 0, 8 * UNIT]);
+        world.goods = Goods::new(world.bots.len(), basics(0, 0, 8 * UNIT));
         world.bots.satisfaction[Need::Food as usize].fill(0.0);
         world.step().unwrap();
         let flows = world.goods.flows(Good::Food);

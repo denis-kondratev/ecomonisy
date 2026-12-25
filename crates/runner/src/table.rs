@@ -71,7 +71,7 @@ fn header() -> Vec<String> {
     // Группа 1 – самые нерешительные или скромные, 5 – самые решительные или амбициозные.
     for name in ["resolve", "ambition"] {
         for group in 1..=TRAIT_GROUPS {
-            for column in ["bots", "money", "income", "satisfaction", "career_changes"] {
+            for column in ["bots", "money", "income", "satisfaction", "pleasure", "career_changes"] {
                 names.push(format!("{name}{group}_{column}"));
             }
         }
@@ -90,8 +90,8 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
         stats.foraged_food.to_string(),
     ];
     for good in &stats.goods {
-        values.push(good.price.to_string());
-        // Пустая ячейка – товар пока никто не делает.
+        // Пустая ячейка – товара ещё нет или его пока никто не делает.
+        values.push(good.price.map_or(String::new(), |price| price.to_string()));
         let asked = |pick: fn(PriceSpread) -> f64| good.asked.map_or(String::new(), |p| pick(p).to_string());
         values.extend([asked(|p| p.low), asked(|p| p.median), asked(|p| p.high)]);
         values.extend([good.output, good.sales].map(|value| value.to_string()));
@@ -99,7 +99,9 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
     }
     for group in stats.resolve_groups.iter().chain(&stats.ambition_groups) {
         values.push(group.bots.to_string());
-        values.extend([group.money, group.income, group.satisfaction].map(|value| value.to_string()));
+        values.extend(
+            [group.money, group.income, group.satisfaction, group.pleasure].map(|value| value.to_string()),
+        );
         values.push(group.career_changes.to_string());
     }
     values

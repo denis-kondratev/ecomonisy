@@ -8,18 +8,19 @@ use crate::{Good, SimError, World};
 pub(crate) enum Need {
     Food,
     Clothes,
+    Pleasure,
 }
 
 impl Need {
-    pub const COUNT: usize = 2;
-    pub const ALL: [Self; Self::COUNT] = [Self::Food, Self::Clothes];
+    pub const COUNT: usize = 3;
+    pub const ALL: [Self; Self::COUNT] = [Self::Food, Self::Clothes, Self::Pleasure];
 }
 
 /// Прирост удовлетворённости по каждой потребности. Одна вещь может закрывать несколько.
 pub(crate) type Effects = [f64; Need::COUNT];
 
 /// Товары, которые бот покупает для себя.
-pub(crate) const PERSONAL: [Good; 2] = [Good::Food, Good::Clothes];
+pub(crate) const PERSONAL: [Good; 3] = [Good::Food, Good::Clothes, Good::Shows];
 
 impl World {
     /// Производитель еды сначала ест своё и продаёт остальное, в том числе остатки от прошлой профессии.
@@ -47,8 +48,19 @@ impl World {
             Good::Food => to_qty(consumption.food_per_day * consumption.food_stock_days),
             Good::Clothes => to_qty(consumption.wardrobe),
             Good::Tools => 0,
+            Good::Shows => to_qty(f64::from(u8::from(self.wants_show(bot)))),
         };
         (target - self.goods.own(good, bot)).max(0)
+    }
+
+    /// Бот снова идёт на выступление, когда радость от прошлого почти прошла: польза билета должна
+    /// поместиться целиком. Голодному не до развлечений.
+    fn wants_show(&self, bot: usize) -> bool {
+        // Радость убывает долями, поэтому сравниваем с запасом на ошибку округления.
+        const ROUNDING: f64 = 1e-9;
+        let pleasure = &self.config.needs.pleasure;
+        let left = (self.bots.satisfaction[Need::Pleasure as usize][bot] - pleasure.decay).max(0.0);
+        self.is_available(Good::Shows) && !self.is_hungry(bot) && left + pleasure.effect <= 1.0 + ROUNDING
     }
 
     /// Насколько бот сыт: 0 – сильный голод, 1 – голод не мешает.
@@ -77,7 +89,21 @@ impl World {
             self.enjoy(&mut gains, Good::Clothes, (clothes as f64 / wardrobe as f64).min(1.0));
             let worn = ((clothes as f64 * consumption.clothes_wear).ceil() as Qty).min(clothes);
             self.goods.wear(Good::Clothes, bot, worn)?;
+
+            // Билет действует в день покупки.
+            let tickets = self.goods.own(Good::Shows, bot);
+            self.goods.consume(Good::Shows, bot, tickets)?;
+            self.enjoy(&mut gains, Good::Shows, to_units(tickets));
             self.satisfy(bot, &gains);
+        }
+        Ok(())
+    }
+
+    /// Вечером непроданные места пропадают.
+    pub(crate) fn close_shows(&mut self) -> Result<(), SimError> {
+        for bot in 0..self.bots.len() {
+            let empty_seats = self.goods.shop(Good::Shows, bot);
+            self.goods.lose(Good::Shows, bot, empty_seats)?;
         }
         Ok(())
     }
@@ -90,6 +116,7 @@ impl World {
             Good::Food => effects[Need::Food as usize] = needs.food.effect,
             Good::Clothes => effects[Need::Clothes as usize] = needs.clothes.effect,
             Good::Tools => {}
+            Good::Shows => effects[Need::Pleasure as usize] = needs.pleasure.effect,
         }
         effects
     }
@@ -117,6 +144,7 @@ impl World {
             Good::Food => consumption.food_per_day,
             Good::Clothes => consumption.wardrobe * consumption.clothes_wear,
             Good::Tools => return 0.0,
+            Good::Shows => 1.0,
         };
         let effects = self.effects(good);
         let used = Need::ALL.into_iter().filter(|&need| effects[need as usize] > 0.0);
@@ -160,13 +188,14 @@ mod tests {
     use crate::Goods;
     use crate::config::default_config;
     use crate::goods::UNIT;
+    use crate::goods::basics;
 
     fn world(money: i64, food: Qty) -> World {
         let mut config = default_config();
         config.initial_money.mean = money;
         config.initial_money.deviation = 0;
         let mut world = World::new(config).unwrap();
-        world.goods = Goods::new(world.bots.len(), [food, 0, 0]);
+        world.goods = Goods::new(world.bots.len(), basics(food, 0, 0));
         world
     }
 
@@ -224,7 +253,7 @@ mod tests {
     #[test]
     fn clothes_wear_out() {
         let mut world = world(0, 0);
-        world.goods = Goods::new(world.bots.len(), [0, 20 * UNIT, 0]);
+        world.goods = Goods::new(world.bots.len(), basics(0, 20 * UNIT, 0));
         world.consume().unwrap();
         let worn = to_qty(20.0 * world.config.consumption.clothes_wear);
         assert_eq!(world.goods.own(Good::Clothes, 0), 20 * UNIT - worn);
@@ -249,11 +278,79 @@ mod tests {
         world.enjoy(&mut gains, Good::Tools, 1.0);
         world.satisfy(0, &gains);
         let needs = &world.config.needs;
-        let after = |need: Need, gain: f64| 0.5 - needs.get(need).decay + gain;
-        let expected =
-            [after(Need::Food, 0.6 * needs.food.effect), after(Need::Clothes, needs.clothes.effect)];
+        let mut expected = Need::ALL.map(|need| 0.5 - needs.get(need).decay);
+        expected[Need::Food as usize] += 0.6 * needs.food.effect;
+        expected[Need::Clothes as usize] += needs.clothes.effect;
         for need in Need::ALL {
             assert!((world.bots.satisfaction[need as usize][0] - expected[need as usize]).abs() < 1e-12);
         }
+    }
+
+    /// Бот 0 – артист, остальные – зрители с одинаковыми деньгами и вчерашней радостью `pleasure`.
+    fn hall(pleasure: f64) -> World {
+        let mut world = world(100_000, 3 * UNIT);
+        world.day = 1;
+        world.bots.profession[0] = Good::Shows;
+        world.bots.talent[Good::Shows as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize].fill(1.0);
+        world.bots.satisfaction[Need::Pleasure as usize].fill(pleasure);
+        world
+    }
+
+    #[test]
+    fn empty_seats_do_not_pile_up() {
+        let mut world = hall(1.0);
+        for _ in 0..3 {
+            world.goods.start_day();
+            world.produce().unwrap();
+            assert_eq!(world.goods.shop(Good::Shows, 0), 20 * UNIT);
+            world.trade().unwrap();
+            world.close_shows().unwrap();
+            world.goods.verify().unwrap();
+            assert_eq!(world.goods.shop(Good::Shows, 0), 0);
+            assert_eq!(world.goods.flows(Good::Shows).lost, 20 * UNIT, "все веселы, никто не пришёл");
+        }
+    }
+
+    /// Мест двадцать, а желающих тысяча: билет закрывает удовольствие в день покупки.
+    #[test]
+    fn show_is_enjoyed_the_same_day() {
+        let mut world = hall(0.2);
+        world.goods.start_day();
+        world.produce().unwrap();
+        world.trade().unwrap();
+        world.consume().unwrap();
+        world.goods.verify().unwrap();
+        assert_eq!(world.goods.flows(Good::Shows).consumed, 20 * UNIT);
+        let pleased =
+            world.bots.satisfaction[Need::Pleasure as usize].iter().filter(|&&joy| joy > 0.5).count();
+        assert_eq!(pleased, 20);
+        assert_eq!(world.bots.satisfaction[Need::Food as usize][1], 1.0);
+    }
+
+    #[test]
+    fn joy_lasts_about_a_week_and_hungry_bots_stay_home() {
+        let mut world = hall(0.2);
+        let mut visits = Vec::new();
+        for day in 1..=30 {
+            let ticket = world.wanted(Good::Shows, 1);
+            if ticket > 0 {
+                visits.push(day);
+            }
+            let mut gains = Effects::default();
+            world.enjoy(&mut gains, Good::Shows, to_units(ticket));
+            gains[Need::Food as usize] = 1.0;
+            world.satisfy(1, &gains);
+        }
+        // Первый поход ещё зависит от стартового настроения.
+        assert!(visits[1..].windows(2).all(|days| days[1] - days[0] == 7), "{visits:?}");
+
+        let mut world = hall(0.0);
+        assert_eq!(world.wanted(Good::Shows, 1), UNIT);
+        world.bots.satisfaction[Need::Food as usize][1] = 0.5;
+        assert_eq!(world.wanted(Good::Shows, 1), 0);
+        world.bots.satisfaction[Need::Food as usize][1] = 1.0;
+        world.config.switches.entertainment = false;
+        assert_eq!(world.wanted(Good::Shows, 1), 0);
     }
 }

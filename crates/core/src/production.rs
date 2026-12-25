@@ -17,7 +17,7 @@ impl World {
             let output =
                 self.full_output(bot) * self.health(bot) * pow(labor, self.config.production.labor_exponent);
             self.goods.produce(self.bots.profession[bot], bot, to_qty(output))?;
-            if self.config.switches.tool_wear {
+            if self.config.switches.tool_wear && !self.bots.profession[bot].is_service() {
                 let tools = self.goods.own(Good::Tools, bot);
                 // Округляем вверх, иначе остатки инструментов служили бы вечно.
                 let worn = (tools as f64 * self.config.production.tool_wear * labor).ceil() as i64;
@@ -29,10 +29,14 @@ impl World {
         Ok(())
     }
 
-    /// Выпуск сытого бота за полный рабочий день, в единицах товара.
+    /// Выпуск сытого бота за полный рабочий день, в единицах товара. У артиста – мест в зале.
     pub(crate) fn full_output(&self, bot: usize) -> f64 {
         let production = &self.config.production;
         let profession = self.bots.profession[bot];
+        if profession.is_service() {
+            // Инструменты не помогут обслужить больше людей за день.
+            return self.config.goods.get(profession).output * self.bots.talent[profession as usize][bot];
+        }
         let capital = production.bare_hands + to_units(self.goods.own(Good::Tools, bot));
         self.config.goods.get(profession).output
             * self.bots.talent[profession as usize][bot]
@@ -60,13 +64,13 @@ impl World {
 mod tests {
     use super::*;
     use crate::config::default_config;
-    use crate::goods::{Goods, UNIT};
+    use crate::goods::{Goods, UNIT, basics};
     use crate::needs::Need;
 
     /// Мир, где у всех одинаковый запас инструментов.
     fn world_with_tools(units: i64) -> World {
         let mut world = World::new(default_config()).unwrap();
-        world.goods = Goods::new(world.bots.len(), [0, 0, units * UNIT]);
+        world.goods = Goods::new(world.bots.len(), basics(0, 0, units * UNIT));
         world
     }
 
@@ -144,5 +148,18 @@ mod tests {
         world.config.switches.tool_wear = false;
         world.produce().unwrap();
         assert_eq!(world.goods.own(Good::Tools, 1), UNIT);
+    }
+
+    /// Артисту инструменты не помогают и не изнашиваются, а талант и сытость важны, как и всем.
+    #[test]
+    fn artist_sells_time_not_tools() {
+        let mut world = world_with_tools(10);
+        world.bots.profession.fill(Good::Shows);
+        world.bots.satisfaction[Need::Food as usize].fill(1.0);
+        world.bots.talent[Good::Shows as usize][..2].copy_from_slice(&[1.0, 0.5]);
+        world.produce().unwrap();
+        assert_eq!([output_of(&world, 0), output_of(&world, 1)], [20 * UNIT, 10 * UNIT]);
+        assert_eq!(world.goods.own(Good::Tools, 0), 10 * UNIT);
+        assert_eq!(world.bots.income_today[0], 0.0);
     }
 }

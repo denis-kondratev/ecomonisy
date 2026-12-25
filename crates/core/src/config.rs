@@ -35,6 +35,7 @@ pub struct Switches {
     pub tool_wear: bool,
     pub saving: bool,
     pub desired_income: bool,
+    pub entertainment: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -45,8 +46,25 @@ pub struct InitialMoney {
     pub deviation: Money,
 }
 
-/// Стартовые личные запасы бота, в единицах товара.
-pub type InitialGoods = PerGood<f64>;
+/// Стартовые личные запасы бота, в единицах товара. Услуг в запасе не бывает.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitialGoods {
+    pub food: f64,
+    pub clothes: f64,
+    pub tools: f64,
+}
+
+impl InitialGoods {
+    pub fn get(&self, good: Good) -> f64 {
+        match good {
+            Good::Food => self.food,
+            Good::Clothes => self.clothes,
+            Good::Tools => self.tools,
+            Good::Shows => 0.0,
+        }
+    }
+}
 
 /// Талант – множитель выпуска: колоколообразное распределение, не ниже `min`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,6 +99,7 @@ pub struct PerGood<T> {
     pub food: T,
     pub clothes: T,
     pub tools: T,
+    pub shows: T,
 }
 
 impl<T> PerGood<T> {
@@ -89,6 +108,7 @@ impl<T> PerGood<T> {
             Good::Food => &self.food,
             Good::Clothes => &self.clothes,
             Good::Tools => &self.tools,
+            Good::Shows => &self.shows,
         }
     }
 }
@@ -157,6 +177,7 @@ pub struct Needs {
     pub order: f64,
     pub food: NeedConfig,
     pub clothes: NeedConfig,
+    pub pleasure: NeedConfig,
 }
 
 impl Needs {
@@ -164,6 +185,7 @@ impl Needs {
         match need {
             Need::Food => &self.food,
             Need::Clothes => &self.clothes,
+            Need::Pleasure => &self.pleasure,
         }
     }
 }
@@ -317,11 +339,14 @@ impl WorldConfig {
         check("ambition.decline", ambition.decline, 0.0, 1.0)?;
         for good in Good::ALL {
             let key = good.key();
-            check(&format!("initial_goods.{key}"), *self.initial_goods.get(good), 0.0, MAX_UNITS)?;
+            check(&format!("initial_goods.{key}"), self.initial_goods.get(good), 0.0, MAX_UNITS)?;
             let config = self.goods.get(good);
             check(&format!("goods.{key}.initial_share"), config.initial_share, 0.0, 1.0)?;
             check(&format!("goods.{key}.output"), config.output, TINY, MAX_UNITS)?;
             check(&format!("goods.{key}.initial_price"), config.initial_price, 1.0, MAX_PRICE)?;
+            if good.is_service() && !config.whole_units {
+                return Err(ConfigError(format!("goods.{key}.whole_units: билет не делится на части")));
+            }
             if !config.inputs.is_empty() {
                 return Err(ConfigError(format!(
                     "goods.{key}.inputs: сырьё пока не поддерживается, список должен быть пустым"
@@ -353,7 +378,9 @@ impl WorldConfig {
         check("needs.hunger_threshold", needs.hunger_threshold, TINY, 1.0)?;
         check("needs.threshold", needs.threshold, TINY, 1.0)?;
         check("needs.order", needs.order, 0.0, 1.0)?;
-        for (name, need) in [("food", &needs.food), ("clothes", &needs.clothes)] {
+        for (name, need) in
+            [("food", &needs.food), ("clothes", &needs.clothes), ("pleasure", &needs.pleasure)]
+        {
             check(&format!("needs.{name}.preference"), need.preference, 0.0, 100.0)?;
             check(&format!("needs.{name}.decay"), need.decay, 0.0, 1.0)?;
             check(&format!("needs.{name}.effect"), need.effect, 0.0, 1.0)?;

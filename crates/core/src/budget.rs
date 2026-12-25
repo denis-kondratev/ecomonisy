@@ -6,7 +6,7 @@ use crate::goods::{Qty, UNIT, to_qty, to_units};
 use crate::market::Fair;
 use crate::math::pow;
 use crate::needs::{Need, PERSONAL};
-use crate::rng::Rng;
+use crate::rng::{Purpose, Rng};
 use crate::{DAYS_PER_MONTH, Good, Money, SimError, World};
 
 /// Копилка. Деньги остаются на счёте бота, но, пока он сыт, на другое не тратятся.
@@ -46,7 +46,15 @@ impl World {
 
         let mut wishes = PERSONAL.map(|good| {
             let qty = self.whole_lots(good, self.wanted(good, bot));
-            let price = self.find_offers(good, bot, fair, rng);
+            let price = match good {
+                Good::Shows if qty == 0 => self.market_price[good as usize],
+                // Отдельная случайность: развлечения не должны менять, каких продавцов еды видит бот.
+                Good::Shows => {
+                    let mut rng = self.rng(bot, Purpose::ShowOffers);
+                    self.find_offers(good, bot, fair, &mut rng)
+                }
+                _ => self.find_offers(good, bot, fair, rng),
+            };
             let value = if qty > 0 { self.benefit(good, bot) / price } else { 0.0 };
             Wish { good, qty, price, value }
         });
@@ -60,6 +68,7 @@ impl World {
             self.bots.need_savings[bot] = self.reviewed(&self.bots.need_savings[bot], &wishes, budget, pace);
         }
         wishes.sort_by(|a, b| b.value.total_cmp(&a.value));
+        put_food_before_pleasures(&mut wishes);
         let mut left = budget;
         for wish in wishes {
             if wish.value > 0.0 {
@@ -145,6 +154,8 @@ impl World {
         let goal = wishes
             .iter()
             .filter(|wish| self.config.goods.get(wish.good).whole_units && wish.value > 0.0)
+            // На билет не копят: сегодня не по карману – бот никуда не идёт.
+            .filter(|wish| !wish.good.is_service())
             .filter(|wish| wish.price > budget as f64 && wish.price <= reach)
             .max_by(|a, b| a.value.total_cmp(&b.value))
             .map(|wish| wish.good);
@@ -189,8 +200,8 @@ impl World {
     /// Инструмент окупается, если `прирост дневной выручки * payback >= цена`. Прирост выручки –
     /// производная выпуска по капиталу, отсюда предельный размер капитала.
     fn profitable_tools(&self, bot: usize, tool_price: f64) -> Qty {
-        // Кто сегодня не работал, тому инструменты не окупятся ни по какой цене.
-        if self.bots.labor[bot] == 0.0 {
+        // Кто сегодня не работал, тому инструменты не окупятся ни по какой цене. Артисту они не нужны.
+        if self.bots.labor[bot] == 0.0 || self.bots.profession[bot].is_service() {
             return 0;
         }
         let production = &self.config.production;
@@ -208,11 +219,24 @@ impl World {
     }
 }
 
+/// Радости не покупают вперёд еды, даже если они выгоднее. Одежда спорит с едой на равных, как и раньше.
+fn put_food_before_pleasures(wishes: &mut [Wish]) {
+    let position = |wanted: fn(Good) -> bool| wishes.iter().position(|wish| wanted(wish.good));
+    let food = position(|good| good == Good::Food);
+    let pleasure = position(Good::is_service);
+    if let (Some(food), Some(pleasure)) = (food, pleasure)
+        && pleasure < food
+    {
+        wishes[pleasure..=food].rotate_right(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Goods;
     use crate::config::default_config;
+    use crate::goods::basics;
 
     const CLOTHES: usize = Good::Clothes as usize;
     const TOOLS: usize = Good::Tools as usize;
@@ -241,8 +265,8 @@ mod tests {
         world
     }
 
-    fn set_prices(world: &mut World, prices: [f64; Good::COUNT]) {
-        world.market_price = prices;
+    fn set_prices(world: &mut World, prices: [f64; 3]) {
+        world.market_price[..3].copy_from_slice(&prices);
         for (own, price) in world.bots.price.iter_mut().zip(prices) {
             own.fill(price);
         }
@@ -493,15 +517,46 @@ mod tests {
         assert_eq!(world.profitable_tools(BUYER, price * 1000.0), 0);
 
         // Последняя купленная доля окупается ровно за заданный срок.
-        world.goods = Goods::new(2, [0, 0, wanted]);
+        world.goods = Goods::new(2, basics(0, 0, wanted));
         assert!(world.profitable_tools(BUYER, price) <= 1);
         let before = world.full_output(BUYER);
-        world.goods = Goods::new(2, [0, 0, wanted + 10]);
+        world.goods = Goods::new(2, basics(0, 0, wanted + 10));
         let extra = (world.full_output(BUYER) - before) * world.price(Good::Clothes, BUYER);
         let payback = price * 0.01 / extra;
         assert!((payback / world.config.market.tool_payback_days - 1.0).abs() < 0.02, "{payback}");
 
         world.bots.labor[BUYER] = 0.0;
         assert_eq!(world.profitable_tools(BUYER, 1.0), 0, "без работы не окупится ничего");
+    }
+
+    /// Билет выгоднее еды, но бюджет сначала идёт на еду.
+    #[test]
+    fn food_is_bought_before_tickets() {
+        let mut world = shop();
+        let shows = Good::Shows as usize;
+        world.market_price[shows] = 100.0;
+        world.bots.price[shows].fill(100.0);
+        world.bots.satisfaction[Need::Pleasure as usize].fill(0.0);
+        world.config.consumption.food_stock_days = 1.0;
+        let mut poor = world.clone();
+        visit(&mut world, 1);
+        assert_eq!(bought(&world, Good::Food), UNIT);
+        assert_eq!(bought(&world, Good::Shows), UNIT);
+
+        poor.config.market.daily_share = 0.001;
+        visit(&mut poor, 1);
+        assert_eq!(bought(&poor, Good::Food), UNIT / 2, "бюджет 100, еда стоит 200");
+        assert_eq!(bought(&poor, Good::Shows), 0);
+    }
+
+    #[test]
+    fn nobody_saves_for_a_ticket() {
+        let mut world = shop();
+        world.config.consumption.wardrobe = 0.5;
+        world.market_price[Good::Shows as usize] = 5000.0;
+        world.bots.price[Good::Shows as usize].fill(5000.0);
+        world.bots.satisfaction[Need::Pleasure as usize].fill(0.0);
+        visit(&mut world, REVIEW_DAY);
+        assert_eq!(world.bots.need_savings[BUYER], Savings::default());
     }
 }

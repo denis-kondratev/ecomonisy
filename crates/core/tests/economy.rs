@@ -106,9 +106,9 @@ fn professions_emerge_from_an_all_farmer_start() {
             without_change.step().unwrap();
         }
         let workers = world.workers();
-        assert!(workers.iter().all(|&count| count > 50), "seed {seed}: {workers:?}");
+        assert!(workers[..3].iter().all(|&count| count > 50) && workers[3] > 0, "seed {seed}: {workers:?}");
         assert!(world.stats().goods.iter().all(|good| good.sales > 0.0));
-        assert_eq!(without_change.workers(), [1000, 0, 0]);
+        assert_eq!(without_change.workers(), [1000, 0, 0, 0]);
     }
 }
 

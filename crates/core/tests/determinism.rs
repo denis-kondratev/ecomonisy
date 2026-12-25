@@ -65,7 +65,9 @@ fn matches_golden_fingerprint() {
 #[test]
 fn stage_one_world_is_unchanged() {
     const OLD_GOODS: [Good; 3] = [Good::Food, Good::Clothes, Good::Tools];
-    let mut world = default_world();
+    let mut config = default_world().config().clone();
+    config.switches.entertainment = false;
+    let mut world = World::new(config).unwrap();
     let mut hash = 0xCBF2_9CE4_8422_2325u64;
     let mut add = |value: u64| hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01B3);
     // Третий год нужен, чтобы захватить и появление новинок.

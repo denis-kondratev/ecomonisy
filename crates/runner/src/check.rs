@@ -35,7 +35,7 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
     let sales = worst(&runs, f64::min, |run, good| {
         ratios(run, |stats| stats.goods[good as usize].sales).fold(f64::INFINITY, f64::min)
     });
-    let price = |stats: &Stats, good: Good| stats.goods[good as usize].price;
+    let price = |stats: &Stats, good: Good| stats.goods[good as usize].price.unwrap_or(0.0);
     let low = worst(&runs, f64::min, |run, good| {
         ratios(run, |stats| price(stats, good)).fold(f64::INFINITY, f64::min)
     });
@@ -125,7 +125,9 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
     for run in runs {
         for good in Good::ALL {
             // Малые покупки округляются вверх, поэтому средняя цена чуть выше самой границы.
-            let at_floor = |stats: &&Stats| stats.goods[good as usize].price < 2.0 * MIN_PRICE;
+            let at_floor = |stats: &&Stats| {
+                stats.goods[good as usize].price.is_some_and(|price| price < 2.0 * MIN_PRICE)
+            };
             if let Some(stats) = run.history.iter().find(at_floor) {
                 first_days[good as usize].push((stats.day, run.seed));
             }
@@ -167,7 +169,7 @@ type Worst = Option<(f64, u32, Good)>;
 fn worst(runs: &[&Run], pick: fn(f64, f64) -> f64, measure: impl Fn(&Run, Good) -> f64) -> Worst {
     let mut result: Worst = None;
     for run in runs {
-        for good in Good::ALL {
+        for good in existing_goods(run) {
             let value = measure(run, good);
             if result.is_none_or(|(current, ..)| value != current && pick(current, value) == value) {
                 result = Some((value, run.seed, good));
@@ -175,6 +177,14 @@ fn worst(runs: &[&Run], pick: fn(f64, f64) -> f64, measure: impl Fn(&Run, Good) 
         }
     }
     result
+}
+
+/// Товары, которые есть в этом мире. Выключенную новинку проверять незачем.
+fn existing_goods(run: &Run) -> impl Iterator<Item = Good> {
+    let last = run.history.last();
+    Good::ALL
+        .into_iter()
+        .filter(move |&good| last.is_some_and(|stats| stats.goods[good as usize].price.is_some()))
 }
 
 fn holds(worst: &Worst, condition: impl Fn(f64) -> bool) -> bool {
@@ -209,7 +219,7 @@ fn last_day(run: &Run) -> u32 {
 fn price_drift(run: &Run, good: Good) -> f64 {
     let year_ending = |end: u32| {
         let months = run.history.iter().filter(move |s| s.day > end - DAYS_PER_YEAR && s.day <= end);
-        mean(months.map(|stats| stats.goods[good as usize].price))
+        mean(months.filter_map(|stats| stats.goods[good as usize].price))
     };
     year_ending(last_day(run)) / year_ending(WARMUP_DAYS + DAYS_PER_YEAR)
 }
@@ -232,7 +242,7 @@ mod tests {
         let history = (0..=36).map(|month| {
             let mut stats = Stats { day: month * DAYS_PER_MONTH, hungry_share: 0.04, ..Stats::default() };
             for good in &mut stats.goods {
-                (good.price, good.sales) = (100.0, 10.0);
+                (good.price, good.sales) = (Some(100.0), 10.0);
             }
             stats
         });
@@ -253,8 +263,8 @@ mod tests {
     fn values_on_the_threshold_pass() {
         let mut run = good_run();
         run.history[30].goods[1].sales = 2.0;
-        run.history[30].goods[1].price = 20.0;
-        run.history[31].goods[1].price = 500.0;
+        run.history[30].goods[1].price = Some(20.0);
+        run.history[31].goods[1].price = Some(500.0);
         assert_eq!(verdicts(run), [true; 7]);
     }
 
@@ -268,8 +278,8 @@ mod tests {
         };
         failed_only(1, |run| run.history[30].goods[0].sales = 1.9);
         failed_only(1, |run| run.history.iter_mut().for_each(|stats| stats.goods[2].sales = 0.0));
-        failed_only(2, |run| run.history[36].goods[2].price = 19.0);
-        failed_only(2, |run| run.history[25].goods[2].price = 501.0);
+        failed_only(2, |run| run.history[36].goods[2].price = Some(19.0));
+        failed_only(2, |run| run.history[25].goods[2].price = Some(501.0));
         failed_only(3, |run| run.longest_empty[1] = 91);
         failed_only(4, |run| run.history.iter_mut().for_each(|stats| stats.hungry_share = 0.051));
     }
@@ -279,7 +289,7 @@ mod tests {
     fn slow_drift_fails_only_the_drift_criterion() {
         let last_year_price = |price: f64| {
             let mut run = good_run();
-            run.history[25..].iter_mut().for_each(|stats| stats.goods[1].price = price);
+            run.history[25..].iter_mut().for_each(|stats| stats.goods[1].price = Some(price));
             verdicts(run)
         };
         let drifted = [true, true, true, true, true, true, false];
@@ -304,7 +314,7 @@ mod tests {
         let warnings = |run: Run| price_floor_warnings([good_run(), run].iter());
         assert!(warnings(good_run()).is_empty());
         let mut run = good_run();
-        run.history[4].goods[2].price = MIN_PRICE;
+        run.history[4].goods[2].price = Some(MIN_PRICE);
         let found = warnings(run);
         assert_eq!(found.len(), 1);
         assert!(found[0].contains("tools") && found[0].contains("день 120"), "{found:?}");

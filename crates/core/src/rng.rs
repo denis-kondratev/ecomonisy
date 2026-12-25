@@ -21,6 +21,7 @@ pub enum Purpose {
     Ambition = 10,
     PriceDay = 11,
     Rivals = 12,
+    ShowOffers = 13,
 }
 
 #[derive(Clone, Debug)]

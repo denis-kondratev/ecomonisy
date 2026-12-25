@@ -111,8 +111,9 @@ impl World {
         let food_budget = pricing.food_reserve_days
             * self.config.consumption.food_per_day
             * self.market_price[Good::Food as usize];
-        self.bots.unsold_days[good as usize][bot] >= pricing.stale_days
-            || (self.money(bot) as f64) < food_budget
+        let lies_stale = self.bots.unsold_days[good as usize][bot] >= pricing.stale_days;
+        // Услуга не залёживается: завтра продаются уже другие места.
+        (lies_stale && !good.is_service()) || (self.money(bot) as f64) < food_budget
     }
 
     /// Износ инструментов и труд за полный рабочий день на единицу выпуска.
@@ -128,7 +129,7 @@ impl World {
 
     /// Во сколько обходится износ инструментов за рабочий день.
     pub(crate) fn wear_cost(&self, bot: usize, labor: f64) -> f64 {
-        if !self.config.switches.tool_wear {
+        if !self.config.switches.tool_wear || self.bots.profession[bot].is_service() {
             return 0.0;
         }
         to_units(self.goods.own(Good::Tools, bot))
@@ -148,6 +149,7 @@ mod tests {
     use super::*;
     use crate::Goods;
     use crate::config::default_config;
+    use crate::goods::basics;
     use crate::goods::to_qty;
 
     /// Мир, где у бота 0 запас на `stock_days` дней своего выпуска.
@@ -157,7 +159,7 @@ mod tests {
         world.config.pricing.rule = PriceRule::Stock;
         // Еда делится на любые доли, поэтому любой её запас можно продать.
         world.bots.profession[0] = Good::Food;
-        world.goods = Goods::new(world.bots.len(), [0, 0, 1000]);
+        world.goods = Goods::new(world.bots.len(), basics(0, 0, 1000));
         let stock = to_qty(world.full_output(0) * stock_days);
         world.goods.produce(world.bots.profession[0], 0, stock).unwrap();
         world

@@ -228,9 +228,11 @@ mod tests {
     fn longest_food_gap(empty_days: std::ops::RangeInclusive<u32>) -> u32 {
         let mut streaks = EmptyStreaks::default();
         for day in 1..=2 * WARMUP_DAYS {
-            streaks.record(day, [u32::from(!empty_days.contains(&day)), 1, 1]);
+            let mut workers = [1; Good::COUNT];
+            workers[0] = u32::from(!empty_days.contains(&day));
+            streaks.record(day, workers);
         }
-        assert_eq!(streaks.longest[1..], [0, 0]);
+        assert!(streaks.longest[1..].iter().all(|&days| days == 0));
         streaks.longest[0]
     }
 
