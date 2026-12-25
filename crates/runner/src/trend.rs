@@ -8,6 +8,12 @@ pub const TREND_DAYS: u32 = 2 * DAYS_PER_YEAR;
 /// Покупки с разницей не больше месяца считаем близкими.
 const CLOSE_DAYS: u32 = 30;
 
+/// Дополнительное окно: новость идёт от знакомого к знакомому месяцами, а не за один.
+const LONG_CLOSE_DAYS: u32 = 180;
+
+/// В какие дни волны смотрим, есть ли у знакомых владельцев свой телефон.
+const CIRCLE_DAYS: [u32; 2] = [DAYS_PER_YEAR / 2, DAYS_PER_YEAR];
+
 /// Какая часть покупателей считается зачинателями.
 const LEADERS_SHARE: f64 = 0.1;
 
@@ -16,6 +22,7 @@ pub struct TrendDiary {
     first_phone: Vec<Option<u32>>,
     check_day: u32,
     owners: Vec<bool>,
+    circles: [Option<f64>; 2],
 }
 
 /// Показатели моды одного мира. `None` – телефонов не покупали или до проверки не дожили.
@@ -25,6 +32,9 @@ pub struct Trend {
     pub buyers: usize,
     pub leaders: Option<Leaders>,
     pub spread: Option<Spread>,
+    /// Во сколько раз чаще знакомый владельца сам имеет телефон, чем любой другой бот: через полгода
+    /// и через год после появления телефона. 1 – знакомство ни при чём.
+    pub circles: [Option<f64>; 2],
 }
 
 /// Первые 10% покупателей: насколько их черты в среднем выше, чем у всех ботов.
@@ -47,19 +57,28 @@ pub struct Spread {
     pub near: f64,
     /// То же для знакомых, живущих далеко.
     pub far: f64,
+    /// Как `near`, но с разницей до полугода.
+    pub near_long: f64,
 }
 
 impl TrendDiary {
     pub fn new(world: &World) -> Self {
         let first_phone = vec![None; world.bot_professions().len()];
         let check_day = world.config().phones.available_from - 1 + TREND_DAYS;
-        Self { first_phone, check_day, owners: Vec::new() }
+        Self { first_phone, check_day, owners: Vec::new(), circles: [None; 2] }
     }
 
     pub fn record(&mut self, world: &World) {
         for (bot, first) in self.first_phone.iter_mut().enumerate() {
             if first.is_none() && world.has_phone(bot) {
                 *first = Some(world.day());
+            }
+        }
+        let start = world.config().phones.available_from - 1;
+        for (circle, days) in self.circles.iter_mut().zip(CIRCLE_DAYS) {
+            if world.day() == start + days {
+                let owns: Vec<bool> = (0..self.first_phone.len()).map(|bot| world.has_phone(bot)).collect();
+                *circle = friends_own(&owns, |bot| world.friends(bot));
             }
         }
         if world.day() == self.check_day {
@@ -76,6 +95,7 @@ impl TrendDiary {
             buyers: self.first_phone.iter().flatten().count(),
             leaders: self.leaders(world),
             spread: self.spread(world),
+            circles: self.circles,
         }
     }
 
@@ -104,20 +124,26 @@ impl TrendDiary {
         let share = |bots: &[usize]| average(bots.iter().map(|&bot| f64::from(u8::from(self.owners[bot]))));
         let bought: Vec<Option<u32>> =
             self.first_phone.iter().map(|day| day.filter(|&day| day <= self.check_day)).collect();
-        let (near, far) = closeness(&bought, |bot| world.friends(bot))?;
+        let (near, far) = closeness(&bought, CLOSE_DAYS, |bot| world.friends(bot))?;
+        let (near_long, _) = closeness(&bought, LONG_CLOSE_DAYS, |bot| world.friends(bot))?;
         Some(Spread {
             owners: share(&by_envy)?,
             envious_owners: share(&by_envy[by_envy.len() - fifth..])?,
             calm_owners: share(&by_envy[..fifth])?,
             near,
             far,
+            near_long,
         })
     }
 }
 
 /// Насколько чаще знакомые покупали почти одновременно, чем любые два покупателя: рядом и далеко.
-fn closeness<'a>(bought: &[Option<u32>], friends: impl Fn(usize) -> &'a [u32]) -> Option<(f64, f64)> {
-    let is_close = |a: u32, b: u32| f64::from(u8::from(a.abs_diff(b) <= CLOSE_DAYS));
+fn closeness<'a>(
+    bought: &[Option<u32>],
+    window: u32,
+    friends: impl Fn(usize) -> &'a [u32],
+) -> Option<(f64, f64)> {
+    let is_close = |a: u32, b: u32| f64::from(u8::from(a.abs_diff(b) <= window));
     let days: Vec<u32> = bought.iter().flatten().copied().collect();
     let pairs = days.iter().enumerate().flat_map(|(i, &a)| days[..i].iter().map(move |&b| (a, b)));
     let any = average(pairs.map(|(a, b)| is_close(a, b))).filter(|&share| share > 0.0)?;
@@ -129,6 +155,20 @@ fn closeness<'a>(bought: &[Option<u32>], friends: impl Fn(usize) -> &'a [u32]) -
         average(pairs.filter_map(|(a, b)| Some(is_close(bought[a]?, bought[b]?))))
     };
     Some((known(true)? / any, known(false)? / any))
+}
+
+/// Доля владельцев среди знакомых владельцев, делённая на долю владельцев среди всех остальных ботов.
+fn friends_own<'a>(owns: &[bool], friends: impl Fn(usize) -> &'a [u32]) -> Option<f64> {
+    let has = |bot: usize| f64::from(u8::from(owns[bot]));
+    let owners: Vec<usize> = (0..owns.len()).filter(|&bot| owns[bot]).collect();
+    if owners.len() < 2 {
+        return None;
+    }
+    let among_friends =
+        average(owners.iter().flat_map(|&bot| friends(bot).iter().map(|&friend| has(friend as usize))))?;
+    // Самого себя владелец в знакомых не встретит.
+    let among_all = (owners.len() - 1) as f64 / (owns.len() - 1) as f64;
+    Some(among_friends / among_all)
 }
 
 fn average(values: impl Iterator<Item = f64>) -> Option<f64> {
@@ -171,7 +211,7 @@ mod tests {
         let world = world();
         let ratio = |day: &dyn Fn(usize) -> u32| {
             let bought: Vec<Option<u32>> = (0..1000).map(|bot| Some(day(bot))).collect();
-            closeness(&bought, |bot| world.friends(bot)).unwrap()
+            closeness(&bought, CLOSE_DAYS, |bot| world.friends(bot)).unwrap()
         };
         assert_eq!(ratio(&|_| 800), (1.0, 1.0), "все сразу – знакомство ни при чём");
         // Мода идёт полосой по карте: ряд за рядом.
@@ -185,7 +225,7 @@ mod tests {
 
     #[test]
     fn nobody_bought_means_no_closeness() {
-        assert_eq!(closeness(&[None; 20], |_| &[]), None);
+        assert_eq!(closeness(&[None; 20], CLOSE_DAYS, |_| &[]), None);
     }
 
     /// Дневник моды в живом мире: первые покупки не раньше появления телефона, владельцы сходятся с ядром.
@@ -201,5 +241,20 @@ mod tests {
         let spread = diary.finish(&world).spread.unwrap();
         assert_eq!((spread.owners * 1000.0).round() as u32, world.stats().phone_owners);
         assert!(diary.first_phone.iter().flatten().all(|&day| (721..=900).contains(&day)));
+    }
+
+    /// Телефоны вразброс дают около 1, телефоны сплошным пятном на карте – намного больше.
+    #[test]
+    fn friends_of_owners_own_more_often_in_patches() {
+        let world = world();
+        let ratio = |owns: &dyn Fn(usize) -> bool| {
+            let owns: Vec<bool> = (0..1000).map(owns).collect();
+            friends_own(&owns, |bot| world.friends(bot))
+        };
+        let random = |bot: usize| Rng::new(1, 0, bot as u32, Purpose::InitialMoney).uniform() < 0.3;
+        assert!((ratio(&random).unwrap() - 1.0).abs() < 0.1, "{:?}", ratio(&random));
+        assert!(ratio(&|bot| bot < 200).unwrap() > 3.0);
+        assert!((ratio(&|_| true).unwrap() - 1.0).abs() < 1e-12);
+        assert_eq!(ratio(&|_| false), None);
     }
 }

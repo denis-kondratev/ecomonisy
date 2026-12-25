@@ -204,6 +204,9 @@ fn main() -> Result<ExitCode, AnyError> {
         let mut criteria = check::evaluate(&results, single_run);
         criteria.extend(check::evaluate_trend(&results, &calm));
         check::print(&criteria);
+        for line in check::trend_details(&results, &calm) {
+            println!("дополнительно: {line}");
+        }
         for warning in check::price_floor_warnings(results.iter().flatten()) {
             println!("{warning}");
         }

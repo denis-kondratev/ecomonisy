@@ -45,6 +45,8 @@ pub(crate) struct Bots {
     pub friends: Vec<Vec<u32>>,
     /// Готов ли бот к телефону. Однажды решившись, он больше не сомневается.
     pub phone_ready: Vec<bool>,
+    /// Знает ли бот, что телефоны бывают.
+    pub phone_known: Vec<bool>,
     /// Желаемый доход в день, в стоимостях дневной еды.
     pub goal: Vec<f64>,
     /// День месяца, когда бот пересматривает цель накоплений и профессию.
@@ -85,6 +87,7 @@ impl Bots {
             envy: Vec::with_capacity(count),
             friends: acquaint(config),
             phone_ready: vec![false; count],
+            phone_known: vec![false; count],
             goal: vec![config.ambition.modest_goal; count],
             review_day: Vec::with_capacity(count),
             training_left: vec![0; count],

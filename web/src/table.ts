@@ -29,6 +29,7 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
   })),
   { title: TRAINING.name, value: (stats) => whole(traineeCount(stats)) },
   { title: "С телефоном", value: (stats) => optional(stats.phoneShare, percent) },
+  { title: "Знают о телефоне", value: (stats) => optional(stats.phoneKnownShare, percent) },
   { title: "Голодают", value: (stats) => percent(stats.hungryShare) },
   { title: "Джини", value: (stats) => twoDigits(stats.gini) },
   { title: "У богатых 10%", value: (stats) => percent(stats.top10Share) },

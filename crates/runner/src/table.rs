@@ -78,14 +78,18 @@ pub fn write_trends_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) ->
         "calm_owners",
         "near",
         "far",
+        "near_180",
+        "circle_6",
+        "circle_12",
     ])?;
     for run in runs {
         let mut row = vec![run.seed.to_string(), run.trend.buyers.to_string()];
         let leaders = run.trend.leaders.map(|first| [first.ambition, first.resolve, first.envy]);
         row.extend((0..3).map(|i| optional(leaders.map(|values| values[i]))));
         let spread = run.trend.spread;
-        let spread = spread.map(|s| [s.owners, s.envious_owners, s.calm_owners, s.near, s.far]);
-        row.extend((0..5).map(|i| optional(spread.map(|values| values[i]))));
+        let spread = spread.map(|s| [s.owners, s.envious_owners, s.calm_owners, s.near, s.far, s.near_long]);
+        row.extend((0..6).map(|i| optional(spread.map(|values| values[i]))));
+        row.extend(run.trend.circles.map(optional));
         writer.write_record(row)?;
     }
     writer.flush()?;
@@ -120,6 +124,7 @@ fn header() -> Vec<String> {
         "hungry_share",
         "foraged_food",
         "phone_owners",
+        "phone_known",
     ];
     let mut names = common.map(String::from).to_vec();
     for good in Good::ALL {
@@ -150,6 +155,7 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
         stats.hungry_share.to_string(),
         stats.foraged_food.to_string(),
         stats.phone_owners.to_string(),
+        stats.phone_known.to_string(),
     ];
     for good in &stats.goods {
         // Пустая ячейка – товара ещё нет или его пока никто не делает.

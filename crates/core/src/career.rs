@@ -69,6 +69,8 @@ impl World {
         }
         let bots = &mut self.bots;
         bots.profession[bot] = profession;
+        // Кто идёт делать телефоны, тот о них знает.
+        bots.phone_known[bot] |= profession == Good::Phones;
         bots.training_left[bot] = self.config.career.training_days;
         bots.career_changes[bot] += 1;
         bots.work_days[bot] = 0;

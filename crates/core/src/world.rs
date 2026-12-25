@@ -74,6 +74,7 @@ impl World {
         self.start_month_if_needed();
         self.produce()?;
         self.take_own_food()?;
+        self.spread_news();
         self.consider_phones();
         self.trade()?;
         self.consume()?;

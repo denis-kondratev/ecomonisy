@@ -166,6 +166,30 @@ pub fn evaluate_trend(results: &[Result<Run, String>], calm: &[Result<Trend, Str
     ]
 }
 
+/// Меры, по которым мир не судят: они помогают понять критерий о знакомых.
+pub fn trend_details(results: &[Result<Run, String>], calm: &[Result<Trend, String>]) -> Vec<String> {
+    let circle = |i: usize| {
+        let ratios = results.iter().map(|run| Some(run.as_ref().ok()?.trend.circles[i]? - 1.0));
+        show(Interval::of(ratios.collect()), 3)
+    };
+    let long: Option<Vec<f64>> = results
+        .iter()
+        .zip(calm)
+        .map(|(run, calm)| {
+            let (run, calm) = (run.as_ref().ok()?, calm.as_ref().ok()?);
+            Some(run.trend.spread.as_ref()?.near_long - calm.spread.as_ref()?.near_long)
+        })
+        .collect();
+    vec![
+        format!(
+            "соседство покупателей с окном 180 дней, с завистью минус без неё: {}",
+            show(Interval::of(long), 3)
+        ),
+        format!("знакомые владельцев владеют чаще остальных через 6 месяцев волны, на долю: {}", circle(0)),
+        format!("то же через 12 месяцев: {}", circle(1)),
+    ]
+}
+
 /// Среднее по seed и 95% интервал Стьюдента.
 #[derive(Clone, Copy, Debug)]
 struct Interval {
@@ -483,7 +507,15 @@ mod tests {
         Trend {
             buyers: 100,
             leaders: Some(Leaders { ambition, resolve: 0.1, envy: 0.0 }),
-            spread: Some(Spread { owners: 0.5, envious_owners, calm_owners: 0.5, near, far: 1.0 }),
+            spread: Some(Spread {
+                owners: 0.5,
+                envious_owners,
+                calm_owners: 0.5,
+                near,
+                far: 1.0,
+                near_long: near,
+            }),
+            circles: [Some(1.5), Some(1.2)],
         }
     }
 

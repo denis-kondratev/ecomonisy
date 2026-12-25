@@ -51,6 +51,8 @@ pub struct Switches {
     pub envy: bool,
     /// Осторожность с новинкой, которой нет у знакомых.
     pub caution: bool,
+    /// О новинке бот узнаёт от знакомых или случайно находит сам, а не в день её появления.
+    pub news: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -251,6 +253,10 @@ pub struct Phones {
     pub stale_days: u32,
     /// За сколько дней мастер судит о своём доходе. Телефоны продаются редко, поэтому срок большой.
     pub income_days: u32,
+    /// Шанс за месяц узнать о телефоне от одного знакомого, у которого он есть.
+    pub friend_news: f64,
+    /// Шанс за месяц найти телефон самому, у самого решительного. У остальных меньше.
+    pub own_discovery: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -455,6 +461,8 @@ impl WorldConfig {
         check("phones.workshop_stock", phones.workshop_stock, 1.0, MAX_UNITS)?;
         check("phones.stale_days", phones.stale_days, 1, MAX_DAYS as u32)?;
         check("phones.income_days", phones.income_days, 1, MAX_DAYS as u32)?;
+        check("phones.friend_news", phones.friend_news, 0.0, 1.0)?;
+        check("phones.own_discovery", phones.own_discovery, 0.0, 1.0)?;
 
         let market = &self.market;
         check("market.offers", market.offers, 1, 100)?;

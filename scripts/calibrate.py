@@ -14,6 +14,7 @@
   python3 scripts/calibrate.py trends --out out/trends          # прогоняет недостающие миры и печатает таблицы
   python3 scripts/calibrate.py trends --out out/trends-201 --seed 201   # то же на других 20 seed
   python3 scripts/calibrate.py neighbours --out out/trends      # после trends: видно ли моду на карте другими мерами
+  python3 scripts/calibrate.py rework --out out/rework          # голод мастеров и новость от знакомых
 
 Критерии считает сам `economy --check`. Здесь к ним добавлены абсолютные показатели: критерии сравнивают
 цены со 2-м годом и не заметят мир, который рухнул раньше. Пометка в таблице – подсказка, а не критерий.
@@ -62,8 +63,11 @@ COMPARED = {
         {**OLD_PRICES, **MIXED, "switches.desired_income": False, "career.ambition_weight": 0},
     ),
 }
-NOVELTIES = ("entertainment", "phones", "standing_out", "envy", "caution")
-OFF = {name: {f"switches.{name}": False} for name in NOVELTIES}
+NOVELTIES = ("entertainment", "phones", "standing_out", "envy", "caution", "news")
+# Правила, которые не дают разорившемуся застрять в нищете.
+RESCUE = ("hunger_budget_for_food", "ruined_leave", "living_reserve")
+OFF = {name: {f"switches.{name}": False} for name in (*NOVELTIES, *RESCUE)}
+NO_RESCUE = {path: value for name in RESCUE for path, value in OFF[name].items()}
 # Опыты этапа 2а. Первые четыре мира отличаются только причинами хотеть телефон.
 TREND_WORLDS = {
     "base": ("всё включено", {}),
@@ -77,6 +81,25 @@ TREND_WORLDS = {
     "trend.usual85": ("обычные продажи 0,85", {"pricing.search.usual_sales": 0.85}),
     "trend.both": ("гардероб 50 и продажи 0,85", {"consumption.wardrobe": 50, "pricing.search.usual_sales": 0.85}),
 }
+# Доработка этапа 2а: голод мастеров и новость от знакомых. Первый мир – каким он был до доработки.
+REWORK_WORLDS = {
+    "rework.before": ("до доработки", {**NO_RESCUE, **OFF["news"]}),
+    "rework.no_news": ("правила против нищеты, без новости", OFF["news"]),
+    "base": ("всё включено", {}),
+    "rework.no_rescue": ("новость, без правил против нищеты", NO_RESCUE),
+    "rework.no_food_first": ("без бюджета голодного", OFF["hunger_budget_for_food"]),
+    "rework.no_leave": ("без ухода разорившихся", OFF["ruined_leave"]),
+    "rework.no_reserve": ("без запаса на долгое дело", OFF["living_reserve"]),
+    "rework.no_caution": ("без осторожности", OFF["caution"]),
+    "rework.no_envy": ("без зависти", OFF["envy"]),
+    "rework.no_news_no_envy": ("без новости и зависти", {**OFF["news"], **OFF["envy"]}),
+    "rework.friend_half": ("шанс от знакомого 0,1", {"phones.friend_news": 0.1}),
+    "rework.friend_double": ("шанс от знакомого 0,4", {"phones.friend_news": 0.4}),
+    "rework.own_half": ("шанс найти самому 0,01", {"phones.own_discovery": 0.01}),
+    "rework.own_double": ("шанс найти самому 0,04", {"phones.own_discovery": 0.04}),
+}
+# Меньше 9 монет – меньше пары дней еды.
+POOR = 900
 # Квантиль Стьюдента 0,975 для 19 степеней свободы.
 T95 = 2.093
 
@@ -119,6 +142,9 @@ def variants(config):
     for name, (_, changes) in COMPARED.items():
         yield name, changes
     for name, (_, changes) in TREND_WORLDS.items():
+        if name != "base":
+            yield name, changes
+    for name, (_, changes) in REWORK_WORLDS.items():
         if name != "base":
             yield name, changes
     for path, value in leaves(config):
@@ -638,6 +664,73 @@ def command_trends(args, config):
     table(["Что меняет переход с 0,75 на 0,85", "гардероб 100", "гардероб 50", "разница эффектов"], rows)
 
 
+def command_rework(args, config):
+    """Голод мастеров и новость от знакомых: что изменила доработка этапа 2а."""
+    args.only = "base,rework."
+    args.seconds = None
+    command_run(args, config)
+    names = list(REWORK_WORLDS)
+    title = lambda name: REWORK_WORLDS[name][0]
+    texts = {name: (args.out / f"{name}.txt").read_text() for name in names}
+    trends = {name: read(args.out / f"{name}-trend.csv") for name in names}
+    monthly = {name: by_seed(read(args.out / f"{name}.csv")) for name in names}
+    appeared = config["phones"]["available_from"] - 1
+    show = lambda values, digits=3: "{0:.{d}f} (от {1:.{d}f} до {2:.{d}f})".format(
+        (i := interval(values))[0], i[0] - i[1], i[0] + i[1], d=digits
+    )
+    print("Парные разницы на одних и тех же seed, в скобках 95% интервал. Жирным – интервал не включает ноль.")
+
+    print("\n## Критерии")
+    table(["Мир", *map(str, range(1, 11))], [[title(n), *(measured(texts[n], i) for i in range(1, 11))] for n in names])
+
+    print("\n## Голод, 3–10-й годы, и дополнительные меры моды\n\nСоседство и пятна: 1 – знакомство ни при чём.")
+    rows = []
+    for name in names:
+        hunger, before = (
+            [100 * mean([r["hungry_share"] for r in rows if r["day"] > appeared]) for rows in monthly[world].values()]
+            for world in (name, names[0])
+        )
+        column = lambda key: [row[key] for row in trends[name]]
+        rows.append([
+            title(name), show(hunger, 2), show_gap(hunger, before, 2), show(column("near")), show(column("near_180")),
+            show(column("circle_6"), 2), show(column("circle_12"), 2),
+        ])  # fmt: skip
+    table(["Мир", "Голодных, %", "к миру до доработки", "Соседство 30 дней", "Соседство 180 дней", "Пятна, 6 мес.", "Пятна, 12 мес."], rows)
+
+    print("\n## Как идёт волна: знают и владеют, ботов")
+    days = [appeared + 90 * i for i in range(1, 13)]
+    rows = []
+    for name in names:
+        for text, key in (("знают", "phone_known"), ("владеют", "phone_owners")):
+            count = lambda day: mean([r[key] for rows in monthly[name].values() for r in rows if r["day"] == day])
+            rows.append([f"{title(name)}: {text}", *(f"{count(day):.0f}" for day in days)])
+    table(["Месяц волны", *(str(3 * i) for i in range(1, 13))], rows)
+
+    print(f"\n## Нищие: денег меньше {POOR // 100} монет, ботов на мир в конце года")
+    worlds = ("rework.before", "rework.no_news", "base", "rework.no_leave")
+    poor = {}
+    for name in worlds:
+        path = args.out / f"{name}-bots.csv"
+        if not path.exists():
+            command = [args.binary, "--config", args.out / f"{name}.toml", "--seeds", str(SEEDS), "--bots-csv", path]
+            subprocess.run(command, check=True, capture_output=True)
+        with path.open() as file:
+            for row in csv.DictReader(file):
+                counts = poor.setdefault((name, int(row["year"])), {}).setdefault(row["seed"], [0, 0])
+                is_poor = float(row["money"]) < POOR
+                counts[0] += is_poor
+                counts[1] += is_poor and row["profession"] == "phones"
+    rows = []
+    for year in range(2, 11):
+        row = [str(year)]
+        for name in worlds:
+            everyone, masters = zip(*poor[name, year].values())
+            row.append(f"{mean(everyone):.1f}, мастеров {mean(masters):.1f}")
+        first, last = ([c[0] for c in poor[name, year].values()] for name in ("rework.before", "base"))
+        rows.append([*row, show_gap(last, first, 1)])
+    table(["Год", *map(title, worlds), "всё включено минус до"], rows)
+
+
 def command_neighbours(args, config):
     """Разведочные меры: критерий 10 они не заменяют, а помогают понять его результат."""
     side = math.ceil(math.sqrt(config["population"]))
@@ -685,7 +778,7 @@ def command_neighbours(args, config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers", "trends", "neighbours"))
+    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers", "trends", "neighbours", "rework"))
     parser.add_argument("--out", type=Path, default=ROOT / "out/calibration", help="папка результатов")
     parser.add_argument("--config", type=Path, default=ROOT / "configs/default.toml")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/economy")
@@ -706,6 +799,7 @@ def main():
         "movers": command_movers,
         "trends": command_trends,
         "neighbours": command_neighbours,
+        "rework": command_rework,
     }
     commands[args.command](args, config)
 

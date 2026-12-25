@@ -48,7 +48,8 @@ export class Dashboard {
     const phones = add(
       "Мода на телефон",
       "Какая доля ботов ходит с работающим телефоном. Телефоны появляются в начале 3-го года и служат около " +
-        "двух лет. Чем светлее линия, тем сильнее черта характера. Крайние группы по амбициозности малы, " +
+        "двух лет. О телефоне узнают от знакомых, поэтому линия «знают о нём» растёт постепенно. " +
+        "Чем светлее линия, тем сильнее черта характера. Крайние группы по амбициозности малы, " +
         "поэтому их линии скачут.",
     );
     phones.classList.add("wide");
@@ -151,7 +152,12 @@ export class Dashboard {
       new MonthlyChart(phones, {
         title: "Все боты",
         series: [
-          { name: "ботов", color: GOODS[PHONES].color, value: ({ phoneShare }) => phoneShare },
+          {
+            name: "с телефоном",
+            color: GOODS[PHONES].color,
+            value: ({ phoneShare }) => phoneShare,
+          },
+          { name: "знают о нём", color: NEUTRAL, value: ({ phoneKnownShare }) => phoneKnownShare },
         ],
         format: percent,
         axisFormat: percent,

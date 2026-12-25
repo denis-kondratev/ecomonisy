@@ -72,6 +72,7 @@ fn stage_one_world_is_unchanged() {
     config.switches.standing_out = false;
     config.switches.envy = false;
     config.switches.caution = false;
+    config.switches.news = false;
     config.switches.hunger_budget_for_food = false;
     config.switches.ruined_leave = false;
     config.switches.living_reserve = false;

@@ -91,6 +91,8 @@ export interface Stats {
   hungryShare: number;
   /** Доля ботов с работающим телефоном. `null` – телефонов в мире ещё нет. */
   phoneShare: number | null;
+  /** Доля ботов, которые знают о телефоне. `null` – телефонов в мире ещё нет. */
+  phoneKnownShare: number | null;
   goods: GoodStats[];
   traits: Record<Trait, TraitStats[]>;
 }
@@ -112,6 +114,7 @@ interface CoreStats {
   top10_money_share: number;
   hungry_share: number;
   phone_owners: number;
+  phone_known: number;
   goods: {
     price: number | null;
     asked: PriceSpread | null;
@@ -150,6 +153,7 @@ export function readStats(simulation: Simulation): Stats {
     top10Share: core.top10_money_share,
     hungryShare: core.hungry_share,
     phoneShare: phonesExist ? core.phone_owners / population : null,
+    phoneKnownShare: phonesExist ? core.phone_known / population : null,
     goods: core.goods.map(({ price, asked, output, workers, trainees }) => ({
       price: price === null ? null : price / MINOR_UNITS,
       asked: asked && readSpread(asked),

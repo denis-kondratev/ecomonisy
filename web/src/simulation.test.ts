@@ -97,9 +97,14 @@ test("телефоны на карте и в показателях – одни
   expect(readStats(simulation).goods[PHONES]?.price).toBeNull();
   simulation.step(180);
   const stats = readStats(simulation);
-  const owners = VIEWS.phones.read(simulation).filter((kind) => kind === 1).length;
+  const kinds = VIEWS.phones.read(simulation);
+  const owners = kinds.filter((kind) => kind === 2).length;
+  const known = kinds.filter((kind) => kind > 0).length;
   expect(owners).toBeGreaterThan(0);
   expect(stats.phoneShare).toBe(owners / 1000);
+  expect(known).toBeGreaterThan(owners);
+  expect(known).toBeLessThan(1000);
+  expect(stats.phoneKnownShare).toBe(known / 1000);
   for (const groups of Object.values(stats.traits)) {
     expect(groups.reduce((sum, group) => sum + group.phoneOwners, 0)).toBe(owners);
   }
@@ -128,6 +133,7 @@ test("группы сводятся за последний год по свое
     top10Share: 0,
     hungryShare: 0,
     phoneShare: 0.25,
+    phoneKnownShare: 0.5,
     goods: [],
     traits: {
       resolve: groups(income, day),

@@ -2,7 +2,7 @@
 
 use crate::goods::{Qty, UNIT, to_qty, to_units};
 use crate::rng::Purpose;
-use crate::{Good, SimError, World};
+use crate::{Good, SimError, World, math};
 
 impl World {
     /// Есть ли у бота работающий телефон. Купленный сегодня начинает работать вечером,
@@ -42,6 +42,34 @@ impl World {
         stand_out + keep_up
     }
 
+    /// Раз в месяц, в свой день, бот может узнать о телефоне. Чем больше вокруг владельцев, тем скорее
+    /// кто-то из них его покажет. Решительный может найти новинку и сам, иначе никто бы не начал.
+    pub(crate) fn spread_news(&mut self) {
+        if !self.config.switches.news || !self.is_available(Good::Phones) {
+            return;
+        }
+        for bot in 0..self.bots.len() {
+            if self.is_review_day(bot) && !self.bots.phone_known[bot] {
+                let draw = self.rng(bot, Purpose::News).uniform();
+                self.bots.phone_known[bot] = draw < self.news_chance(bot);
+            }
+        }
+    }
+
+    fn news_chance(&self, bot: usize) -> f64 {
+        let phones = &self.config.phones;
+        let friends = &self.bots.friends[bot];
+        let owners = friends.iter().filter(|&&friend| self.has_phone(friend as usize)).count();
+        // Каждый знакомый рассказывает независимо от других.
+        let unseen = math::pow(1.0 - phones.friend_news, owners as f64);
+        1.0 - unseen * (1.0 - phones.own_discovery * self.bots.resolve[bot])
+    }
+
+    /// Знает ли бот о телефоне. Без правила о новинке все узнают в день её появления.
+    pub fn knows_phone(&self, bot: usize) -> bool {
+        self.is_available(Good::Phones) && (self.bots.phone_known[bot] || !self.config.switches.news)
+    }
+
     /// Раз в месяц, в свой день, бот решает, готов ли он к новинке. Решительный готов сразу,
     /// остальные ждут, пока её попробуют знакомые.
     pub(crate) fn consider_phones(&mut self) {
@@ -49,7 +77,7 @@ impl World {
             return;
         }
         for bot in 0..self.bots.len() {
-            if self.is_review_day(bot) && !self.bots.phone_ready[bot] {
+            if self.is_review_day(bot) && self.knows_phone(bot) && !self.bots.phone_ready[bot] {
                 let draw = self.rng(bot, Purpose::Novelty).uniform();
                 self.bots.phone_ready[bot] = draw < self.novelty_chance(bot);
             }
@@ -62,7 +90,7 @@ impl World {
     }
 
     pub(crate) fn is_ready_for_phone(&self, bot: usize) -> bool {
-        self.is_available(Good::Phones) && (self.bots.phone_ready[bot] || !self.config.switches.caution)
+        self.knows_phone(bot) && (self.bots.phone_ready[bot] || !self.config.switches.caution)
     }
 
     fn phone_life(&self, bot: usize) -> u32 {
@@ -272,6 +300,7 @@ mod tests {
         world.bots.satisfaction[Need::Status as usize].fill(0.0);
         world.bots.ambition.fill(0.5);
         world.bots.phone_ready.fill(true);
+        world.bots.phone_known.fill(true);
         change(&mut world);
         let start = world.config.phones.available_from.next_multiple_of(DAYS_PER_MONTH);
         world.bots.review_day.fill(0);
@@ -393,6 +422,7 @@ mod tests {
             let mut world = circle(owners);
             world.bots.resolve[1] = resolve;
             world.bots.review_day.fill(0);
+            world.bots.phone_known.fill(true);
             (0..1000)
                 .filter(|month| {
                     world.day = 750 + month * DAYS_PER_MONTH;
@@ -438,5 +468,72 @@ mod tests {
         for other in others.into_iter().chain(&world.bots.talent) {
             assert!(crate::goals::correlation(envy, other).abs() < 0.03);
         }
+    }
+
+    /// Сколько ботов-двойников с `owners` знакомыми владельцами узнают о телефоне за месяц, из 4000.
+    fn learned(owners: usize, resolve: f64) -> f64 {
+        let mut world = circle(owners);
+        world.bots.resolve[1] = resolve;
+        world.bots.review_day.fill(0);
+        let months = (0..4000).filter(|month| {
+            world.day = 750 + month * DAYS_PER_MONTH;
+            world.bots.phone_known.fill(false);
+            world.spread_news();
+            world.knows_phone(1)
+        });
+        months.count() as f64 / 4000.0
+    }
+
+    /// Чем больше знакомых владельцев, тем скорее узнаёшь. Без них новинку находят только решительные, и редко.
+    #[test]
+    fn news_comes_from_friends_or_own_search() {
+        let phones = default_config().phones;
+        assert_eq!(learned(0, 0.0), 0.0);
+        assert!((learned(0, 1.0) - phones.own_discovery).abs() < 0.01);
+        assert!((learned(1, 0.0) - phones.friend_news).abs() < 0.03);
+        assert!((learned(3, 0.0) - (1.0 - math::pow(1.0 - phones.friend_news, 3.0))).abs() < 0.03);
+    }
+
+    #[test]
+    fn bot_that_has_not_heard_does_not_save() {
+        let unaware = |w: &mut World| w.bots.phone_known.fill(false);
+        assert_eq!(days_to_buy(300_000, unaware), None);
+        let old_news = |w: &mut World| {
+            w.bots.phone_known.fill(false);
+            w.config.switches.news = false;
+        };
+        assert!(days_to_buy(300_000, old_news).is_some());
+    }
+
+    #[test]
+    fn future_master_knows_about_phones() {
+        let mut world = world();
+        assert!(!world.knows_phone(1));
+        world.change_profession(1, Good::Phones).unwrap();
+        assert!(world.knows_phone(1) && !world.knows_phone(2));
+    }
+
+    /// Одного владельца хватает, чтобы новость разошлась по всей карте, даже если сам никто её не находит.
+    #[test]
+    fn news_needs_a_first_owner() {
+        let known_after_two_years = |owners: usize| {
+            let mut world = circle(owners);
+            world.config.phones.own_discovery = 0.0;
+            world.config.goods.phones.output = 1e-6;
+            world.bots.profession[0] = Good::Food;
+            for _ in 0..24 * DAYS_PER_MONTH {
+                world.day += 1;
+                world.spread_news();
+                // Кто узнал, тот сразу и купил.
+                for bot in 0..world.bots.len() {
+                    if world.bots.phone_known[bot] {
+                        world.bots.phone_left[bot] = 100;
+                    }
+                }
+            }
+            world.bots.phone_known.iter().filter(|&&known| known).count()
+        };
+        assert_eq!(known_after_two_years(0), 0);
+        assert!(known_after_two_years(1) > 900, "{}", known_after_two_years(1));
     }
 }
