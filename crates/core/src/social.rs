@@ -6,8 +6,13 @@ use crate::rng::{Purpose, Rng};
 /// Сколько раз пробуем пристроить тех, кому не досталось далёкого знакомого.
 const FAR_ROUNDS: u32 = 10;
 
+/// Живут ли боты рядом. Случайных знакомых ищут не ближе четверти карты.
+pub fn live_nearby(a: usize, b: usize, population: usize) -> bool {
+    distance2(a, b, population) < (map_side(population) / 4).pow(2)
+}
+
 /// Место бота на карте: столбец и ряд. Боты стоят квадратом по порядку номеров, так же их рисует 3D-сцена.
-pub fn map_position(bot: usize, population: usize) -> (usize, usize) {
+fn map_position(bot: usize, population: usize) -> (usize, usize) {
     let side = map_side(population);
     (bot % side, bot / side)
 }
@@ -64,7 +69,6 @@ fn meet_neighbours(friends: &mut [Vec<u32>], config: &WorldConfig) {
 /// Каждому – несколько случайных знакомых не ближе четверти карты. В крошечном мире их может не найтись.
 fn meet_far_away(friends: &mut [Vec<u32>], config: &WorldConfig) {
     let population = friends.len();
-    let far = (map_side(population) / 4).pow(2);
     let mut looking: Vec<usize> =
         (0..population).flat_map(|bot| std::iter::repeat_n(bot, config.social.far as usize)).collect();
     for round in 0..FAR_ROUNDS {
@@ -75,9 +79,7 @@ fn meet_far_away(friends: &mut [Vec<u32>], config: &WorldConfig) {
         let mut unlucky = Vec::new();
         for pair in looking.chunks(2) {
             match *pair {
-                [a, b]
-                    if a != b && !friends[a].contains(&(b as u32)) && distance2(a, b, population) >= far =>
-                {
+                [a, b] if a != b && !friends[a].contains(&(b as u32)) && !live_nearby(a, b, population) => {
                     befriend(friends, a, b);
                 }
                 _ => unlucky.extend_from_slice(pair),
@@ -123,9 +125,9 @@ mod tests {
         let mut far = 0;
         for (bot, own) in friends.iter().enumerate() {
             let distances = own.iter().map(|&friend| distance2(bot, friend as usize, 1000));
-            let near = distances.clone().filter(|&distance| distance <= 32).count();
+            let near = distances.filter(|&distance| distance <= 32).count();
             assert!(near <= config.near as usize && near >= 6, "бот {bot}: {near}");
-            far += distances.filter(|&distance| distance >= 64).count();
+            far += own.iter().filter(|&&friend| !live_nearby(bot, friend as usize, 1000)).count();
         }
         assert!(far as f64 > 0.98 * 2000.0, "{far}");
     }

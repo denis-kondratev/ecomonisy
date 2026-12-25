@@ -25,6 +25,6 @@ pub use error::SimError;
 pub use goods::{Good, Goods, GoodsError, Qty};
 pub use ledger::{AccountId, Ledger, LedgerError, Money};
 pub use pricing::MIN_PRICE;
-pub use social::map_position;
+pub use social::live_nearby;
 pub use stats::{GoodStats, PriceSpread, Stats, TRAIT_GROUPS, TraitStats};
 pub use world::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, World};

@@ -1,9 +1,10 @@
-//! Критерии готовности этапа 1 из `docs/plans/stage-1.md`. Пороги меняются только вместе с планом.
+//! Критерии готовности: 1–7 из `docs/plans/stage-1.md`, 8–10 из `docs/plans/stage-2a.md`. Пороги меняются только вместе с планом.
 
 use std::time::Duration;
 
 use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats};
 
+use crate::trend::{Leaders, Spread, Trend};
 use crate::{Run, WARMUP_DAYS};
 
 pub const PLAN_SEEDS: u32 = 20;
@@ -122,6 +123,109 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
     criteria
 }
 
+/// Критерии моды. Здесь важен не худший seed, а среднее по всем: у каждого есть 95% интервал.
+/// `calm` – те же миры без зависти.
+pub fn evaluate_trend(results: &[Result<Run, String>], calm: &[Result<Trend, String>]) -> Vec<Criterion> {
+    // Пара пропадает, если не измерена хотя бы в одном мире, и тогда критерий не выполнен.
+    let leaders = |value: fn(&Leaders) -> f64| -> Option<Vec<f64>> {
+        results.iter().map(|run| run.as_ref().ok()?.trend.leaders.as_ref().map(value)).collect()
+    };
+    let gain = |value: fn(&Spread) -> f64| -> Option<Vec<f64>> {
+        let pairs = results.iter().zip(calm);
+        pairs
+            .map(|(run, calm)| {
+                let (run, calm) = (run.as_ref().ok()?, calm.as_ref().ok()?);
+                Some(value(run.trend.spread.as_ref()?) - value(calm.spread.as_ref()?))
+            })
+            .collect()
+    };
+    let (ambition, resolve) =
+        (Interval::of(leaders(|first| first.ambition)), Interval::of(leaders(|first| first.resolve)));
+    let owners = Interval::of(gain(|spread| spread.envious_owners));
+    let near = Interval::of(gain(|spread| spread.near));
+    let threshold = || "интервал выше нуля".to_string();
+    vec![
+        Criterion {
+            name: "Начинают амбициозные и решительные: первые 10% покупателей минус все боты",
+            threshold: threshold(),
+            measured: format!("амбициозность {}, решимость {}", show(ambition, 3), show(resolve, 3)),
+            passed: is_positive(ambition) && is_positive(resolve),
+        },
+        Criterion {
+            name: "Зависть работает: доля владельцев среди самых завистливых, с завистью минус без неё",
+            threshold: threshold(),
+            measured: show(owners, 3),
+            passed: is_positive(owners),
+        },
+        Criterion {
+            name: "Мода идёт от знакомых: соседство покупателей, с завистью минус без неё",
+            threshold: threshold(),
+            measured: show(near, 3),
+            passed: is_positive(near),
+        },
+    ]
+}
+
+/// Среднее по seed и 95% интервал Стьюдента.
+#[derive(Clone, Copy, Debug)]
+struct Interval {
+    mean: f64,
+    half: f64,
+    /// Обычное отклонение одного мира от среднего.
+    deviation: f64,
+}
+
+impl Interval {
+    /// По одному миру разброс не оценить.
+    fn of(values: Option<Vec<f64>>) -> Option<Self> {
+        let values = values.filter(|values| values.len() > 1)?;
+        let mean = mean(values.iter().copied());
+        let freedom = values.len() - 1;
+        let squares: f64 = values.iter().map(|value| (value - mean).powi(2)).sum();
+        let deviation = (squares / freedom as f64).sqrt();
+        Some(Self { mean, half: t95(freedom) * deviation / (values.len() as f64).sqrt(), deviation })
+    }
+}
+
+fn is_positive(interval: Option<Interval>) -> bool {
+    interval.is_some_and(|interval| interval.mean - interval.half > 0.0)
+}
+
+fn show(interval: Option<Interval>, digits: usize) -> String {
+    interval.map_or(NO_DATA.into(), |Interval { mean, half, deviation }| {
+        let (low, high) = (mean - half, mean + half);
+        format!(
+            "{mean:+.digits$} (от {low:+.digits$} до {high:+.digits$}, разброс миров {deviation:.digits$})"
+        )
+    })
+}
+
+/// Квантиль Стьюдента 0,975. Между строками таблицы берём меньшее число степеней свободы: интервал чуть шире.
+fn t95(freedom: usize) -> f64 {
+    const TABLE: [(usize, f64); 19] = [
+        (1, 12.706),
+        (2, 4.303),
+        (3, 3.182),
+        (4, 2.776),
+        (5, 2.571),
+        (6, 2.447),
+        (7, 2.365),
+        (8, 2.306),
+        (9, 2.262),
+        (10, 2.228),
+        (12, 2.179),
+        (14, 2.145),
+        (16, 2.120),
+        (19, 2.093),
+        (24, 2.064),
+        (29, 2.045),
+        (39, 2.023),
+        (59, 2.001),
+        (99, 1.984),
+    ];
+    TABLE.iter().rev().find(|&&(row, _)| row <= freedom).map_or(f64::INFINITY, |&(_, t)| t)
+}
+
 /// Цена, которая упёрлась в нижнюю границу, рынком уже не управляется. Это подсказка, а не критерий.
 pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<String> {
     let mut first_days: [Vec<(u32, u32)>; Good::COUNT] = Default::default();
@@ -151,7 +255,7 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
 
 pub fn print(criteria: &[Criterion]) {
     println!(
-        "\nКритерии готовности этапа 1, худшее значение по всем seed.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
+        "\nКритерии готовности этапа 2а. 1–7 – худшее значение по всем seed, 8–10 – среднее и 95% интервал.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
     );
     for (number, criterion) in (1..).zip(criteria) {
         println!(
@@ -259,6 +363,7 @@ mod tests {
             warmup: [WARMUP_DAYS; Good::COUNT],
             longest_empty: [90; Good::COUNT],
             bot_years: Vec::new(),
+            trend: Trend::default(),
             fingerprint: 0,
         }
     }
@@ -372,5 +477,55 @@ mod tests {
             stats.goods[Good::Shows as usize] = Default::default();
         }
         assert_eq!(verdicts(run), [true; 7]);
+    }
+
+    fn trend(ambition: f64, envious_owners: f64, near: f64) -> Trend {
+        Trend {
+            buyers: 100,
+            leaders: Some(Leaders { ambition, resolve: 0.1, envy: 0.0 }),
+            spread: Some(Spread { owners: 0.5, envious_owners, calm_owners: 0.5, near, far: 1.0 }),
+        }
+    }
+
+    /// Миры сильно отличаются друг от друга, но внутри каждого seed зависть добавляет почти одно и то же.
+    #[test]
+    fn trend_criteria_compare_worlds_in_pairs() {
+        let verdicts = |ambition: f64, owners: f64, near: f64| {
+            let worlds: Vec<Result<Run, String>> = (0..5)
+                .map(|i| {
+                    let shift = f64::from(i) * 0.1;
+                    let small = f64::from(i % 2) * 0.01;
+                    let trend =
+                        trend(ambition + small, 0.3 + shift + owners + small, 1.0 + shift + near + small);
+                    Ok(Run { trend, ..good_run() })
+                })
+                .collect();
+            let calm: Vec<Result<Trend, String>> =
+                (0..5).map(|i| Ok(trend(0.0, 0.3 + f64::from(i) * 0.1, 1.0 + f64::from(i) * 0.1))).collect();
+            evaluate_trend(&worlds, &calm).iter().map(|criterion| criterion.passed).collect::<Vec<_>>()
+        };
+        assert_eq!(verdicts(0.05, 0.05, 0.05), [true; 3]);
+        assert_eq!(verdicts(-0.05, 0.05, 0.05), [false, true, true]);
+        assert_eq!(verdicts(0.05, 0.0, 0.05), [true, false, true]);
+        assert_eq!(verdicts(0.05, 0.05, -0.05), [true, true, false]);
+    }
+
+    #[test]
+    fn trend_without_phones_or_with_one_seed_is_not_measured() {
+        let phoneless =
+            evaluate_trend(&[Ok(good_run()), Ok(good_run())], &[Ok(Trend::default()), Ok(Trend::default())]);
+        assert!(phoneless.iter().all(|criterion| !criterion.passed && criterion.measured.contains(NO_DATA)));
+        let single = evaluate_trend(
+            &[Ok(Run { trend: trend(0.5, 0.9, 2.0), ..good_run() })],
+            &[Ok(trend(0.0, 0.1, 1.0))],
+        );
+        assert!(single.iter().all(|criterion| !criterion.passed));
+    }
+
+    #[test]
+    fn interval_of_known_numbers() {
+        let interval = Interval::of(Some(vec![1.0, 2.0, 3.0, 4.0, 5.0])).unwrap();
+        assert!((interval.mean - 3.0).abs() < 1e-12 && (interval.half - 1.963).abs() < 1e-3, "{interval:?}");
+        assert_eq!((t95(19), t95(20), t95(1000)), (2.093, 2.093, 1.984));
     }
 }

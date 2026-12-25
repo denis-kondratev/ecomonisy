@@ -7,7 +7,7 @@ use crate::{Good, SimError, World};
 impl World {
     /// Есть ли у бота работающий телефон. Купленный сегодня начинает работать вечером,
     /// поэтому порядок покупателей не влияет на то, что они видят у знакомых.
-    pub(crate) fn has_phone(&self, bot: usize) -> bool {
+    pub fn has_phone(&self, bot: usize) -> bool {
         self.bots.phone_left[bot] > 0
     }
 

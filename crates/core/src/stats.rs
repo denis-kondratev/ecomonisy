@@ -7,7 +7,7 @@ use crate::market::Sales;
 use crate::needs::Need;
 use crate::{DAYS_PER_MONTH, Good, Money, World};
 
-/// На сколько равных промежутков делятся решимость и амбициозность от 0 до 1.
+/// На сколько равных промежутков делится каждая черта от 0 до 1.
 pub const TRAIT_GROUPS: usize = 5;
 
 /// Показатели мира на конец дня. Выпуск, продажи и доходы – с начала месяца.
@@ -30,6 +30,8 @@ pub struct Stats {
     pub resolve_groups: [TraitStats; TRAIT_GROUPS],
     /// От самых скромных к самым амбициозным. Крайние группы малы: характер распределён колоколом.
     pub ambition_groups: [TraitStats; TRAIT_GROUPS],
+    /// От самых независтливых к самым завистливым.
+    pub envy_groups: [TraitStats; TRAIT_GROUPS],
 }
 
 /// Товар и профессия, которая его делает.
@@ -66,6 +68,14 @@ pub struct TraitStats {
     pub satisfaction: f64,
     /// Удовольствиями, от 0 до 1.
     pub pleasure: f64,
+    /// Связью, от 0 до 1.
+    pub connection: f64,
+    /// Статусом, от 0 до 1.
+    pub status: f64,
+    /// Средняя за месяц доля голодных.
+    pub hungry_share: f64,
+    /// Боты с работающим телефоном.
+    pub phone_owners: u32,
     /// Число переходов всей группы за месяц.
     pub career_changes: u32,
 }
@@ -80,12 +90,14 @@ pub(crate) struct MonthTotals {
     hungry_bot_days: u64,
     resolve: GroupTotals,
     ambition: GroupTotals,
+    envy: GroupTotals,
 }
 
 /// То же по группам одной черты.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct GroupTotals {
     income: [f64; TRAIT_GROUPS],
+    hungry_bot_days: [u32; TRAIT_GROUPS],
     career_changes: [u32; TRAIT_GROUPS],
 }
 
@@ -106,16 +118,30 @@ impl World {
         }
         self.month.foraged_food += i128::from(self.goods.flows(Good::Food).foraged);
         for bot in 0..self.bots.len() {
-            self.month.hungry_bot_days += u64::from(self.is_hungry(bot));
+            let hungry = u32::from(self.is_hungry(bot));
             let income = self.bots.income_today[bot];
-            self.month.resolve.income[trait_group(self.bots.resolve[bot])] += income;
-            self.month.ambition.income[trait_group(self.bots.ambition[bot])] += income;
+            self.month.hungry_bot_days += u64::from(hungry);
+            for (totals, group) in self.own_groups(bot) {
+                totals.income[group] += income;
+                totals.hungry_bot_days[group] += hungry;
+            }
         }
     }
 
     pub(crate) fn record_career_change(&mut self, bot: usize) {
-        self.month.resolve.career_changes[trait_group(self.bots.resolve[bot])] += 1;
-        self.month.ambition.career_changes[trait_group(self.bots.ambition[bot])] += 1;
+        for (totals, group) in self.own_groups(bot) {
+            totals.career_changes[group] += 1;
+        }
+    }
+
+    /// Группа бота по каждой черте.
+    fn own_groups(&mut self, bot: usize) -> [(&mut GroupTotals, usize); 3] {
+        let (bots, month) = (&self.bots, &mut self.month);
+        [
+            (&mut month.resolve, trait_group(bots.resolve[bot])),
+            (&mut month.ambition, trait_group(bots.ambition[bot])),
+            (&mut month.envy, trait_group(bots.envy[bot])),
+        ]
     }
 
     fn asked_prices(&self, good: Good) -> Option<PriceSpread> {
@@ -169,6 +195,7 @@ impl World {
             goods,
             resolve_groups: self.trait_stats(&money, &self.bots.resolve, &self.month.resolve),
             ambition_groups: self.trait_stats(&money, &self.bots.ambition, &self.month.ambition),
+            envy_groups: self.trait_stats(&money, &self.bots.envy, &self.month.envy),
         }
     }
 
@@ -186,6 +213,9 @@ impl World {
             group.money += money as f64;
             group.satisfaction += (satisfaction(Need::Food) + satisfaction(Need::Clothes)) / 2.0;
             group.pleasure += satisfaction(Need::Pleasure);
+            group.connection += satisfaction(Need::Connection);
+            group.status += satisfaction(Need::Status);
+            group.phone_owners += u32::from(self.has_phone(bot));
         }
         for (i, group) in groups.iter_mut().enumerate() {
             // В маленьком мире группа может оказаться пустой.
@@ -193,7 +223,11 @@ impl World {
             group.money /= bots;
             group.satisfaction /= bots;
             group.pleasure /= bots;
-            group.income = totals.income[i] / (bots * f64::from(self.month.days.max(1)));
+            group.connection /= bots;
+            group.status /= bots;
+            let bot_days = bots * f64::from(self.month.days.max(1));
+            group.income = totals.income[i] / bot_days;
+            group.hungry_share = f64::from(totals.hungry_bot_days[i]) / bot_days;
             group.career_changes = totals.career_changes[i];
         }
         groups
@@ -289,6 +323,8 @@ mod tests {
             world.bots.resolve[bot] = (group as f64 + 0.5) / TRAIT_GROUPS as f64;
             // Амбициозность в обратном порядке: группы двух черт не должны перепутаться.
             world.bots.ambition[bot] = 1.0 - world.bots.resolve[bot];
+            world.bots.envy[bot] = world.bots.resolve[bot];
+            world.bots.phone_left[bot] = u32::from(group == 3);
             world.bots.satisfaction[Need::Food as usize][bot] = 1.0;
             world.bots.satisfaction[Need::Clothes as usize][bot] = group as f64 / 10.0;
         }
@@ -306,6 +342,8 @@ mod tests {
         let mut ambition = stats.ambition_groups;
         ambition.reverse();
         assert_eq!(ambition, groups);
+        assert_eq!(stats.envy_groups, groups);
+        assert_eq!(groups.map(|group| group.phone_owners), [0, 0, 0, 200, 0]);
         for (i, group) in groups.iter().enumerate() {
             assert_eq!(group.bots, 200);
             assert!((group.income - 1.5 * i as f64).abs() < 1e-9, "среднее за два дня: {}", group.income);
@@ -341,5 +379,20 @@ mod tests {
         assert_eq!(stats.ambition_groups.iter().map(|g| g.bots).sum::<u32>(), bots);
         let money: f64 = stats.resolve_groups.iter().map(|g| g.money * f64::from(g.bots)).sum();
         assert!((money / stats.money_supply as f64 - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hunger_and_ownership_of_groups_add_up() {
+        let mut world = World::new(crate::config::default_config()).unwrap();
+        for _ in 0..30 * DAYS_PER_MONTH {
+            world.step().unwrap();
+        }
+        let stats = world.stats();
+        assert!(stats.hungry_share > 0.0 && stats.phone_owners > 0);
+        for groups in [stats.resolve_groups, stats.ambition_groups, stats.envy_groups] {
+            let hungry: f64 = groups.iter().map(|group| group.hungry_share * f64::from(group.bots)).sum();
+            assert!((hungry / world.bots.len() as f64 - stats.hungry_share).abs() < 1e-9);
+            assert_eq!(groups.iter().map(|group| group.phone_owners).sum::<u32>(), stats.phone_owners);
+        }
     }
 }
