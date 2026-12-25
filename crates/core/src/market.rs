@@ -120,6 +120,9 @@ impl World {
             sales.revenue += i128::from(cost);
             self.bots.income_today[seller] += cost as f64;
             self.bots.sold_today[good as usize][seller] = true;
+            if good == self.bots.profession[seller] {
+                self.bots.price_search[seller].record_sale(qty, cost);
+            }
             wanted -= qty;
             left -= cost;
         }

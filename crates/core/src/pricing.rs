@@ -1,5 +1,6 @@
 //! Доход, себестоимость и пересмотр цен (разделы 5 и 6 описания).
 
+use crate::config::PriceRule;
 use crate::goods::to_units;
 use crate::{Good, World};
 
@@ -54,36 +55,54 @@ impl World {
                 *days = if lies_unsold { *days + 1 } else { 0 };
             }
             for good in Good::ALL {
-                if good != self.bots.profession[bot] {
-                    // Остатки от прошлой профессии: распродажа, пока не купят.
-                    if self.has_goods(good, bot) {
-                        let price = self.price(good, bot) * (1.0 - self.config.pricing.max_step);
-                        self.bots.price[good as usize][bot] = price.max(MIN_PRICE);
-                    }
-                } else if self.has_goods(good, bot) || self.bots.sold_today[good as usize][bot] {
-                    // Если продавать было нечего, покупатели ничего о цене не сказали.
-                    self.bots.price[good as usize][bot] = self.revised_price(bot, earnings);
+                // Остатки от прошлой профессии: распродажа, пока не купят.
+                if good != self.bots.profession[bot] && self.has_goods(good, bot) {
+                    let price = self.price(good, bot) * (1.0 - self.config.pricing.max_step);
+                    self.bots.price[good as usize][bot] = price.max(MIN_PRICE);
                 }
+            }
+        }
+        match self.config.pricing.rule {
+            PriceRule::Search => self.search_prices(earnings),
+            PriceRule::Stock => self.follow_stock(earnings),
+        }
+    }
+
+    /// Старое правило: каждый день цена меняется по остатку на складе.
+    fn follow_stock(&mut self, earnings: &[Option<Earnings>; Good::COUNT]) {
+        for bot in 0..self.bots.len() {
+            let good = self.bots.profession[bot];
+            // Если продавать было нечего, покупатели ничего о цене не сказали.
+            if self.has_goods(good, bot) || self.bots.sold_today[good as usize][bot] {
+                self.bots.price[good as usize][bot] = self.stock_price(bot, earnings);
             }
         }
     }
 
     /// Цена растёт, когда товара меньше целевого запаса, и падает, когда он залежался.
-    fn revised_price(&self, bot: usize, earnings: &[Option<Earnings>; Good::COUNT]) -> f64 {
-        let pricing = &self.config.pricing;
+    fn stock_price(&self, bot: usize, earnings: &[Option<Earnings>; Good::COUNT]) -> f64 {
         let good = self.bots.profession[bot];
-        let price = self.price(good, bot);
-        let target = pricing.target_stock_days * self.full_output(bot);
+        let max_step = self.config.pricing.max_step;
+        let target = self.config.pricing.stock.target_stock_days * self.full_output(bot);
         let gap = (target - to_units(self.goods.shop(good, bot))) / target;
-        let step = (self.bots.price_speed[bot] * gap).clamp(-pricing.max_step, pricing.max_step);
-        let mut revised = price * (1.0 + step);
+        let step = (self.bots.price_speed[bot] * gap).clamp(-max_step, max_step);
+        self.allowed_price(bot, self.price(good, bot) * (1.0 + step), earnings)
+    }
 
+    /// Обычно цена не ниже себестоимости, кроме распродажи залежалого и нужды в деньгах на еду.
+    pub(crate) fn allowed_price(
+        &self,
+        bot: usize,
+        mut wished: f64,
+        earnings: &[Option<Earnings>; Good::COUNT],
+    ) -> f64 {
+        let good = self.bots.profession[bot];
         if self.config.switches.cost_floor && !self.must_sell(good, bot) {
             // Если себестоимость выросла, цена догоняет её не быстрее обычного шага.
-            let floor = self.unit_cost(bot, earnings).min(price * (1.0 + pricing.max_step));
-            revised = revised.max(floor);
+            let highest = self.price(good, bot) * (1.0 + self.config.pricing.max_step);
+            wished = wished.max(self.unit_cost(bot, earnings).min(highest));
         }
-        revised.clamp(MIN_PRICE, MAX_PRICE)
+        wished.clamp(MIN_PRICE, MAX_PRICE)
     }
 
     /// Товар залежался или не хватает денег на еду: бот согласен продавать в убыток.
@@ -135,6 +154,7 @@ mod tests {
     fn world(stock_days: f64) -> World {
         let mut world = World::new(default_config()).unwrap();
         world.config.switches.cost_floor = false;
+        world.config.pricing.rule = PriceRule::Stock;
         // Еда делится на любые доли, поэтому любой её запас можно продать.
         world.bots.profession[0] = Good::Food;
         world.goods = Goods::new(world.bots.len(), [0, 0, 1000]);
@@ -145,7 +165,7 @@ mod tests {
 
     /// Во сколько раз изменится цена бота 0 за один пересмотр.
     fn change(world: &World, earnings: Option<Earnings>) -> f64 {
-        world.revised_price(0, &[earnings; Good::COUNT]) / world.price(world.bots.profession[0], 0)
+        world.stock_price(0, &[earnings; Good::COUNT]) / world.price(world.bots.profession[0], 0)
     }
 
     /// Доход, при котором себестоимость бота 0 равна `cost`.
@@ -158,7 +178,7 @@ mod tests {
 
     #[test]
     fn shortage_raises_price_and_surplus_lowers_it() {
-        let target = default_config().pricing.target_stock_days;
+        let target = default_config().pricing.stock.target_stock_days;
         assert!(change(&world(0.0), None) > 1.0);
         assert!((change(&world(target), None) - 1.0).abs() < 0.001);
         assert!(change(&world(target * 2.0), None) < 1.0);
@@ -208,7 +228,7 @@ mod tests {
     #[test]
     fn bots_react_at_different_speeds() {
         let mut world = world(0.0);
-        let pricing = world.config.pricing.clone();
+        let pricing = world.config.pricing.stock.clone();
         let speeds = &world.bots.price_speed;
         assert!(speeds.iter().all(|speed| (pricing.min_speed..=pricing.max_speed).contains(speed)));
         let spread = |from: f64, to: f64| {

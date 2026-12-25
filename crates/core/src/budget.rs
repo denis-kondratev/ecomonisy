@@ -126,6 +126,9 @@ impl World {
         let affordable = to_qty(budget as f64 / price);
         let qty = self.whole_lots(good, wanted.min(affordable).min(self.goods.shop(good, bot)));
         self.goods.hand_over(good, bot, bot, qty)?;
+        if good == self.bots.profession[bot] {
+            self.bots.price_search[bot].record_own_use(qty);
+        }
         let cost = to_units(qty) * price;
         self.bots.income_today[bot] += cost;
         Ok((qty, (cost.ceil() as Money).min(budget)))

@@ -14,6 +14,7 @@ pub struct WorldConfig {
     pub initial_money: InitialMoney,
     pub initial_goods: InitialGoods,
     pub talent: Talent,
+    pub ambition: Ambition,
     pub goods: PerGood<GoodConfig>,
     pub production: Production,
     pub consumption: Consumption,
@@ -32,6 +33,7 @@ pub struct Switches {
     pub subsistence: bool,
     pub tool_wear: bool,
     pub saving: bool,
+    pub desired_income: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -52,6 +54,23 @@ pub struct Talent {
     pub mean: f64,
     pub deviation: f64,
     pub min: f64,
+}
+
+/// Амбициозность (от 0 до 1, колоколообразное распределение) и желаемый доход.
+/// Цели измеряются в стоимости дневной еды.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ambition {
+    pub mean: f64,
+    pub deviation: f64,
+    /// Цель на старте, наименьшая цель и потолок самого скромного бота.
+    pub modest_goal: f64,
+    /// Потолок самого амбициозного.
+    pub top_goal: f64,
+    /// Рост цели за удачный месяц у самого амбициозного.
+    pub growth: f64,
+    /// Снижение цели за неудачный месяц.
+    pub decline: f64,
 }
 
 /// Значение для каждого товара.
@@ -182,19 +201,58 @@ pub struct Market {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pricing {
-    /// Продавец держит запас на столько дней своего выпуска: меньше – цена растёт, больше – падает.
-    pub target_stock_days: f64,
-    /// Наибольшее изменение цены за день.
+    pub rule: PriceRule,
+    /// Наибольшее изменение цены за один пересмотр.
     pub max_step: f64,
-    /// Скорость реакции у каждого бота своя, равномерно между границами.
-    pub min_speed: f64,
-    pub max_speed: f64,
     /// После стольких дней без единой продажи можно продавать ниже себестоимости.
     pub stale_days: u32,
     /// То же, если денег меньше, чем на столько дней еды.
     pub food_reserve_days: f64,
     /// За сколько дней усредняется доход.
     pub income_days: u32,
+    pub search: SearchPricing,
+    pub stock: StockPricing,
+}
+
+/// Как продавец меняет цену.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PriceRule {
+    /// Ищет выгодную цену по продажам, выручке и ценам конкурентов.
+    Search,
+    /// Старое правило: каждый день по остатку на складе.
+    Stock,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchPricing {
+    /// Раз в сколько дней продавец пересматривает цену.
+    pub review_days: PerGood<u32>,
+    /// Какую долю возможного выпуска продавец считает обычными продажами.
+    pub usual_sales: f64,
+    /// Случайный разброс продаж n единиц – `noise * sqrt(n)`. В его пределах продажи считаются обычными.
+    pub noise: f64,
+    /// Пока обычные продажи за срок меньше стольких единиц, судить о цене рано.
+    pub min_sales: f64,
+    /// Изменение цены, когда товар берут хорошо или плохо.
+    pub step: f64,
+    /// Проба, когда продажи обычные, а желаемый доход не достигнут.
+    pub probe_step: f64,
+    /// Какая часть разницы с конкурентами добавляется к шагу.
+    pub rivals_pull: f64,
+    /// Цены скольких случайных конкурентов видит продавец.
+    pub rivals: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StockPricing {
+    /// Продавец держит запас на столько дней своего выпуска: меньше – цена растёт, больше – падает.
+    pub target_stock_days: f64,
+    /// Скорость реакции у каждого бота своя, равномерно между границами.
+    pub min_speed: f64,
+    pub max_speed: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -206,6 +264,8 @@ pub struct Career {
     pub full_gain: f64,
     /// Вклад трудностей в давление.
     pub trouble_weight: f64,
+    /// Вклад нехватки до желаемого дохода в давление.
+    pub goal_weight: f64,
     /// Наибольшая вероятность перехода за месяц.
     pub max_chance: f64,
     pub training_days: u32,
@@ -247,6 +307,13 @@ impl WorldConfig {
         check("talent.min", self.talent.min, 0.01, MAX_TALENT)?;
         check("talent.mean", self.talent.mean, self.talent.min, MAX_TALENT)?;
         check("talent.deviation", self.talent.deviation, 0.0, MAX_TALENT)?;
+        let ambition = &self.ambition;
+        check("ambition.mean", ambition.mean, 0.0, 1.0)?;
+        check("ambition.deviation", ambition.deviation, 0.0, 1.0)?;
+        check("ambition.modest_goal", ambition.modest_goal, TINY, 1000.0)?;
+        check("ambition.top_goal", ambition.top_goal, ambition.modest_goal, 1000.0)?;
+        check("ambition.growth", ambition.growth, 0.0, 1.0)?;
+        check("ambition.decline", ambition.decline, 0.0, 1.0)?;
         for good in Good::ALL {
             let key = good.key();
             check(&format!("initial_goods.{key}"), *self.initial_goods.get(good), 0.0, MAX_UNITS)?;
@@ -301,19 +368,33 @@ impl WorldConfig {
         check("market.tool_payback_days", market.tool_payback_days, 0.0, MAX_DAYS)?;
 
         let pricing = &self.pricing;
-        let max_target = production.max_stock_days;
-        check("pricing.target_stock_days", pricing.target_stock_days, TINY, max_target)?;
         check("pricing.max_step", pricing.max_step, 0.0, 0.5)?;
-        check("pricing.min_speed", pricing.min_speed, 0.0, 1.0)?;
-        check("pricing.max_speed", pricing.max_speed, pricing.min_speed, 1.0)?;
         check("pricing.stale_days", pricing.stale_days, 1, MAX_DAYS as u32)?;
         check("pricing.food_reserve_days", pricing.food_reserve_days, 0.0, MAX_DAYS)?;
         check("pricing.income_days", pricing.income_days, 1, MAX_DAYS as u32)?;
+        let search = &pricing.search;
+        for good in Good::ALL {
+            let name = format!("pricing.search.review_days.{}", good.key());
+            check(&name, *search.review_days.get(good), 1, MAX_DAYS as u32)?;
+        }
+        check("pricing.search.usual_sales", search.usual_sales, TINY, 1.0)?;
+        check("pricing.search.noise", search.noise, 0.0, 10.0)?;
+        check("pricing.search.min_sales", search.min_sales, 0.0, MAX_UNITS)?;
+        check("pricing.search.step", search.step, 0.0, 0.5)?;
+        check("pricing.search.probe_step", search.probe_step, 0.0, 0.5)?;
+        check("pricing.search.rivals_pull", search.rivals_pull, 0.0, 1.0)?;
+        check("pricing.search.rivals", search.rivals, 0, 100)?;
+        let stock = &pricing.stock;
+        let max_target = production.max_stock_days;
+        check("pricing.stock.target_stock_days", stock.target_stock_days, TINY, max_target)?;
+        check("pricing.stock.min_speed", stock.min_speed, 0.0, 1.0)?;
+        check("pricing.stock.max_speed", stock.max_speed, stock.min_speed, 1.0)?;
 
         let career = &self.career;
         check("career.min_gain", career.min_gain, 0.0, 100.0)?;
         check("career.full_gain", career.full_gain, TINY, 100.0)?;
         check("career.trouble_weight", career.trouble_weight, 0.0, 1.0)?;
+        check("career.goal_weight", career.goal_weight, 0.0, 1.0)?;
         check("career.max_chance", career.max_chance, 0.0, 1.0)?;
         check("career.training_days", career.training_days, 1, MAX_DAYS as u32)?;
         check("career.empty_income_factor", career.empty_income_factor, 1.0, 100.0)?;

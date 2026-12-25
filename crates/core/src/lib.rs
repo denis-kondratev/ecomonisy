@@ -5,6 +5,7 @@ mod budget;
 mod career;
 pub mod config;
 pub mod error;
+mod goals;
 pub mod goods;
 pub mod ledger;
 mod market;
@@ -13,6 +14,7 @@ mod needs;
 mod pricing;
 mod production;
 pub mod rng;
+mod search;
 pub mod stats;
 pub mod world;
 

@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::budget::Savings;
 use crate::needs::NEEDS;
 use crate::rng::{Purpose, Rng};
-use crate::{AccountId, DAYS_PER_MONTH, Good, WorldConfig};
+use crate::search::PriceSearch;
+use crate::{AccountId, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, WorldConfig};
 
 /// Данные ботов лежат в отдельных массивах, индекс – номер бота.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -22,8 +23,11 @@ pub(crate) struct Bots {
     pub sold_today: [Vec<bool>; Good::COUNT],
     /// Сколько дней подряд товар лежит без единой продажи: `unsold_days[товар][бот]`.
     pub unsold_days: [Vec<u32>; Good::COUNT],
-    /// Насколько быстро бот меняет цену.
+    /// Насколько быстро бот меняет цену по старому правилу.
     pub price_speed: Vec<f64>,
+    /// Сдвиг, из-за которого продавцы пересматривают цены в разные дни.
+    pub price_day: Vec<u32>,
+    pub price_search: Vec<PriceSearch>,
     /// Выручка и свой товар, взятый себе, минус износ инструментов.
     pub income_today: Vec<f64>,
     /// Средний дневной доход за последнее время.
@@ -32,6 +36,10 @@ pub(crate) struct Bots {
     pub work_days: Vec<u32>,
     /// Решимость от 0 до 1: насколько охотно бот меняет профессию.
     pub resolve: Vec<f64>,
+    /// Амбициозность от 0 до 1: как быстро и до какого предела растёт желаемый доход.
+    pub ambition: Vec<f64>,
+    /// Желаемый доход в день, в стоимостях дневной еды.
+    pub goal: Vec<f64>,
     /// День месяца, когда бот пересматривает цель накоплений и профессию.
     pub review_day: Vec<u32>,
     /// Сколько дней осталось учиться новой профессии.
@@ -56,10 +64,14 @@ impl Bots {
             sold_today: std::array::from_fn(|_| vec![false; count]),
             unsold_days: std::array::from_fn(|_| vec![0; count]),
             price_speed: Vec::with_capacity(count),
+            price_day: Vec::with_capacity(count),
+            price_search: vec![PriceSearch::default(); count],
             income_today: vec![0.0; count],
             income: vec![0.0; count],
             work_days: vec![0; count],
             resolve: Vec::with_capacity(count),
+            ambition: Vec::with_capacity(count),
+            goal: vec![config.ambition.modest_goal; count],
             review_day: Vec::with_capacity(count),
             training_left: vec![0; count],
             career_changes: vec![0; count],
@@ -78,10 +90,14 @@ impl Bots {
             }
 
             let draw = Rng::new(seed, 0, bot, Purpose::PriceSpeed).uniform();
-            let pricing = &config.pricing;
-            bots.price_speed.push(pricing.min_speed + draw * (pricing.max_speed - pricing.min_speed));
+            let stock = &config.pricing.stock;
+            bots.price_speed.push(stock.min_speed + draw * (stock.max_speed - stock.min_speed));
+            let day = Rng::new(seed, 0, bot, Purpose::PriceDay).below(DAYS_PER_YEAR as usize);
+            bots.price_day.push(day as u32);
 
             bots.resolve.push(Rng::new(seed, 0, bot, Purpose::Resolve).uniform());
+            let shift = Rng::new(seed, 0, bot, Purpose::Ambition).normal() * config.ambition.deviation;
+            bots.ambition.push((config.ambition.mean + shift).clamp(0.0, 1.0));
             let day = Rng::new(seed, 0, bot, Purpose::CareerDay).below(DAYS_PER_MONTH as usize);
             bots.review_day.push(day as u32);
         }

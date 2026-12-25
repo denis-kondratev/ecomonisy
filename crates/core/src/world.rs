@@ -68,6 +68,7 @@ impl World {
         self.update_prices(&earnings);
         self.continue_training();
         self.reconsider_professions(&earnings)?;
+        self.review_goals();
         self.record_day();
         self.ledger.verify()?;
         self.goods.verify()?;
@@ -124,7 +125,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::default_config;
+    use crate::config::{PriceRule, default_config};
     use crate::goods::UNIT;
 
     /// Производство → рынок → потребление → пересмотр цен: еда, сделанная сегодня,
@@ -132,6 +133,8 @@ mod tests {
     #[test]
     fn day_goes_from_production_to_market_to_consumption() {
         let mut world = World::new(default_config()).unwrap();
+        // По этому правилу цену меняют в первый же день.
+        world.config.pricing.rule = PriceRule::Stock;
         world.goods = Goods::new(world.bots.len(), [0, 0, 8 * UNIT]);
         world.bots.satisfaction[Good::Food as usize].fill(0.0);
         world.step().unwrap();

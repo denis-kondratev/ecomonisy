@@ -15,6 +15,7 @@
 import argparse
 import csv
 import hashlib
+import json
 import math
 import re
 import statistics
@@ -67,7 +68,8 @@ def to_toml(table, prefix=""):
     plain = [(k, v) for k, v in table.items() if not isinstance(v, dict)]
     lines = [f"[{prefix[:-1]}]"] if prefix else []
     for key, value in plain:
-        lines.append(f"{key} = {str(value).lower() if isinstance(value, bool) else value}")
+        # Логические значения, строки, числа и пустые списки в JSON и TOML пишутся одинаково.
+        lines.append(f"{key} = {json.dumps(value)}")
     for key, value in table.items():
         if isinstance(value, dict):
             lines.append(to_toml(value, f"{prefix}{key}."))

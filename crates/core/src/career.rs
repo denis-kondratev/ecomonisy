@@ -3,6 +3,7 @@
 use crate::budget::Savings;
 use crate::pricing::Earnings;
 use crate::rng::Purpose;
+use crate::search::PriceSearch;
 use crate::{DAYS_PER_MONTH, Good, SimError, World};
 
 impl World {
@@ -24,6 +25,11 @@ impl World {
         }
     }
 
+    /// Месячный день решений. Новичок сначала отработает месяц: до этого ему не с чем сравнивать.
+    pub(crate) fn is_decision_day(&self, bot: usize) -> bool {
+        self.is_review_day(bot) && !self.is_training(bot) && self.bots.work_days[bot] >= DAYS_PER_MONTH
+    }
+
     /// Раз в месяц, в свой день, бот решает, не сменить ли профессию.
     pub(crate) fn reconsider_professions(
         &mut self,
@@ -33,9 +39,7 @@ impl World {
             return Ok(());
         }
         for bot in 0..self.bots.len() {
-            // Новичок сначала отработает месяц: до этого ему не с чем сравнивать.
-            if !self.is_review_day(bot) || self.is_training(bot) || self.bots.work_days[bot] < DAYS_PER_MONTH
-            {
+            if !self.is_decision_day(bot) {
                 continue;
             }
             let (profession, income) = self.best_alternative(bot, earnings);
@@ -58,6 +62,7 @@ impl World {
         bots.career_changes[bot] += 1;
         bots.work_days[bot] = 0;
         bots.income[bot] = 0.0;
+        bots.price_search[bot] = PriceSearch::default();
         // Во время учёбы инструменты не нужны, а потом расчёт будет другим.
         bots.tool_savings[bot] = Savings::default();
         self.record_career_change(bot);
@@ -82,8 +87,12 @@ impl World {
             .expect("профессий больше одной")
     }
 
-    /// Вероятность перехода растёт с решимостью, выгодой и трудностями.
+    /// Вероятность перехода растёт с решимостью, выгодой, трудностями и нехваткой до желаемого дохода.
+    /// Довольный бот от добра добра не ищет.
     fn change_chance(&self, bot: usize, expected_income: f64) -> f64 {
+        if self.is_content(bot) {
+            return 0.0;
+        }
         let career = &self.config.career;
         let income = self.bots.income[bot];
         let gain = if expected_income <= 0.0 {
@@ -96,7 +105,9 @@ impl World {
         if gain <= career.min_gain {
             return 0.0;
         }
-        let pressure = gain / career.full_gain + career.trouble_weight * self.trouble(bot);
+        let pressure = gain / career.full_gain
+            + career.trouble_weight * self.trouble(bot)
+            + career.goal_weight * self.shortfall(bot);
         career.max_chance * self.bots.resolve[bot] * pressure.min(1.0)
     }
 
@@ -217,6 +228,48 @@ mod tests {
         assert!(world.change_chance(0, 130.0) > base);
         world.bots.income[0] = 0.0;
         assert_eq!(world.change_chance(0, 1.0), world.config.career.max_chance);
+    }
+
+    /// Довольный от добра добра не ищет, а чем дальше до цели, тем охотнее бот уходит.
+    #[test]
+    fn content_bots_stay_and_shortfall_pushes() {
+        let mut world = world(1);
+        world.bots.resolve[0] = 1.0;
+        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.market_price[Good::Food as usize] = 100.0;
+        world.bots.income[0] = 200.0;
+        let mut chance = |goal: f64| {
+            world.bots.goal[0] = goal;
+            world.change_chance(0, 280.0)
+        };
+        assert_eq!(chance(2.0), 0.0);
+        assert!(chance(2.1) > 0.0);
+        assert!(chance(4.0) > chance(2.1));
+
+        world.bots.goal[0] = 2.0;
+        world.config.switches.desired_income = false;
+        assert!(world.change_chance(0, 280.0) > 0.0);
+    }
+
+    /// То же в живом мире: скромные довольны чаще и поэтому меняют профессию реже амбициозных.
+    #[test]
+    fn modest_bots_change_less_often() {
+        let (mut modest, mut ambitious) = ((0, 0), (0, 0));
+        for seed in 1..4 {
+            let mut world = world(seed);
+            live(&mut world, 1080);
+            for bot in 0..world.bots.len() {
+                let group = match world.bots.ambition[bot] {
+                    a if a < 0.3 => &mut modest,
+                    a if a >= 0.7 => &mut ambitious,
+                    _ => continue,
+                };
+                group.0 += world.bots.career_changes[bot];
+                group.1 += 1;
+            }
+        }
+        let rate = |group: (u32, u32)| f64::from(group.0) / f64::from(group.1);
+        assert!(rate(ambitious) > 1.05 * rate(modest), "{} и {}", rate(ambitious), rate(modest));
     }
 
     #[test]
