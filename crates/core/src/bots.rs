@@ -4,6 +4,7 @@ use crate::budget::Savings;
 use crate::needs::Need;
 use crate::rng::{Purpose, Rng};
 use crate::search::PriceSearch;
+use crate::social::acquaint;
 use crate::{AccountId, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, WorldConfig};
 
 /// Данные ботов лежат в отдельных массивах, индекс – номер бота.
@@ -38,6 +39,12 @@ pub(crate) struct Bots {
     pub resolve: Vec<f64>,
     /// Амбициозность от 0 до 1: как быстро и до какого предела растёт желаемый доход.
     pub ambition: Vec<f64>,
+    /// Завистливость от 0 до 1: насколько бот хочет не отстать от знакомых.
+    pub envy: Vec<f64>,
+    /// Знакомые каждого бота. Связи взаимные и постоянные.
+    pub friends: Vec<Vec<u32>>,
+    /// Готов ли бот к телефону. Однажды решившись, он больше не сомневается.
+    pub phone_ready: Vec<bool>,
     /// Желаемый доход в день, в стоимостях дневной еды.
     pub goal: Vec<f64>,
     /// День месяца, когда бот пересматривает цель накоплений и профессию.
@@ -75,6 +82,9 @@ impl Bots {
             work_days: vec![0; count],
             resolve: Vec::with_capacity(count),
             ambition: Vec::with_capacity(count),
+            envy: Vec::with_capacity(count),
+            friends: acquaint(config),
+            phone_ready: vec![false; count],
             goal: vec![config.ambition.modest_goal; count],
             review_day: Vec::with_capacity(count),
             training_left: vec![0; count],
@@ -104,6 +114,7 @@ impl Bots {
             bots.resolve.push(Rng::new(seed, 0, bot, Purpose::Resolve).uniform());
             let shift = Rng::new(seed, 0, bot, Purpose::Ambition).normal() * config.ambition.deviation;
             bots.ambition.push((config.ambition.mean + shift).clamp(0.0, 1.0));
+            bots.envy.push(Rng::new(seed, 0, bot, Purpose::Envy).uniform());
             let day = Rng::new(seed, 0, bot, Purpose::CareerDay).below(DAYS_PER_MONTH as usize);
             bots.review_day.push(day as u32);
         }

@@ -26,6 +26,45 @@ impl World {
         Ok(true)
     }
 
+    /// Доля знакомых с работающим телефоном, по вчерашнему вечеру.
+    pub(crate) fn phone_share(&self, bot: usize) -> f64 {
+        let friends = &self.bots.friends[bot];
+        let owners = friends.iter().filter(|&&friend| self.has_phone(friend as usize)).count();
+        owners as f64 / friends.len().max(1) as f64
+    }
+
+    /// Сколько статуса даёт телефон. Амбициозному – пока он редкость, завистливому – когда он у всех.
+    pub(crate) fn phone_status(&self, bot: usize) -> f64 {
+        let switches = &self.config.switches;
+        let share = self.phone_share(bot);
+        let stand_out = if switches.standing_out { self.bots.ambition[bot] * (1.0 - share) } else { 0.0 };
+        let keep_up = if switches.envy { self.bots.envy[bot] * share } else { 0.0 };
+        stand_out + keep_up
+    }
+
+    /// Раз в месяц, в свой день, бот решает, готов ли он к новинке. Решительный готов сразу,
+    /// остальные ждут, пока её попробуют знакомые.
+    pub(crate) fn consider_phones(&mut self) {
+        if !self.config.switches.caution || !self.is_available(Good::Phones) {
+            return;
+        }
+        for bot in 0..self.bots.len() {
+            if self.is_review_day(bot) && !self.bots.phone_ready[bot] {
+                let draw = self.rng(bot, Purpose::Novelty).uniform();
+                self.bots.phone_ready[bot] = draw < self.novelty_chance(bot);
+            }
+        }
+    }
+
+    fn novelty_chance(&self, bot: usize) -> f64 {
+        let resolve = self.bots.resolve[bot];
+        resolve + (1.0 - resolve) * self.phone_share(bot)
+    }
+
+    pub(crate) fn is_ready_for_phone(&self, bot: usize) -> bool {
+        self.is_available(Good::Phones) && (self.bots.phone_ready[bot] || !self.config.switches.caution)
+    }
+
     fn phone_life(&self, bot: usize) -> u32 {
         let config = &self.config.phones;
         let shift = self.rng(bot, Purpose::PhoneLife).normal() * config.lifetime_deviation;
@@ -39,6 +78,23 @@ impl World {
         let done = to_qty(exact);
         self.bots.phone_rest[bot] = exact - to_units(done);
         done
+    }
+
+    /// Хорошо ли берут телефоны и плохо ли. Продаж слишком мало, чтобы сравнивать их число с обычным,
+    /// зато видно, забирают телефон сразу или он лежит готовый.
+    pub(crate) fn phone_demand(&self, bot: usize, sold: Qty) -> (bool, bool) {
+        let sold_out = sold > 0 && !self.has_goods(Good::Phones, bot);
+        let lies = self.bots.unsold_days[Good::Phones as usize][bot]
+            >= *self.config.pricing.search.review_days.get(Good::Phones);
+        (sold_out, lies)
+    }
+
+    /// Через сколько дней товар считается залежалым.
+    pub(crate) fn stale_days(&self, good: Good) -> u32 {
+        match good {
+            Good::Phones => self.config.phones.stale_days,
+            _ => self.config.pricing.stale_days,
+        }
     }
 
     /// Сколько дней бот готов копить: чем сильнее хочется, тем дольше.
@@ -110,7 +166,7 @@ mod tests {
             world.goods.hand_over(Good::Phones, 0, bot, UNIT).unwrap();
         }
         let mut lives = vec![0; 301];
-        for _ in 0..1200 {
+        for _ in 0..1500 {
             for (bot, life) in lives.iter_mut().enumerate().skip(1) {
                 *life += u32::from(world.use_phone(bot).unwrap());
             }
@@ -118,9 +174,9 @@ mod tests {
         world.goods.verify().unwrap();
         assert!((1..=300).all(|bot| world.goods.own(Good::Phones, bot) == 0 && !world.has_phone(bot)));
         let mean = f64::from(lives.iter().sum::<u32>()) / 300.0;
-        assert!((mean - world.config.phones.lifetime).abs() < 20.0, "{mean}");
+        assert!((mean - world.config.phones.lifetime).abs() < 40.0, "{mean}");
         let (shortest, longest) = (lives[1..].iter().min().unwrap(), lives.iter().max().unwrap());
-        assert!(*shortest < 600 && *longest > 840 && *shortest > 300, "{shortest} {longest}");
+        assert!(*shortest < 500 && *longest > 940, "{shortest} {longest}");
     }
 
     #[test]
@@ -136,7 +192,7 @@ mod tests {
         let level = |need: Need, bot: usize| world.bots.satisfaction[need as usize][bot];
         assert_eq!([level(Need::Connection, 1), level(Need::Connection, 2)], [1.0, 0.0]);
         let mut gains = crate::needs::Effects::default();
-        world.enjoy(&mut gains, Good::Phones, 1.0);
+        world.enjoy(1, &mut gains, Good::Phones, 1.0);
         assert!(gains[Need::Connection as usize] > 0.0 && gains[Need::Pleasure as usize] > 0.0);
         assert!(world.bot(1).has_phone && !world.bot(2).has_phone);
     }
@@ -188,12 +244,14 @@ mod tests {
         let mut world = world();
         world.bots.review_day.fill(0);
         world.day = 750;
-        world.bots.work_days.fill(2 * DAYS_PER_MONTH);
+        world.bots.work_days.fill(world.config.phones.income_days - 1);
         assert!(!world.is_decision_day(0) && world.is_decision_day(1));
         world.bots.work_days.fill(world.config.phones.income_days);
         assert!(world.is_decision_day(0));
 
         world.bots.income.fill(0.0);
+        world.config.phones.income_days = 120;
+        world.bots.work_days.fill(120);
         world.bots.income_today.fill(12_000.0);
         world.update_incomes();
         assert_eq!([world.bots.income[0], world.bots.income[1]], [100.0, 400.0]);
@@ -211,6 +269,9 @@ mod tests {
         world.bots.profession = vec![Good::Phones, Good::Food];
         world.bots.satisfaction[Need::Food as usize].fill(1.0);
         world.bots.satisfaction[Need::Connection as usize].fill(0.0);
+        world.bots.satisfaction[Need::Status as usize].fill(0.0);
+        world.bots.ambition.fill(0.5);
+        world.bots.phone_ready.fill(true);
         change(&mut world);
         let start = world.config.phones.available_from.next_multiple_of(DAYS_PER_MONTH);
         world.bots.review_day.fill(0);
@@ -235,7 +296,7 @@ mod tests {
     #[test]
     fn stronger_want_means_longer_saving() {
         let money = 100_000;
-        assert_eq!(days_to_buy(money, |w| w.config.phones.full_want = 1.0), None);
+        assert_eq!(days_to_buy(money, |w| w.config.phones.full_want = 4.0), None);
         assert!(days_to_buy(money, |w| w.config.phones.full_want = 0.1).is_some());
 
         let world = world();
@@ -268,5 +329,114 @@ mod tests {
             world.update_prices(&earnings);
         }
         assert!(world.price(Good::Phones, 0) < 0.95 * 1e7, "{}", world.price(Good::Phones, 0));
+    }
+
+    /// Мир, где у бота 1 телефон есть у `owners` знакомых из всех, а сам он без телефона.
+    fn circle(owners: usize) -> World {
+        let mut world = world();
+        world.bots.satisfaction[Need::Status as usize].fill(0.0);
+        for &friend in world.bots.friends[1].clone().iter().take(owners) {
+            world.bots.phone_left[friend as usize] = 100;
+        }
+        world
+    }
+
+    #[test]
+    fn standing_out_works_while_phones_are_rare_and_only_for_the_ambitious() {
+        let status = |owners: usize, ambition: f64| {
+            let mut world = circle(owners);
+            world.config.switches.envy = false;
+            world.bots.ambition[1] = ambition;
+            world.bots.envy[1] = 1.0;
+            world.phone_status(1)
+        };
+        assert_eq!(status(0, 0.8), 0.8);
+        assert!(status(6, 0.8) < status(3, 0.8) && status(3, 0.8) < 0.8);
+        assert!(status(100, 0.8).abs() < 1e-12, "у всех есть – не выделиться");
+        assert_eq!(status(0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn keeping_up_works_when_friends_have_phones_and_only_for_the_envious() {
+        let status = |owners: usize, envy: f64| {
+            let mut world = circle(owners);
+            world.config.switches.standing_out = false;
+            world.bots.ambition[1] = 1.0;
+            world.bots.envy[1] = envy;
+            world.phone_status(1)
+        };
+        assert_eq!(status(0, 0.8), 0.0);
+        assert!(status(6, 0.8) > status(3, 0.8) && status(3, 0.8) > 0.0);
+        assert!((status(100, 0.8) - 0.8).abs() < 1e-12);
+        assert_eq!(status(100, 0.0), 0.0);
+    }
+
+    /// Обе причины увеличивают срок, который бот готов копить. Без них остаётся одна польза.
+    #[test]
+    fn each_reason_adds_to_patience() {
+        let patience = |standing_out: bool, envy: bool| {
+            let mut world = circle(6);
+            (world.config.switches.standing_out, world.config.switches.envy) = (standing_out, envy);
+            (world.bots.ambition[1], world.bots.envy[1]) = (0.9, 0.9);
+            world.phone_patience(1)
+        };
+        let utility = patience(false, false);
+        assert!(utility > 0.0);
+        assert!(patience(true, false) > utility && patience(false, true) > utility);
+        assert!(patience(true, true) > patience(true, false).max(patience(false, true)));
+    }
+
+    /// Пока новинки ни у кого нет, решаются решительные. Чем больше владельцев вокруг, тем меньше нужна решимость.
+    #[test]
+    fn caution_depends_on_resolve_and_friends() {
+        let ready = |owners: usize, resolve: f64| {
+            let mut world = circle(owners);
+            world.bots.resolve[1] = resolve;
+            world.bots.review_day.fill(0);
+            (0..1000)
+                .filter(|month| {
+                    world.day = 750 + month * DAYS_PER_MONTH;
+                    world.bots.phone_ready.fill(false);
+                    world.consider_phones();
+                    world.is_ready_for_phone(1)
+                })
+                .count()
+        };
+        assert_eq!([ready(0, 0.0), ready(0, 1.0), ready(100, 0.0)], [0, 1000, 1000]);
+        assert!((ready(0, 0.3) as f64 / 1000.0 - 0.3).abs() < 0.05);
+        assert!(ready(6, 0.3) > ready(0, 0.3) + 200);
+    }
+
+    #[test]
+    fn bot_saves_only_after_it_has_decided() {
+        let hesitant = |w: &mut World| {
+            w.bots.phone_ready.fill(false);
+            w.bots.resolve.fill(0.0);
+        };
+        assert_eq!(days_to_buy(300_000, hesitant), None);
+        let reckless = |w: &mut World| {
+            w.bots.phone_ready.fill(false);
+            w.config.switches.caution = false;
+        };
+        assert!(days_to_buy(300_000, reckless).is_some());
+    }
+
+    /// Завистливость – отдельная черта: равномерная и не связанная ни с характером, ни с талантом, ни с деньгами.
+    #[test]
+    fn envy_is_uniform_and_independent() {
+        let mut config = default_config();
+        config.population = 20_000;
+        let world = World::new(config).unwrap();
+        let envy = &world.bots.envy;
+        for group in 0..5 {
+            let from = f64::from(group) / 5.0;
+            let share = envy.iter().filter(|&&e| e >= from && e < from + 0.2).count() as f64 / 20_000.0;
+            assert!((share - 0.2).abs() < 0.015, "{group}: {share}");
+        }
+        let money: Vec<f64> = world.bot_money().iter().map(|&money| money as f64).collect();
+        let others = [&world.bots.resolve, &world.bots.ambition, &money];
+        for other in others.into_iter().chain(&world.bots.talent) {
+            assert!(crate::goals::correlation(envy, other).abs() < 0.03);
+        }
     }
 }

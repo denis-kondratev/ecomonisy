@@ -112,7 +112,7 @@ impl World {
         let food_budget = pricing.food_reserve_days
             * self.config.consumption.food_per_day
             * self.market_price[Good::Food as usize];
-        let lies_stale = self.bots.unsold_days[good as usize][bot] >= pricing.stale_days;
+        let lies_stale = self.bots.unsold_days[good as usize][bot] >= self.stale_days(good);
         // Услуга не залёживается: завтра продаются уже другие места.
         (lies_stale && !good.is_service()) || (self.money(bot) as f64) < food_budget
     }

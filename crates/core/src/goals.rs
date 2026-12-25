@@ -51,6 +51,16 @@ impl World {
 }
 
 #[cfg(test)]
+pub(crate) fn correlation(a: &[f64], b: &[f64]) -> f64 {
+    let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
+    let (mean_a, mean_b) = (mean(a), mean(b));
+    let product = |x: &[f64], mx: f64, y: &[f64], my: f64| -> f64 {
+        x.iter().zip(y).map(|(x, y)| (x - mx) * (y - my)).sum()
+    };
+    product(a, mean_a, b, mean_b) / (product(a, mean_a, a, mean_a) * product(b, mean_b, b, mean_b)).sqrt()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::DAYS_PER_MONTH;
@@ -160,14 +170,5 @@ mod tests {
             // У 20 тысяч ботов случайная корреляция – около 0,007.
             assert!(correlation(ambition, other).abs() < 0.03);
         }
-    }
-
-    fn correlation(a: &[f64], b: &[f64]) -> f64 {
-        let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
-        let (mean_a, mean_b) = (mean(a), mean(b));
-        let product = |x: &[f64], mx: f64, y: &[f64], my: f64| -> f64 {
-            x.iter().zip(y).map(|(x, y)| (x - mx) * (y - my)).sum()
-        };
-        product(a, mean_a, b, mean_b) / (product(a, mean_a, a, mean_a) * product(b, mean_b, b, mean_b)).sqrt()
     }
 }

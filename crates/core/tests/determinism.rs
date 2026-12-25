@@ -69,6 +69,9 @@ fn stage_one_world_is_unchanged() {
     let mut config = default_world().config().clone();
     config.switches.entertainment = false;
     config.switches.phones = false;
+    config.switches.standing_out = false;
+    config.switches.envy = false;
+    config.switches.caution = false;
     let mut world = World::new(config).unwrap();
     let mut hash = 0xCBF2_9CE4_8422_2325u64;
     let mut add = |value: u64| hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01B3);

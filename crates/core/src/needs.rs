@@ -11,11 +11,13 @@ pub(crate) enum Need {
     /// Связь с другими.
     Connection,
     Pleasure,
+    Status,
 }
 
 impl Need {
-    pub const COUNT: usize = 4;
-    pub const ALL: [Self; Self::COUNT] = [Self::Food, Self::Clothes, Self::Connection, Self::Pleasure];
+    pub const COUNT: usize = 5;
+    pub const ALL: [Self; Self::COUNT] =
+        [Self::Food, Self::Clothes, Self::Connection, Self::Pleasure, Self::Status];
 }
 
 /// Прирост удовлетворённости по каждой потребности. Одна вещь может закрывать несколько.
@@ -51,7 +53,7 @@ impl World {
             Good::Clothes => to_qty(consumption.wardrobe),
             Good::Tools => 0,
             Good::Shows => to_qty(f64::from(u8::from(self.wants_show(bot)))),
-            Good::Phones => to_qty(f64::from(u8::from(self.is_available(good)))),
+            Good::Phones => to_qty(f64::from(u8::from(self.is_ready_for_phone(bot)))),
         };
         (target - self.goods.own(good, bot)).max(0)
     }
@@ -86,19 +88,19 @@ impl World {
             let mut gains = Effects::default();
             let eaten = self.goods.own(Good::Food, bot).min(daily_food);
             self.goods.consume(Good::Food, bot, eaten)?;
-            self.enjoy(&mut gains, Good::Food, eaten as f64 / daily_food as f64);
+            self.enjoy(bot, &mut gains, Good::Food, eaten as f64 / daily_food as f64);
 
             let clothes = self.goods.own(Good::Clothes, bot);
-            self.enjoy(&mut gains, Good::Clothes, (clothes as f64 / wardrobe as f64).min(1.0));
+            self.enjoy(bot, &mut gains, Good::Clothes, (clothes as f64 / wardrobe as f64).min(1.0));
             let worn = ((clothes as f64 * consumption.clothes_wear).ceil() as Qty).min(clothes);
             self.goods.wear(Good::Clothes, bot, worn)?;
 
             // Билет действует в день покупки.
             let tickets = self.goods.own(Good::Shows, bot);
             self.goods.consume(Good::Shows, bot, tickets)?;
-            self.enjoy(&mut gains, Good::Shows, to_units(tickets));
+            self.enjoy(bot, &mut gains, Good::Shows, to_units(tickets));
             if self.use_phone(bot)? {
-                self.enjoy(&mut gains, Good::Phones, 1.0);
+                self.enjoy(bot, &mut gains, Good::Phones, 1.0);
             }
             self.satisfy(bot, &gains);
         }
@@ -114,8 +116,8 @@ impl World {
         Ok(())
     }
 
-    /// Что даёт дневная норма товара. Инструменты потребностей не закрывают.
-    pub(crate) fn effects(&self, good: Good) -> Effects {
+    /// Что даёт боту дневная норма товара. Инструменты потребностей не закрывают.
+    pub(crate) fn effects(&self, good: Good, bot: usize) -> Effects {
         let needs = &self.config.needs;
         let mut effects = Effects::default();
         match good {
@@ -126,14 +128,15 @@ impl World {
             Good::Phones => {
                 effects[Need::Connection as usize] = needs.connection.effect;
                 effects[Need::Pleasure as usize] = self.config.phones.pleasure;
+                effects[Need::Status as usize] = needs.status.effect * self.phone_status(bot);
             }
         }
         effects
     }
 
     /// Добавляет пользу от сегодняшнего потребления. `share` – доля от дневной нормы.
-    pub(crate) fn enjoy(&self, gains: &mut Effects, good: Good, share: f64) {
-        for (gain, effect) in gains.iter_mut().zip(self.effects(good)) {
+    pub(crate) fn enjoy(&self, bot: usize, gains: &mut Effects, good: Good, share: f64) {
+        for (gain, effect) in gains.iter_mut().zip(self.effects(good, bot)) {
             *gain += effect * share;
         }
     }
@@ -158,7 +161,7 @@ impl World {
             // Телефон служит долго, поэтому за день тратится малая его часть.
             Good::Phones => 1.0 / self.config.phones.lifetime,
         };
-        let effects = self.effects(good);
+        let effects = self.effects(good, bot);
         let used = Need::ALL.into_iter().filter(|&need| effects[need as usize] > 0.0);
         used.map(|need| self.priority(need, bot) * effects[need as usize] / daily_norm).sum()
     }
@@ -167,7 +170,7 @@ impl World {
     fn can_be_satisfied(&self, need: Need) -> bool {
         match need {
             Need::Food | Need::Clothes => true,
-            Need::Connection => self.is_available(Good::Phones),
+            Need::Connection | Need::Status => self.is_available(Good::Phones),
             Need::Pleasure => self.is_available(Good::Shows) || self.is_available(Good::Phones),
         }
     }
@@ -297,10 +300,10 @@ mod tests {
             world.bots.satisfaction[need as usize][0] = 0.5;
         }
         let mut gains = Effects::default();
-        world.enjoy(&mut gains, Good::Food, 0.2);
-        world.enjoy(&mut gains, Good::Food, 0.4);
-        world.enjoy(&mut gains, Good::Clothes, 1.0);
-        world.enjoy(&mut gains, Good::Tools, 1.0);
+        world.enjoy(0, &mut gains, Good::Food, 0.2);
+        world.enjoy(0, &mut gains, Good::Food, 0.4);
+        world.enjoy(0, &mut gains, Good::Clothes, 1.0);
+        world.enjoy(0, &mut gains, Good::Tools, 1.0);
         world.satisfy(0, &gains);
         let needs = &world.config.needs;
         let mut expected = Need::ALL.map(|need| 0.5 - needs.get(need).decay);
@@ -363,7 +366,7 @@ mod tests {
                 visits.push(day);
             }
             let mut gains = Effects::default();
-            world.enjoy(&mut gains, Good::Shows, to_units(ticket));
+            world.enjoy(0, &mut gains, Good::Shows, to_units(ticket));
             gains[Need::Food as usize] = 1.0;
             world.satisfy(1, &gains);
         }

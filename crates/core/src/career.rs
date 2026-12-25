@@ -128,8 +128,9 @@ impl World {
 
     /// Насколько плохи дела, от 0 до 1: товар не продаётся или бот голодает.
     fn trouble(&self, bot: usize) -> f64 {
-        let unsold = self.bots.unsold_days[self.bots.profession[bot] as usize][bot];
-        let stale = f64::from(unsold) / f64::from(self.config.pricing.stale_days);
+        let good = self.bots.profession[bot];
+        let unsold = self.bots.unsold_days[good as usize][bot];
+        let stale = f64::from(unsold) / f64::from(self.stale_days(good));
         stale.min(1.0).max(1.0 - self.satiety(bot))
     }
 }

@@ -19,6 +19,7 @@ pub struct WorldConfig {
     pub goods: PerGood<GoodConfig>,
     pub production: Production,
     pub consumption: Consumption,
+    pub social: Social,
     pub needs: Needs,
     pub phones: Phones,
     pub market: Market,
@@ -38,6 +39,12 @@ pub struct Switches {
     pub desired_income: bool,
     pub entertainment: bool,
     pub phones: bool,
+    /// Желание выделиться тем, чего нет у знакомых.
+    pub standing_out: bool,
+    /// Желание не отстать от знакомых.
+    pub envy: bool,
+    /// Осторожность с новинкой, которой нет у знакомых.
+    pub caution: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -183,6 +190,7 @@ pub struct Needs {
     pub clothes: NeedConfig,
     pub connection: NeedConfig,
     pub pleasure: NeedConfig,
+    pub status: NeedConfig,
 }
 
 impl Needs {
@@ -192,6 +200,7 @@ impl Needs {
             Need::Clothes => &self.clothes,
             Need::Connection => &self.connection,
             Need::Pleasure => &self.pleasure,
+            Need::Status => &self.status,
         }
     }
 }
@@ -207,6 +216,16 @@ pub struct NeedConfig {
     pub effect: f64,
 }
 
+/// Круг общения. Связи взаимные, поэтому у некоторых знакомых чуть меньше.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Social {
+    /// Знакомые рядом на карте.
+    pub near: u32,
+    /// Случайные знакомые далеко.
+    pub far: u32,
+}
+
 /// Телефон: когда появляется, сколько служит и как его делают.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,12 +235,14 @@ pub struct Phones {
     /// Средний срок службы в днях.
     pub lifetime: f64,
     pub lifetime_deviation: f64,
-    /// Удовольствие за день пользования. Связь задана в `needs.connection`.
+    /// Удовольствие за день пользования. Связь и статус заданы в `needs`.
     pub pleasure: f64,
     /// Польза за день, ради которой бот готов копить `market.max_saving_days`. Ради меньшей копит меньше.
     pub full_want: f64,
     /// С таким запасом готовых телефонов мастер не работает.
     pub workshop_stock: f64,
+    /// Через столько дней непроданный телефон считается залежалым. У других товаров – `pricing.stale_days`.
+    pub stale_days: u32,
     /// За сколько дней мастер судит о своём доходе. Телефоны продаются редко, поэтому срок большой.
     pub income_days: u32,
 }
@@ -280,7 +301,7 @@ pub struct SearchPricing {
     /// Случайный разброс продаж n единиц – `noise * sqrt(n)`. В его пределах продажи считаются обычными.
     pub noise: f64,
     /// Пока обычные продажи за срок меньше стольких единиц, судить о цене рано.
-    pub min_sales: PerGood<f64>,
+    pub min_sales: f64,
     /// Изменение цены, когда товар берут хорошо или плохо.
     pub step: f64,
     /// Проба, когда продажи обычные, а желаемый доход не достигнут.
@@ -408,12 +429,15 @@ impl WorldConfig {
             ("clothes", &needs.clothes),
             ("connection", &needs.connection),
             ("pleasure", &needs.pleasure),
+            ("status", &needs.status),
         ] {
             check(&format!("needs.{name}.preference"), need.preference, 0.0, 100.0)?;
             check(&format!("needs.{name}.decay"), need.decay, 0.0, 1.0)?;
             check(&format!("needs.{name}.effect"), need.effect, 0.0, 1.0)?;
         }
 
+        check("social.near", self.social.near, 0, 1000)?;
+        check("social.far", self.social.far, 0, 1000)?;
         let phones = &self.phones;
         check("phones.available_from", phones.available_from, 1, u32::MAX)?;
         check("phones.lifetime", phones.lifetime, 1.0, MAX_DAYS)?;
@@ -421,6 +445,7 @@ impl WorldConfig {
         check("phones.pleasure", phones.pleasure, 0.0, 1.0)?;
         check("phones.full_want", phones.full_want, TINY, 100.0)?;
         check("phones.workshop_stock", phones.workshop_stock, 1.0, MAX_UNITS)?;
+        check("phones.stale_days", phones.stale_days, 1, MAX_DAYS as u32)?;
         check("phones.income_days", phones.income_days, 1, MAX_DAYS as u32)?;
 
         let market = &self.market;
@@ -441,11 +466,10 @@ impl WorldConfig {
         for good in Good::ALL {
             let name = format!("pricing.search.review_days.{}", good.key());
             check(&name, *search.review_days.get(good), 1, MAX_DAYS as u32)?;
-            let name = format!("pricing.search.min_sales.{}", good.key());
-            check(&name, *search.min_sales.get(good), 0.0, MAX_UNITS)?;
         }
         check("pricing.search.usual_sales", search.usual_sales, TINY, 1.0)?;
         check("pricing.search.noise", search.noise, 0.0, 10.0)?;
+        check("pricing.search.min_sales", search.min_sales, 0.0, MAX_UNITS)?;
         check("pricing.search.step", search.step, 0.0, 0.5)?;
         check("pricing.search.probe_step", search.probe_step, 0.0, 0.5)?;
         check("pricing.search.rivals_pull", search.rivals_pull, 0.0, 1.0)?;

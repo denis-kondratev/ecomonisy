@@ -30,6 +30,7 @@ pub struct BotView {
     pub profession: Good,
     pub resolve: f64,
     pub ambition: f64,
+    pub envy: f64,
     pub money: Money,
     pub income_today: f64,
     /// Есть ли работающий телефон.
@@ -73,6 +74,7 @@ impl World {
         self.start_month_if_needed();
         self.produce()?;
         self.take_own_food()?;
+        self.consider_phones();
         self.trade()?;
         self.consume()?;
         self.update_incomes();
@@ -111,10 +113,16 @@ impl World {
             profession: bots.profession[bot],
             resolve: bots.resolve[bot],
             ambition: bots.ambition[bot],
+            envy: bots.envy[bot],
             money: self.money(bot),
             income_today: bots.income_today[bot],
             has_phone: self.has_phone(bot),
         }
+    }
+
+    /// Номера знакомых бота.
+    pub fn friends(&self, bot: usize) -> &[u32] {
+        &self.bots.friends[bot]
     }
 
     pub fn bot_professions(&self) -> &[Good] {
