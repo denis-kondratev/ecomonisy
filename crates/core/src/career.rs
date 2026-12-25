@@ -1,8 +1,9 @@
 //! Смена профессии (раздел 5 описания).
 
+use crate::budget::Savings;
 use crate::pricing::Earnings;
 use crate::rng::Purpose;
-use crate::{DAYS_PER_MONTH, Good, World};
+use crate::{DAYS_PER_MONTH, Good, SimError, World};
 
 impl World {
     /// Учится ли бот новой профессии. Ученик ничего не производит.
@@ -24,34 +25,43 @@ impl World {
     }
 
     /// Раз в месяц, в свой день, бот решает, не сменить ли профессию.
-    pub(crate) fn reconsider_professions(&mut self, earnings: &[Option<Earnings>; Good::COUNT]) {
+    pub(crate) fn reconsider_professions(
+        &mut self,
+        earnings: &[Option<Earnings>; Good::COUNT],
+    ) -> Result<(), SimError> {
         if !self.config.switches.career_change {
-            return;
+            return Ok(());
         }
         for bot in 0..self.bots.len() {
             // Новичок сначала отработает месяц: до этого ему не с чем сравнивать.
-            if self.day % DAYS_PER_MONTH != self.bots.career_day[bot]
-                || self.is_training(bot)
-                || self.bots.work_days[bot] < DAYS_PER_MONTH
+            if !self.is_review_day(bot) || self.is_training(bot) || self.bots.work_days[bot] < DAYS_PER_MONTH
             {
                 continue;
             }
             let (profession, income) = self.best_alternative(bot, earnings);
             let chance = self.change_chance(bot, income);
             if self.rng(bot, Purpose::CareerChange).uniform() < chance {
-                self.change_profession(bot, profession);
+                self.change_profession(bot, profession)?;
             }
         }
+        Ok(())
     }
 
-    fn change_profession(&mut self, bot: usize, profession: Good) {
+    pub(crate) fn change_profession(&mut self, bot: usize, profession: Good) -> Result<(), SimError> {
+        // Начатую вещь уже не продать, бот оставляет её себе.
+        let old = self.bots.profession[bot];
+        let stock = self.goods.shop(old, bot);
+        self.goods.hand_over(old, bot, bot, stock - self.whole_lots(old, stock))?;
         let bots = &mut self.bots;
         bots.profession[bot] = profession;
         bots.training_left[bot] = self.config.career.training_days;
         bots.career_changes[bot] += 1;
         bots.work_days[bot] = 0;
         bots.income[bot] = 0.0;
+        // Во время учёбы инструменты не нужны, а потом расчёт будет другим.
+        bots.tool_savings[bot] = Savings::default();
         self.record_career_change(bot);
+        Ok(())
     }
 
     fn best_alternative(&self, bot: usize, earnings: &[Option<Earnings>; Good::COUNT]) -> (Good, f64) {
@@ -102,7 +112,7 @@ impl World {
 mod tests {
     use super::*;
     use crate::config::default_config;
-    use crate::goods::UNIT;
+    use crate::goods::{Goods, UNIT};
 
     fn world(seed: u32) -> World {
         let mut config = default_config();
@@ -210,10 +220,80 @@ mod tests {
     }
 
     #[test]
+    fn stale_goods_count_as_trouble() {
+        let mut world = world(1);
+        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        let own = world.bots.profession[0] as usize;
+        let stale_days = world.config.pricing.stale_days;
+        assert_eq!(world.trouble(0), 0.0);
+        world.bots.unsold_days[own][0] = stale_days / 2;
+        assert_eq!(world.trouble(0), 0.5);
+        world.bots.unsold_days[own][0] = 10 * stale_days;
+        assert_eq!(world.trouble(0), 1.0);
+        world.bots.unsold_days[own][0] = 0;
+        world.bots.unsold_days[(own + 1) % Good::COUNT][0] = stale_days;
+        assert_eq!(world.trouble(0), 0.0, "остатки прошлой профессии – не беда");
+    }
+
+    /// Каждый решает в свой день и только отработав месяц, в том числе после учёбы.
+    #[test]
+    fn decisions_are_spread_over_the_month_after_a_month_of_work() {
+        let mut world = world(1);
+        world.config.career.max_chance = 1.0;
+        world.config.career.min_gain = 0.0;
+        world.config.career.full_gain = 0.001;
+        world.bots.resolve.fill(1.0);
+        let mut changes_by_day = [0; DAYS_PER_MONTH as usize];
+        let mut last_change = vec![0; world.bots.len()];
+        let mut repeated = 0;
+        for _ in 0..360 {
+            let before = world.bots.career_changes.clone();
+            live(&mut world, 1);
+            for bot in 0..world.bots.len() {
+                if world.bots.career_changes[bot] == before[bot] {
+                    continue;
+                }
+                assert_eq!(world.day % DAYS_PER_MONTH, world.bots.review_day[bot]);
+                let training = if before[bot] > 0 { world.config.career.training_days } else { 0 };
+                assert!(world.day - last_change[bot] >= training + DAYS_PER_MONTH, "бот {bot}");
+                repeated += usize::from(before[bot] > 0);
+                last_change[bot] = world.day;
+                changes_by_day[(world.day % DAYS_PER_MONTH) as usize] += 1;
+            }
+        }
+        assert!(repeated > 0);
+        assert!(changes_by_day.iter().all(|&count| count > 0), "{changes_by_day:?}");
+    }
+
+    #[test]
+    fn newcomer_starts_with_the_market_price() {
+        let mut world = world(1);
+        let new = if world.bots.profession[0] == Good::Food { Good::Clothes } else { Good::Food };
+        world.change_profession(0, new).unwrap();
+        world.market_price[new as usize] = 4321.0;
+        for _ in 0..world.config.career.training_days {
+            assert_ne!(world.price(new, 0), 4321.0);
+            world.continue_training();
+        }
+        assert_eq!(world.price(new, 0), 4321.0);
+    }
+
+    #[test]
+    fn unfinished_work_stays_with_the_bot() {
+        let mut world = world(1);
+        world.bots.profession[0] = Good::Clothes;
+        world.goods = Goods::new(world.bots.len(), [0; Good::COUNT]);
+        world.goods.produce(Good::Clothes, 0, 2 * UNIT + 300).unwrap();
+        world.change_profession(0, Good::Food).unwrap();
+        assert_eq!(world.goods.shop(Good::Clothes, 0), 2 * UNIT);
+        assert_eq!(world.goods.own(Good::Clothes, 0), 300);
+    }
+
+    #[test]
     fn training_takes_a_month_without_output() {
         let mut world = world(1);
         let new = if world.bots.profession[0] == Good::Food { Good::Clothes } else { Good::Food };
-        world.change_profession(0, new);
+        world.change_profession(0, new).unwrap();
         for _ in 0..world.config.career.training_days {
             assert!(world.is_training(0));
             live(&mut world, 1);
@@ -231,8 +311,8 @@ mod tests {
         world.config.switches.career_change = false;
         let old = world.bots.profession[0];
         let new = if old == Good::Food { Good::Clothes } else { Good::Food };
-        world.goods.produce(old, 0, UNIT / 2).unwrap();
-        world.change_profession(0, new);
+        world.goods.produce(old, 0, 2 * UNIT).unwrap();
+        world.change_profession(0, new).unwrap();
         let price = world.price(old, 0);
         live(&mut world, 1);
         assert!(world.goods.shop(old, 0) == 0 || world.price(old, 0) < price);

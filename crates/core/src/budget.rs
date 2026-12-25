@@ -1,0 +1,525 @@
+//! Личный бюджет, накопления на вещи и вложения в инструменты (раздел 4 описания).
+
+use serde::{Deserialize, Serialize};
+
+use crate::goods::{Qty, UNIT, to_qty, to_units};
+use crate::market::Fair;
+use crate::math::pow;
+use crate::needs::NEEDS;
+use crate::rng::Rng;
+use crate::{DAYS_PER_MONTH, Good, Money, SimError, World};
+
+/// Копилка. Деньги остаются на счёте бота, но, пока он сыт, на другое не тратятся.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Savings {
+    pub goal: Option<Good>,
+    pub amount: Money,
+}
+
+/// Чего бот хочет сегодня.
+#[derive(Clone, Copy, Debug)]
+struct Wish {
+    good: Good,
+    qty: Qty,
+    price: f64,
+    /// Польза на единицу цены, 0 – товар не нужен.
+    value: f64,
+}
+
+impl World {
+    pub(crate) fn go_shopping(&mut self, bot: usize, fair: &mut Fair, rng: &mut Rng) -> Result<(), SimError> {
+        if self.is_hungry(bot) {
+            // Отложенное снова можно тратить на еду. Цель остаётся.
+            self.bots.need_savings[bot].amount = 0;
+            self.bots.tool_savings[bot].amount = 0;
+        }
+        self.buy_for_needs(bot, fair, rng)?;
+        self.invest_in_tools(bot, fair, rng)
+    }
+
+    /// Личные покупки из одного дневного бюджета: первым идёт товар с большей пользой на единицу цены.
+    fn buy_for_needs(&mut self, bot: usize, fair: &mut Fair, rng: &mut Rng) -> Result<(), SimError> {
+        let market = &self.config.market;
+        let hunger = 1.0 - self.bots.satisfaction[Good::Food as usize][bot];
+        let share = market.daily_share + (market.hungry_share - market.daily_share) * hunger;
+        let budget = self.budget(bot, share);
+
+        let mut wishes = NEEDS.map(|good| {
+            let qty = self.whole_lots(good, self.wanted(good, bot));
+            let price = self.find_offers(good, bot, fair, rng);
+            let value = if qty > 0 { self.priority(good, bot) / price } else { 0.0 };
+            Wish { good, qty, price, value }
+        });
+        if self.is_review_day(bot) {
+            // На вещи остаётся то, что не уходит на еду.
+            let food_cost = match self.bots.profession[bot] {
+                Good::Food => 0.0,
+                _ => self.config.consumption.food_per_day * self.market_price[Good::Food as usize],
+            };
+            let pace = self.daily_saving(budget).min(budget - food_cost as Money).max(0);
+            self.bots.need_savings[bot] = self.reviewed(&self.bots.need_savings[bot], &wishes, budget, pace);
+        }
+        wishes.sort_by(|a, b| b.value.total_cmp(&a.value));
+        let mut left = budget;
+        for wish in wishes {
+            if wish.value > 0.0 {
+                left -= self.obtain(bot, wish, budget, left, fair)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Инструменты – вложение с отдельным бюджетом: бот докупает их, пока они окупаются за заданный срок.
+    fn invest_in_tools(&mut self, bot: usize, fair: &mut Fair, rng: &mut Rng) -> Result<(), SimError> {
+        let budget = self.budget(bot, self.config.market.tools_share);
+        let price = self.find_offers(Good::Tools, bot, fair, rng);
+        let qty = self.whole_lots(Good::Tools, self.profitable_tools(bot, price));
+        let wish = Wish { good: Good::Tools, qty, price, value: if qty > 0 { 1.0 } else { 0.0 } };
+        if self.is_review_day(bot) {
+            let pace = self.daily_saving(budget);
+            self.bots.tool_savings[bot] = self.reviewed(&self.bots.tool_savings[bot], &[wish], budget, pace);
+        }
+        if qty > 0 {
+            self.obtain(bot, wish, budget, budget, fair)?;
+        }
+        Ok(())
+    }
+
+    /// Откладывает на вещь, если она – цель, берёт своё, остальное покупает. Сначала тратится копилка.
+    /// Возвращает, сколько ушло из `left` – остатка дневного бюджета `budget`.
+    fn obtain(
+        &mut self,
+        bot: usize,
+        wish: Wish,
+        budget: Money,
+        left: Money,
+        fair: &Fair,
+    ) -> Result<Money, SimError> {
+        let good = wish.good;
+        let is_goal = self.savings(good, bot).goal == Some(good);
+        let mut added = 0;
+        if is_goal && !self.is_hungry(bot) {
+            // Больше цены одной вещи копить незачем.
+            let missing = (wish.price.ceil() as Money - self.savings(good, bot).amount).max(0);
+            added = self.daily_saving(budget).min(left).min(missing);
+            self.savings(good, bot).amount += added;
+        }
+        let saved = if is_goal { self.savings(good, bot).amount } else { 0 };
+        let available = left - added + saved;
+        let (taken, taken_cost) = self.take_own(good, bot, wish.qty, available)?;
+        let cost = taken_cost + self.buy(good, bot, wish.qty - taken, available - taken_cost, fair)?;
+        let from_savings = cost.min(saved);
+        self.savings(good, bot).amount -= from_savings;
+        Ok(added + cost - from_savings)
+    }
+
+    /// Своя вещь тоже расходует бюджет, по рыночной цене: иначе портной одевался бы даром.
+    /// Деньги при этом остаются у бота, а взятое считается доходом.
+    fn take_own(
+        &mut self,
+        good: Good,
+        bot: usize,
+        wanted: Qty,
+        budget: Money,
+    ) -> Result<(Qty, Money), SimError> {
+        let price = self.market_price[good as usize];
+        let affordable = to_qty(budget as f64 / price);
+        let qty = self.whole_lots(good, wanted.min(affordable).min(self.goods.shop(good, bot)));
+        self.goods.hand_over(good, bot, bot, qty)?;
+        let cost = to_units(qty) * price;
+        self.bots.income_today[bot] += cost;
+        Ok((qty, (cost.ceil() as Money).min(budget)))
+    }
+
+    /// Раз в месяц бот заново выбирает цель: самую полезную вещь, на которую не хватает дневного бюджета.
+    /// Если вещь уже не нужна, по карману без накоплений или за разумный срок на неё не скопить,
+    /// отложенное снова становится обычными деньгами.
+    fn reviewed(&self, savings: &Savings, wishes: &[Wish], budget: Money, pace: Money) -> Savings {
+        if !self.config.switches.saving {
+            return Savings::default();
+        }
+        let reach = savings.amount as f64 + pace as f64 * self.config.market.max_saving_days;
+        let goal = wishes
+            .iter()
+            .filter(|wish| self.config.goods.get(wish.good).whole_units && wish.value > 0.0)
+            .filter(|wish| wish.price > budget as f64 && wish.price <= reach)
+            .max_by(|a, b| a.value.total_cmp(&b.value))
+            .map(|wish| wish.good);
+        if goal.is_some() { Savings { goal, ..savings.clone() } } else { Savings::default() }
+    }
+
+    fn daily_saving(&self, budget: Money) -> Money {
+        (budget as f64 * self.config.market.saving_share) as Money
+    }
+
+    fn savings(&mut self, good: Good, bot: usize) -> &mut Savings {
+        match good {
+            Good::Tools => &mut self.bots.tool_savings[bot],
+            _ => &mut self.bots.need_savings[bot],
+        }
+    }
+
+    /// День месяца, когда бот пересматривает цели и профессию. У каждого свой.
+    pub(crate) fn is_review_day(&self, bot: usize) -> bool {
+        self.day % DAYS_PER_MONTH == self.bots.review_day[bot]
+    }
+
+    /// Доля всех денег бота, но не больше того, что не отложено.
+    fn budget(&self, bot: usize, share: f64) -> Money {
+        let money = self.money(bot);
+        let free = money - self.bots.need_savings[bot].amount - self.bots.tool_savings[bot].amount;
+        ((money as f64 * share) as Money).min(free)
+    }
+
+    /// Округляет вниз до целых штук, если товар не делится.
+    pub(crate) fn whole_lots(&self, good: Good, qty: Qty) -> Qty {
+        qty - qty % self.lot(good)
+    }
+
+    /// Наименьшее количество, которое можно продать.
+    pub(crate) fn lot(&self, good: Good) -> Qty {
+        if self.config.goods.get(good).whole_units { UNIT } else { 1 }
+    }
+
+    /// Сколько ещё инструментов окупится при такой цене и сегодняшней загрузке.
+    ///
+    /// Инструмент окупается, если `прирост дневной выручки * payback >= цена`. Прирост выручки –
+    /// производная выпуска по капиталу, отсюда предельный размер капитала.
+    fn profitable_tools(&self, bot: usize, tool_price: f64) -> Qty {
+        // Кто сегодня не работал, тому инструменты не окупятся ни по какой цене.
+        if self.bots.labor[bot] == 0.0 {
+            return 0;
+        }
+        let production = &self.config.production;
+        let owned = self.goods.own(Good::Tools, bot);
+        let profession = self.bots.profession[bot];
+        let exponent = production.capital_exponent;
+        let revenue_at_unit_capital = self.full_output(bot)
+            / pow(production.bare_hands + to_units(owned), exponent)
+            * pow(self.bots.labor[bot], production.labor_exponent)
+            * self.health(bot)
+            * self.price(profession, bot);
+        let payback = self.config.market.tool_payback_days;
+        let capital = pow(exponent * revenue_at_unit_capital * payback / tool_price, 1.0 / (1.0 - exponent));
+        (to_qty(capital - production.bare_hands) - owned).max(0)
+    }
+
+    /// Насколько сильно бот хочет товар: польза единицы, раздел 4 описания.
+    fn priority(&self, good: Good, bot: usize) -> f64 {
+        let needs = &self.config.needs;
+        let need = needs.get(good);
+        // Товар нужен на завтра, поэтому считаем, что сегодняшний спад уже случился.
+        let after_decay =
+            |good: Good| (self.bots.satisfaction[good as usize][bot] - needs.get(good).decay).clamp(0.0, 1.0);
+        let priority = need.preference * (1.0 - after_decay(good));
+        let consumption = &self.config.consumption;
+        match good {
+            Good::Food => priority * need.effect / consumption.food_per_day,
+            _ => {
+                let food_closed = (after_decay(Good::Food) / needs.threshold).min(1.0);
+                let gate = 1.0 - needs.order * (1.0 - food_closed);
+                let daily_norm = consumption.wardrobe * consumption.clothes_wear;
+                priority * gate * self.satiety(bot) * need.effect / daily_norm
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Goods;
+    use crate::config::default_config;
+
+    const FOOD: usize = Good::Food as usize;
+    const CLOTHES: usize = Good::Clothes as usize;
+    const TOOLS: usize = Good::Tools as usize;
+    const BUYER: usize = 0;
+    const SELLER: usize = 1;
+    const REVIEW_DAY: u32 = 5;
+
+    /// Сытый покупатель без запасов и продавец, у которого всего по 100 штук.
+    /// Дневной бюджет покупателя на личные покупки – 1000.
+    fn shop() -> World {
+        let mut config = default_config();
+        config.population = 2;
+        config.initial_money.mean = 100_000;
+        config.initial_money.deviation = 0;
+        config.market.daily_share = 0.01;
+        config.market.saving_share = 0.5;
+        let mut world = World::new(config).unwrap();
+        world.goods = Goods::new(2, [0; Good::COUNT]);
+        world.bots.profession = vec![Good::Clothes, Good::Food];
+        world.bots.review_day.fill(REVIEW_DAY);
+        world.bots.satisfaction[FOOD].fill(1.0);
+        for good in Good::ALL {
+            world.goods.produce(good, SELLER, 100 * UNIT).unwrap();
+        }
+        set_prices(&mut world, [200.0, 3000.0, 8000.0]);
+        world
+    }
+
+    fn set_prices(world: &mut World, prices: [f64; Good::COUNT]) {
+        world.market_price = prices;
+        for (own, price) in world.bots.price.iter_mut().zip(prices) {
+            own.fill(price);
+        }
+    }
+
+    /// Покупатель заходит на рынок в день `day`.
+    fn visit(world: &mut World, day: u32) {
+        world.day = day;
+        let mut fair = world.open_fair();
+        let mut rng = world.rng(BUYER, crate::rng::Purpose::Offers);
+        world.go_shopping(BUYER, &mut fair, &mut rng).unwrap();
+        world.goods.verify().unwrap();
+        world.ledger.verify().unwrap();
+    }
+
+    fn bought(world: &World, good: Good) -> Qty {
+        world.goods.own(good, BUYER)
+    }
+
+    /// Денег хватает только на что-то одно, и вкусы решают, на что именно.
+    #[test]
+    fn needs_compete_for_one_budget() {
+        let first_choice = |change: fn(&mut World)| {
+            let mut world = shop();
+            world.config.market.hungry_share = world.config.market.daily_share;
+            set_prices(&mut world, [1000.0, 1000.0, 8000.0]);
+            world.bots.satisfaction[FOOD][BUYER] = 0.4;
+            world.bots.satisfaction[CLOTHES][BUYER] = 0.5;
+            change(&mut world);
+            visit(&mut world, 1);
+            assert_eq!(world.money(BUYER), 99_000);
+            assert_eq!(bought(&world, Good::Food) + bought(&world, Good::Clothes), UNIT);
+            if bought(&world, Good::Food) > 0 { Good::Food } else { Good::Clothes }
+        };
+        assert_eq!(first_choice(|_| {}), Good::Food);
+        assert_eq!(first_choice(|w| w.config.needs.clothes.preference = 30.0), Good::Clothes);
+        assert_eq!(first_choice(|w| w.config.needs.clothes.effect = 1.0), Good::Clothes);
+        // При весе 15 исход решает строгость порядка и порог закрытой потребности.
+        assert_eq!(first_choice(|w| w.config.needs.clothes.preference = 15.0), Good::Food);
+        assert_eq!(
+            first_choice(|w| {
+                w.config.needs.clothes.preference = 15.0;
+                w.config.needs.order = 0.0;
+            }),
+            Good::Clothes
+        );
+        assert_eq!(
+            first_choice(|w| {
+                w.config.needs.clothes.preference = 15.0;
+                w.config.needs.threshold = 0.2;
+            }),
+            Good::Clothes
+        );
+        // Сильный голод перебивает любой вкус.
+        assert_eq!(
+            first_choice(|w| {
+                w.config.needs.clothes.preference = 100.0;
+                w.bots.satisfaction[FOOD][BUYER] = 0.0;
+            }),
+            Good::Food
+        );
+    }
+
+    /// Свой товар и покупки идут из одного бюджета: второго дневного лимита у портного нет.
+    #[test]
+    fn own_clothes_spend_the_same_budget() {
+        let mut world = shop();
+        set_prices(&mut world, [200.0, 300.0, 8000.0]);
+        world.goods.produce(Good::Clothes, BUYER, 2 * UNIT).unwrap();
+        world.config.consumption.food_stock_days = 1.0;
+        visit(&mut world, 1);
+        // Бюджет 1000: еда за 200, две свои вещи по рыночной цене 300 и ни одной чужой.
+        assert_eq!(bought(&world, Good::Food), UNIT);
+        assert_eq!(bought(&world, Good::Clothes), 2 * UNIT);
+        assert_eq!(world.goods.shop(Good::Clothes, BUYER), 0);
+        assert_eq!(world.money(BUYER), 99_800);
+        assert_eq!(world.bots.income_today[BUYER], 600.0, "взятое себе – тоже доход");
+    }
+
+    /// Иначе портной без денег складывал бы всё в гардероб и голодал.
+    #[test]
+    fn poor_tailor_does_not_keep_clothes() {
+        let mut world = shop();
+        let all = world.money(BUYER);
+        world.ledger.transfer(world.bots.accounts[BUYER], world.bots.accounts[SELLER], all).unwrap();
+        world.goods.produce(Good::Clothes, BUYER, 50 * UNIT).unwrap();
+        visit(&mut world, 1);
+        assert_eq!(bought(&world, Good::Clothes), 0);
+    }
+
+    /// Бюджет 1000, половину бот откладывает на вещь за 2900.
+    #[test]
+    fn bot_saves_for_a_goal_and_buys_it() {
+        let mut world = shop();
+        set_prices(&mut world, [200.0, 2900.0, 8000.0]);
+        visit(&mut world, 1);
+        assert_eq!(world.bots.need_savings[BUYER], Savings::default(), "цель выбирают раз в месяц");
+
+        visit(&mut world, REVIEW_DAY);
+        assert_eq!(world.bots.need_savings[BUYER].goal, Some(Good::Clothes));
+        let start = world.money(BUYER);
+        let mut days = 1;
+        while bought(&world, Good::Clothes) == 0 {
+            assert_eq!(world.money(BUYER), start, "отложенное остаётся на счёте");
+            assert!(world.bots.need_savings[BUYER].amount <= 500 * days);
+            days += 1;
+            visit(&mut world, REVIEW_DAY + days as u32);
+        }
+        assert_eq!(bought(&world, Good::Clothes), UNIT);
+        assert_eq!(world.money(BUYER), start - 2900);
+        // Остаток дневного бюджета добавляется в день покупки, поэтому шести дней не нужно.
+        assert_eq!(days, 5);
+        assert!(world.bots.need_savings[BUYER].amount < 500);
+        assert_eq!(world.bots.need_savings[BUYER].goal, Some(Good::Clothes), "дальше копит на следующую");
+    }
+
+    #[test]
+    fn richer_bot_saves_faster() {
+        let days_to_buy = |share: f64| {
+            let mut world = shop();
+            world.config.market.daily_share = share;
+            (0..100)
+                .find(|day| {
+                    visit(&mut world, REVIEW_DAY + day);
+                    bought(&world, Good::Clothes) > 0
+                })
+                .unwrap()
+        };
+        assert!(days_to_buy(0.02) < days_to_buy(0.01));
+    }
+
+    #[test]
+    fn saved_money_is_not_spent_until_hunger() {
+        let mut world = shop();
+        world.bots.need_savings[BUYER] = Savings { goal: Some(Good::Clothes), amount: 60_000 };
+        world.bots.tool_savings[BUYER] = Savings { goal: Some(Good::Tools), amount: 39_500 };
+        set_prices(&mut world, [30_000.0, 1e9, 1e9]);
+        visit(&mut world, 1);
+        let spent = 100_000 - world.money(BUYER);
+        assert!(spent > 400 && spent <= 500, "бюджет 1000, но свободны только 500: {spent}");
+
+        world.bots.satisfaction[FOOD][BUYER] = 0.1;
+        visit(&mut world, 2);
+        assert!(world.money(BUYER) < 20_000, "голодный тратит отложенное на еду");
+        assert_eq!(world.bots.need_savings[BUYER], Savings { goal: Some(Good::Clothes), amount: 0 });
+        assert_eq!(world.bots.tool_savings[BUYER].amount, 0);
+    }
+
+    /// Каждый месяц цель выбирается заново, поэтому застрять на ней нельзя.
+    #[test]
+    fn hopeless_or_needless_goals_are_dropped() {
+        let after_review = |change: fn(&mut World)| {
+            let mut world = shop();
+            visit(&mut world, REVIEW_DAY);
+            assert!(world.bots.need_savings[BUYER].amount > 0);
+            change(&mut world);
+            visit(&mut world, REVIEW_DAY + DAYS_PER_MONTH);
+            world.bots.need_savings[BUYER].clone()
+        };
+        assert!(after_review(|_| {}).goal.is_some());
+        let dropped = Savings::default();
+        assert_eq!(after_review(|w| set_prices(w, [200.0, 1e6, 8000.0])), dropped, "цена убежала");
+        assert_eq!(after_review(|w| w.config.consumption.wardrobe = 0.5), dropped, "уже не нужно");
+        assert_eq!(after_review(|w| set_prices(w, [1500.0, 3000.0, 8000.0])), dropped, "всё уходит на еду");
+    }
+
+    #[test]
+    fn saving_can_be_switched_off() {
+        let mut world = shop();
+        world.config.switches.saving = false;
+        for day in 0..60 {
+            visit(&mut world, REVIEW_DAY + day);
+        }
+        assert_eq!(bought(&world, Good::Clothes), 0);
+        assert_eq!(world.bots.need_savings[BUYER], Savings::default());
+    }
+
+    /// Рабочий день и цена товара, при которой окупается много инструментов.
+    fn busy_shop() -> World {
+        let mut world = shop();
+        world.bots.labor[BUYER] = 1.0;
+        world.bots.price[CLOTHES][BUYER] = 100_000.0;
+        world.config.market.tools_share = 0.05;
+        world
+    }
+
+    #[test]
+    fn tools_are_bought_within_their_own_budget() {
+        let mut world = busy_shop();
+        set_prices(&mut world, [200.0, 100_000.0, 2000.0]);
+        world.config.market.daily_share = 0.0;
+        world.config.market.hungry_share = 0.0;
+        assert!(world.profitable_tools(BUYER, 2000.0) > 10 * UNIT);
+        visit(&mut world, 1);
+        assert_eq!(bought(&world, Good::Tools), 2 * UNIT, "бюджет 5000, целая штука стоит 2000");
+        assert_eq!(world.money(BUYER), 96_000);
+        assert_eq!(world.sales_today[TOOLS].revenue, 4000);
+
+        world.config.market.tool_payback_days = 0.0;
+        visit(&mut world, 2);
+        assert_eq!(bought(&world, Good::Tools), 2 * UNIT, "не окупаются – не нужны");
+    }
+
+    #[test]
+    fn bot_saves_for_tools_while_they_pay_back() {
+        let mut world = busy_shop();
+        visit(&mut world, REVIEW_DAY);
+        assert_eq!(world.bots.tool_savings[BUYER].goal, Some(Good::Tools));
+        assert_eq!(bought(&world, Good::Tools), 0);
+        let mut stopped = world.clone();
+        let mut retrained = world.clone();
+        for day in 1..5 {
+            visit(&mut world, REVIEW_DAY + day);
+        }
+        assert_eq!(bought(&world, Good::Tools), UNIT);
+
+        // Работы нет: через месяц бот перестаёт копить.
+        stopped.bots.labor[BUYER] = 0.0;
+        visit(&mut stopped, REVIEW_DAY + DAYS_PER_MONTH);
+        assert_eq!(stopped.bots.tool_savings[BUYER], Savings::default());
+
+        retrained.change_profession(BUYER, Good::Food).unwrap();
+        assert_eq!(retrained.bots.tool_savings[BUYER], Savings::default());
+    }
+
+    /// Иначе инструментальщик казался бы беднее: износ вычитается, а взятое не засчитано.
+    #[test]
+    fn own_tools_count_as_income() {
+        let mut world = busy_shop();
+        world.bots.profession[BUYER] = Good::Tools;
+        set_prices(&mut world, [200.0, 1e9, 4000.0]);
+        world.config.market.tool_payback_days = 3600.0;
+        world.goods.produce(Good::Tools, BUYER, UNIT).unwrap();
+        visit(&mut world, 1);
+        assert_eq!(bought(&world, Good::Tools), UNIT);
+        assert_eq!(world.goods.shop(Good::Tools, BUYER), 0, "сначала своё");
+        assert_eq!(world.bots.income_today[BUYER], 4000.0);
+    }
+
+    #[test]
+    fn tools_are_wanted_only_if_they_pay_back() {
+        let mut world = shop();
+        world.bots.labor[BUYER] = 1.0;
+        let price = 8000.0;
+        let wanted = world.profitable_tools(BUYER, price);
+        assert!(wanted > 0);
+        assert!(world.profitable_tools(BUYER, price * 2.0) < wanted);
+        assert_eq!(world.profitable_tools(BUYER, price * 1000.0), 0);
+
+        // Последняя купленная доля окупается ровно за заданный срок.
+        world.goods = Goods::new(2, [0, 0, wanted]);
+        assert!(world.profitable_tools(BUYER, price) <= 1);
+        let before = world.full_output(BUYER);
+        world.goods = Goods::new(2, [0, 0, wanted + 10]);
+        let extra = (world.full_output(BUYER) - before) * world.price(Good::Clothes, BUYER);
+        let payback = price * 0.01 / extra;
+        assert!((payback / world.config.market.tool_payback_days - 1.0).abs() < 0.02, "{payback}");
+
+        world.bots.labor[BUYER] = 0.0;
+        assert_eq!(world.profitable_tools(BUYER, 1.0), 0, "без работы не окупится ничего");
+    }
+}

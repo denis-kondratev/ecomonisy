@@ -31,6 +31,7 @@ pub struct Switches {
     pub career_change: bool,
     pub subsistence: bool,
     pub tool_wear: bool,
+    pub saving: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -81,6 +82,8 @@ pub struct GoodConfig {
     pub output: f64,
     /// Цена единицы в первый день.
     pub initial_price: f64,
+    /// Продаётся только целыми штуками.
+    pub whole_units: bool,
     /// Рецепт: сырьё на единицу товара.
     pub inputs: Vec<RecipeInput>,
 }
@@ -158,17 +161,21 @@ pub struct Need {
     pub effect: f64,
 }
 
-/// Доли – это наибольшая часть денег бота, которую он тратит на товар за день.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Market {
     /// Сколько случайных продавцов видит покупатель.
     pub offers: u32,
-    pub food_share: f64,
-    /// Доля на еду у совсем голодного бота.
-    pub hungry_food_share: f64,
-    pub clothes_share: f64,
+    /// Дневной бюджет на личные покупки у сытого бота, доля его денег.
+    pub daily_share: f64,
+    /// То же у совсем голодного, между ними доля растёт с голодом.
+    pub hungry_share: f64,
+    /// Дневной бюджет на инструменты.
     pub tools_share: f64,
+    /// Часть дневного бюджета, которую бот откладывает на выбранную вещь.
+    pub saving_share: f64,
+    /// Если за столько дней на вещь не скопить, бот на неё не копит.
+    pub max_saving_days: f64,
     pub tool_payback_days: f64,
 }
 
@@ -269,7 +276,7 @@ impl WorldConfig {
         let consumption = &self.consumption;
         check("consumption.food_per_day", consumption.food_per_day, TINY, MAX_UNITS)?;
         check("consumption.food_stock_days", consumption.food_stock_days, 1.0, MAX_DAYS)?;
-        check("consumption.wardrobe", consumption.wardrobe, TINY, MAX_UNITS)?;
+        check("consumption.wardrobe", consumption.wardrobe, 1.0, MAX_UNITS)?;
         check("consumption.clothes_wear", consumption.clothes_wear, 0.0001, 1.0)?;
         check("consumption.subsistence_food", consumption.subsistence_food, 0.0, consumption.food_per_day)?;
 
@@ -286,10 +293,11 @@ impl WorldConfig {
 
         let market = &self.market;
         check("market.offers", market.offers, 1, 100)?;
-        check("market.food_share", market.food_share, 0.0, 1.0)?;
-        check("market.hungry_food_share", market.hungry_food_share, market.food_share, 1.0)?;
-        check("market.clothes_share", market.clothes_share, 0.0, 1.0)?;
+        check("market.daily_share", market.daily_share, 0.0, 1.0)?;
+        check("market.hungry_share", market.hungry_share, market.daily_share, 1.0)?;
         check("market.tools_share", market.tools_share, 0.0, 1.0)?;
+        check("market.saving_share", market.saving_share, 0.0, 1.0)?;
+        check("market.max_saving_days", market.max_saving_days, 0.0, MAX_DAYS)?;
         check("market.tool_payback_days", market.tool_payback_days, 0.0, MAX_DAYS)?;
 
         let pricing = &self.pricing;

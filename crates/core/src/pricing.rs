@@ -49,18 +49,18 @@ impl World {
     pub(crate) fn update_prices(&mut self, earnings: &[Option<Earnings>; Good::COUNT]) {
         for bot in 0..self.bots.len() {
             for good in Good::ALL {
-                let lies_unsold = self.goods.shop(good, bot) > 0 && !self.bots.sold_today[good as usize][bot];
+                let lies_unsold = self.has_goods(good, bot) && !self.bots.sold_today[good as usize][bot];
                 let days = &mut self.bots.unsold_days[good as usize][bot];
                 *days = if lies_unsold { *days + 1 } else { 0 };
             }
             for good in Good::ALL {
                 if good != self.bots.profession[bot] {
                     // Остатки от прошлой профессии: распродажа, пока не купят.
-                    if self.goods.shop(good, bot) > 0 {
+                    if self.has_goods(good, bot) {
                         let price = self.price(good, bot) * (1.0 - self.config.pricing.max_step);
                         self.bots.price[good as usize][bot] = price.max(MIN_PRICE);
                     }
-                } else if self.goods.shop(good, bot) > 0 || self.bots.sold_today[good as usize][bot] {
+                } else if self.has_goods(good, bot) || self.bots.sold_today[good as usize][bot] {
                     // Если продавать было нечего, покупатели ничего о цене не сказали.
                     self.bots.price[good as usize][bot] = self.revised_price(bot, earnings);
                 }
@@ -135,6 +135,8 @@ mod tests {
     fn world(stock_days: f64) -> World {
         let mut world = World::new(default_config()).unwrap();
         world.config.switches.cost_floor = false;
+        // Еда делится на любые доли, поэтому любой её запас можно продать.
+        world.bots.profession[0] = Good::Food;
         world.goods = Goods::new(world.bots.len(), [0, 0, 1000]);
         let stock = to_qty(world.full_output(0) * stock_days);
         world.goods.produce(world.bots.profession[0], 0, stock).unwrap();
@@ -200,6 +202,48 @@ mod tests {
         let slow = change(&world, None);
         world.bots.price_speed[0] = 0.03;
         assert!(change(&world, None) > slow);
+    }
+
+    /// Одинаковая реакция у всех раскачивала бы цены синхронно.
+    #[test]
+    fn bots_react_at_different_speeds() {
+        let mut world = world(0.0);
+        let pricing = world.config.pricing.clone();
+        let speeds = &world.bots.price_speed;
+        assert!(speeds.iter().all(|speed| (pricing.min_speed..=pricing.max_speed).contains(speed)));
+        let spread = |from: f64, to: f64| {
+            let width = pricing.max_speed - pricing.min_speed;
+            let range = pricing.min_speed + from * width..pricing.min_speed + to * width;
+            speeds.iter().filter(|&speed| range.contains(speed)).count()
+        };
+        assert!(spread(0.0, 0.2) > 150 && spread(0.4, 0.6) > 150 && spread(0.8, 1.0) > 150);
+
+        // Два одинаковых бота с разной скоростью: на пустом складе быстрый поднимает цену сильнее.
+        let good = world.bots.profession[0];
+        world.bots.profession[1] = good;
+        world.bots.price_speed[..2].copy_from_slice(&[0.01, 0.04]);
+        world.bots.sold_today[good as usize][..2].fill(true);
+        let earnings = world.earnings();
+        world.update_prices(&earnings);
+        assert!(world.price(good, 1) > world.price(good, 0));
+    }
+
+    /// Сначала обычное среднее, потом доход забывает старое за `income_days` дней.
+    #[test]
+    fn income_is_averaged_over_recent_days() {
+        let mut world = world(0.0);
+        world.config.pricing.income_days = 10;
+        let mut live = |days: u32, income: f64| {
+            for _ in 0..days {
+                world.bots.income_today.fill(income);
+                world.update_incomes();
+            }
+            world.bots.income[0]
+        };
+        assert_eq!(live(1, 100.0), 100.0);
+        assert!((live(3, 200.0) - 175.0).abs() < 1e-9);
+        live(200, 100.0);
+        assert!((live(1, 200.0) - 110.0).abs() < 1e-6, "новый день весит 1/10");
     }
 
     #[test]

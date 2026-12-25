@@ -80,7 +80,7 @@ impl World {
         }
         self.month.foraged_food += i128::from(self.goods.flows(Good::Food).foraged);
         for bot in 0..self.bots.len() {
-            self.month.hungry_bot_days += u64::from(self.satiety(bot) < 1.0);
+            self.month.hungry_bot_days += u64::from(self.is_hungry(bot));
             self.month.income[self.resolve_group(bot)] += self.bots.income_today[bot];
         }
     }
@@ -216,6 +216,48 @@ mod tests {
             assert_eq!(stats.goods[0].sales, total_units(sales));
             assert_eq!(stats.goods[0].price, revenue as f64 / total_units(sales));
         }
+    }
+
+    /// Голодают 300 ботов из 1000 в первый день и никто во второй.
+    #[test]
+    fn hungry_share_is_averaged_over_days() {
+        let mut world = World::new(crate::config::default_config()).unwrap();
+        let threshold = world.config.needs.hunger_threshold;
+        let food = Good::Food as usize;
+        world.bots.satisfaction[food].fill(threshold);
+        world.bots.satisfaction[food][..300].fill(threshold - 0.01);
+        world.record_day();
+        assert_eq!(world.stats().hungry_share, 0.3);
+        world.bots.satisfaction[food].fill(1.0);
+        world.record_day();
+        assert_eq!(world.stats().hungry_share, 0.15);
+    }
+
+    #[test]
+    fn groups_report_income_satisfaction_and_changes() {
+        let mut world = World::new(crate::config::default_config()).unwrap();
+        for bot in 0..world.bots.len() {
+            let group = bot % RESOLVE_GROUPS;
+            world.bots.resolve[bot] = (group as f64 + 0.5) / RESOLVE_GROUPS as f64;
+            world.bots.satisfaction[Good::Food as usize][bot] = 1.0;
+            world.bots.satisfaction[Good::Clothes as usize][bot] = group as f64 / 10.0;
+        }
+        for day in 1..=2 {
+            for bot in 0..world.bots.len() {
+                world.bots.income_today[bot] = f64::from(day) * (bot % RESOLVE_GROUPS) as f64;
+            }
+            world.record_day();
+        }
+        for bot in [4, 9, 1] {
+            world.change_profession(bot, Good::Food).unwrap();
+        }
+        let groups = world.stats().resolve_groups;
+        for (i, group) in groups.iter().enumerate() {
+            assert_eq!(group.bots, 200);
+            assert!((group.income - 1.5 * i as f64).abs() < 1e-9, "среднее за два дня: {}", group.income);
+            assert!((group.satisfaction - (1.0 + i as f64 / 10.0) / 2.0).abs() < 1e-9);
+        }
+        assert_eq!(groups.map(|group| group.career_changes), [0, 1, 0, 0, 2]);
     }
 
     #[test]

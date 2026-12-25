@@ -60,14 +60,14 @@ impl World {
         self.goods.start_day();
         self.start_month_if_needed();
         self.produce()?;
-        self.take_own_goods()?;
+        self.take_own_food()?;
         self.trade()?;
         self.consume()?;
         self.update_incomes();
         let earnings = self.earnings();
         self.update_prices(&earnings);
         self.continue_training();
-        self.reconsider_professions(&earnings);
+        self.reconsider_professions(&earnings)?;
         self.record_day();
         self.ledger.verify()?;
         self.goods.verify()?;
@@ -118,5 +118,42 @@ impl World {
         state.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::default_config;
+    use crate::goods::UNIT;
+
+    /// Производство → рынок → потребление → пересмотр цен: еда, сделанная сегодня,
+    /// сегодня же продана по вчерашней цене и съедена.
+    #[test]
+    fn day_goes_from_production_to_market_to_consumption() {
+        let mut world = World::new(default_config()).unwrap();
+        world.goods = Goods::new(world.bots.len(), [0, 0, 8 * UNIT]);
+        world.bots.satisfaction[Good::Food as usize].fill(0.0);
+        world.step().unwrap();
+        let flows = world.goods.flows(Good::Food);
+        assert!(flows.produced > 0 && flows.consumed > 0, "{flows:?}");
+        let buyers = (0..world.bots.len()).filter(|&bot| world.bots.profession[bot] != Good::Food);
+        let fed = buyers.filter(|&bot| world.bots.satisfaction[Good::Food as usize][bot] > 0.0).count();
+        assert!(fed > 0, "купленное сегодня съедено сегодня");
+        let start = world.config.goods.food.initial_price;
+        assert!((world.market_price[Good::Food as usize] / start - 1.0).abs() < 0.01, "старая цена");
+        let raised = world.bots.price[Good::Food as usize].iter().any(|&price| price > start);
+        assert!(raised, "цены пересмотрены после торговли");
+    }
+
+    /// Фермер с дневным запасом на складе оставляет его себе, хотя покупатели голодны.
+    #[test]
+    fn farmer_eats_before_selling() {
+        let mut world = World::new(default_config()).unwrap();
+        world.config.goods.food.output = 0.1;
+        world.goods = Goods::new(world.bots.len(), [0; Good::COUNT]);
+        world.step().unwrap();
+        assert!(world.goods.flows(Good::Food).produced > 0);
+        assert_eq!(world.sales_today[Good::Food as usize].qty, 0);
     }
 }

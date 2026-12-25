@@ -115,6 +115,21 @@ mod tests {
         assert_eq!(output_of(&world, 0), before);
     }
 
+    /// Износ – расход: без вычета дорогие инструменты казались бы бесплатными.
+    #[test]
+    fn tool_wear_is_deducted_from_income() {
+        let mut world = world_with_tools(10);
+        world.bots.income_today.fill(777.0);
+        world.produce().unwrap();
+        let worn = to_units(10 * UNIT - world.goods.own(Good::Tools, 0));
+        let cost = worn * world.market_price[Good::Tools as usize];
+        assert!(cost > 0.0 && (world.bots.income_today[0] + cost).abs() < 1e-6, "износ {cost}");
+
+        world.config.switches.tool_wear = false;
+        world.produce().unwrap();
+        assert_eq!(world.bots.income_today[0], 0.0);
+    }
+
     #[test]
     fn only_work_wears_tools_and_wear_can_be_switched_off() {
         let mut world = world_with_tools(1);

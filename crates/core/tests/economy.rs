@@ -41,6 +41,20 @@ fn extreme_output_is_an_error_not_a_panic() {
     assert!(matches!(error, Some(SimError::Goods(GoodsError::Overflow(_)))), "{error:?}");
 }
 
+/// Бот не может потратить больше, чем имеет, как бы велики ни были доли.
+#[test]
+fn largest_spending_shares_do_not_stop_the_world() {
+    let mut config = world(1).config().clone();
+    config.market.daily_share = 1.0;
+    config.market.hungry_share = 1.0;
+    config.market.saving_share = 1.0;
+    config.market.tools_share = 1.0;
+    let mut world = World::new(config).unwrap();
+    for _ in 0..DAYS_PER_YEAR {
+        world.step().unwrap();
+    }
+}
+
 /// Если бы первые по списку имели преимущество, деньги коррелировали бы с номером бота.
 #[test]
 fn bot_index_gives_no_advantage() {

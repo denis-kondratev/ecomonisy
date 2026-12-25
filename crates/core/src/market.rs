@@ -1,8 +1,6 @@
 //! Рынок: покупатель видит несколько случайных продавцов и берёт самое дешёвое (раздел 6 описания).
 
-use crate::goods::{Qty, UNIT, to_qty, to_units, total_units};
-use crate::math::pow;
-use crate::needs::NEEDS;
+use crate::goods::{Qty, UNIT, to_units, total_units};
 use crate::rng::{Purpose, Rng};
 use crate::{Good, Money, SimError, World};
 
@@ -22,7 +20,7 @@ impl Sales {
 }
 
 /// Торговый день: кто продаёт и что видит текущий покупатель.
-struct Fair {
+pub(crate) struct Fair {
     sellers: [Vec<usize>; Good::COUNT],
     /// Предложения для текущего покупателя, от дешёвых к дорогим.
     offers: [Vec<usize>; Good::COUNT],
@@ -32,15 +30,10 @@ impl World {
     pub(crate) fn trade(&mut self) -> Result<(), SimError> {
         self.sales_today = Default::default();
         self.bots.sold_today.iter_mut().for_each(|sold| sold.fill(false));
-        let bots = self.bots.len();
-        let mut fair = Fair {
-            sellers: Good::ALL.map(|good| (0..bots).filter(|&bot| self.goods.shop(good, bot) > 0).collect()),
-            offers: Default::default(),
-        };
+        let mut fair = self.open_fair();
         for buyer in self.buyer_order() {
             let mut rng = self.rng(buyer, Purpose::Offers);
-            self.buy_for_needs(buyer, &mut fair, &mut rng)?;
-            self.invest_in_tools(buyer, &mut fair, &mut rng)?;
+            self.go_shopping(buyer, &mut fair, &mut rng)?;
         }
         for good in Good::ALL {
             if let Some(price) = self.sales_today[good as usize].average_price() {
@@ -48,6 +41,11 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn open_fair(&self) -> Fair {
+        let sellers = |good| (0..self.bots.len()).filter(|&bot| self.has_goods(good, bot)).collect();
+        Fair { sellers: Good::ALL.map(sellers), offers: Default::default() }
     }
 
     /// Каждый день новый порядок, иначе у первых по списку было бы постоянное преимущество.
@@ -60,99 +58,18 @@ impl World {
         order
     }
 
-    /// Еда и одежда: первым идёт товар с большей пользой на единицу цены.
-    fn buy_for_needs(&mut self, buyer: usize, fair: &mut Fair, rng: &mut Rng) -> Result<(), SimError> {
-        let money = self.money(buyer) as f64;
-        let mut plan = NEEDS.map(|good| {
-            if self.wanted(good, buyer) == 0 {
-                return (good, 0.0);
-            }
-            self.find_offers(good, buyer, fair, rng);
-            let best = fair.offers[good as usize].first();
-            (good, best.map_or(0.0, |&seller| self.priority(good, buyer) / self.price(good, seller)))
-        });
-        plan.sort_by(|a, b| b.1.total_cmp(&a.1));
-        for (good, value) in plan {
-            if value > 0.0 {
-                let budget = (money * self.spending_share(good, buyer)) as Money;
-                self.buy(good, buyer, self.wanted(good, buyer), budget, &fair.offers[good as usize])?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Инструменты – вложение: бот докупает их, пока они окупаются за заданный срок.
-    fn invest_in_tools(&mut self, buyer: usize, fair: &mut Fair, rng: &mut Rng) -> Result<(), SimError> {
-        // Кто сегодня не работал, тому инструменты не окупятся ни по какой цене.
-        if self.bots.labor[buyer] == 0.0 {
-            return Ok(());
-        }
-        self.find_offers(Good::Tools, buyer, fair, rng);
-        let offers = &fair.offers[Good::Tools as usize];
-        let Some(&cheapest) = offers.first() else { return Ok(()) };
-        let wanted = self.profitable_tools(buyer, self.price(Good::Tools, cheapest));
-        let budget = self.money(buyer) as f64 * self.config.market.tools_share;
-        self.buy(Good::Tools, buyer, wanted, budget as Money, offers)
-    }
-
-    /// Сколько ещё инструментов окупится при такой цене и сегодняшней загрузке.
-    ///
-    /// Инструмент окупается, если `прирост дневной выручки * payback >= цена`. Прирост выручки –
-    /// производная выпуска по капиталу, отсюда предельный размер капитала.
-    pub(crate) fn profitable_tools(&self, bot: usize, tool_price: f64) -> Qty {
-        let production = &self.config.production;
-        let owned = self.goods.own(Good::Tools, bot);
-        let profession = self.bots.profession[bot];
-        let exponent = production.capital_exponent;
-        let revenue_at_unit_capital = self.full_output(bot)
-            / pow(production.bare_hands + to_units(owned), exponent)
-            * pow(self.bots.labor[bot], production.labor_exponent)
-            * self.health(bot)
-            * self.price(profession, bot);
-        let payback = self.config.market.tool_payback_days;
-        let capital = pow(exponent * revenue_at_unit_capital * payback / tool_price, 1.0 / (1.0 - exponent));
-        (to_qty(capital - production.bare_hands) - owned).max(0)
-    }
-
-    /// Насколько сильно бот хочет товар: польза единицы, раздел 4 описания.
-    fn priority(&self, good: Good, bot: usize) -> f64 {
-        let needs = &self.config.needs;
-        let need = needs.get(good);
-        // Товар нужен на завтра, поэтому считаем, что сегодняшний спад уже случился.
-        let after_decay =
-            |good: Good| (self.bots.satisfaction[good as usize][bot] - needs.get(good).decay).clamp(0.0, 1.0);
-        let priority = need.preference * (1.0 - after_decay(good));
-        let consumption = &self.config.consumption;
-        match good {
-            Good::Food => priority * need.effect / consumption.food_per_day,
-            _ => {
-                let food_closed = (after_decay(Good::Food) / needs.threshold).min(1.0);
-                let gate = 1.0 - needs.order * (1.0 - food_closed);
-                let daily_norm = consumption.wardrobe * consumption.clothes_wear;
-                priority * gate * self.satiety(bot) * need.effect / daily_norm
-            }
-        }
-    }
-
-    /// Наибольшая доля денег, которую бот потратит на товар за день.
-    pub(crate) fn spending_share(&self, good: Good, bot: usize) -> f64 {
-        let market = &self.config.market;
-        match good {
-            Good::Food => {
-                let hunger = 1.0 - self.bots.satisfaction[Good::Food as usize][bot];
-                market.food_share + (market.hungry_food_share - market.food_share) * hunger
-            }
-            Good::Clothes => market.clothes_share,
-            Good::Tools => market.tools_share,
-        }
-    }
-
     pub(crate) fn price(&self, good: Good, seller: usize) -> f64 {
         self.bots.price[good as usize][seller]
     }
 
+    /// Есть ли у бота что продать. Начатая вещь не продаётся.
+    pub(crate) fn has_goods(&self, good: Good, bot: usize) -> bool {
+        self.goods.shop(good, bot) >= self.lot(good)
+    }
+
     /// Случайные продавцы, от дешёвых к дорогим. При равной цене порядок остаётся случайным.
-    fn find_offers(&self, good: Good, buyer: usize, fair: &mut Fair, rng: &mut Rng) {
+    /// Возвращает лучшую цену, а без предложений или при своём товаре – рыночную.
+    pub(crate) fn find_offers(&self, good: Good, buyer: usize, fair: &mut Fair, rng: &mut Rng) -> f64 {
         let sellers = &mut fair.sellers[good as usize];
         let offers = &mut fair.offers[good as usize];
         let limit = self.config.market.offers as usize;
@@ -164,33 +81,38 @@ impl World {
             }
             let pick = rng.below(sellers.len());
             let seller = sellers[pick];
-            if self.goods.shop(good, seller) == 0 {
+            if !self.has_goods(good, seller) {
                 sellers.swap_remove(pick);
             } else if seller != buyer && !offers.contains(&seller) {
                 offers.push(seller);
             }
         }
         offers.sort_by(|&a, &b| self.price(good, a).total_cmp(&self.price(good, b)));
+        match offers.first() {
+            Some(&cheapest) if !self.has_goods(good, buyer) => self.price(good, cheapest),
+            _ => self.market_price[good as usize],
+        }
     }
 
-    /// Покупает у самых дешёвых, пока хватает бюджета и товара.
-    fn buy(
+    /// Покупает у самых дешёвых, пока хватает бюджета и товара. Возвращает потраченную сумму.
+    pub(crate) fn buy(
         &mut self,
         good: Good,
         buyer: usize,
         mut wanted: Qty,
-        mut budget: Money,
-        offers: &[usize],
-    ) -> Result<(), SimError> {
-        for &seller in offers {
+        budget: Money,
+        fair: &Fair,
+    ) -> Result<Money, SimError> {
+        let mut left = budget;
+        for &seller in &fair.offers[good as usize] {
             let price = self.price(good, seller);
-            let affordable = (budget as f64 * UNIT as f64 / price) as Qty;
-            let qty = wanted.min(affordable).min(self.goods.shop(good, seller));
+            let affordable = (left as f64 * UNIT as f64 / price) as Qty;
+            let qty = self.whole_lots(good, wanted.min(affordable).min(self.goods.shop(good, seller)));
             if qty == 0 {
                 break;
             }
             // Округляем вверх, чтобы малая покупка не стала бесплатной.
-            let cost = ((price * to_units(qty)).ceil() as Money).min(budget);
+            let cost = ((price * to_units(qty)).ceil() as Money).min(left);
             self.ledger.transfer(self.bots.accounts[buyer], self.bots.accounts[seller], cost)?;
             self.goods.hand_over(good, seller, buyer, qty)?;
             let sales = &mut self.sales_today[good as usize];
@@ -199,9 +121,9 @@ impl World {
             self.bots.income_today[seller] += cost as f64;
             self.bots.sold_today[good as usize][seller] = true;
             wanted -= qty;
-            budget -= cost;
+            left -= cost;
         }
-        Ok(())
+        Ok(budget - left)
     }
 }
 
@@ -227,13 +149,9 @@ mod tests {
     }
 
     fn visit(world: &mut World, buyer: usize) {
-        let mut fair = Fair {
-            sellers: Good::ALL
-                .map(|good| (0..world.bots.len()).filter(|&bot| world.goods.shop(good, bot) > 0).collect()),
-            offers: Default::default(),
-        };
+        let mut fair = world.open_fair();
         let mut rng = world.rng(buyer, Purpose::Offers);
-        world.buy_for_needs(buyer, &mut fair, &mut rng).unwrap();
+        world.go_shopping(buyer, &mut fair, &mut rng).unwrap();
     }
 
     #[test]
@@ -241,12 +159,28 @@ mod tests {
         let mut world = food_market(&[300.0, 100.0, 200.0]);
         // Нужно три единицы, но бюджет ограничен долей денег.
         world.bots.satisfaction[Good::Food as usize][0] = 1.0;
-        let budget = world.money(0) as f64 * world.config.market.food_share;
-        world.config.market.food_share *= 150.0 / budget;
+        world.config.market.daily_share = 150.0 / world.money(0) as f64;
         visit(&mut world, 0);
         assert_eq!(world.goods.shop(Good::Food, 2), 0, "самое дешёвое раскуплено");
         assert_eq!(world.goods.shop(Good::Food, 3), 750, "на остаток куплена четверть по 200");
         assert_eq!(world.goods.shop(Good::Food, 1), UNIT, "дорогое не тронуто");
+    }
+
+    /// Начатая вещь не продаётся и не считается предложением, а еду можно взять любой долей.
+    #[test]
+    fn clothes_are_sold_only_in_whole_units() {
+        let mut world = food_market(&[250.0, 250.0]);
+        world.config.market.daily_share = 1.0;
+        world.goods = Goods::new(world.bots.len(), [0; Good::COUNT]);
+        world.bots.satisfaction[Good::Food as usize].fill(1.0);
+        world.goods.produce(Good::Clothes, 1, 2 * UNIT + 700).unwrap();
+        world.goods.produce(Good::Clothes, 2, 900).unwrap();
+        world.goods.produce(Good::Food, 1, 700).unwrap();
+        visit(&mut world, 0);
+        assert_eq!(world.goods.own(Good::Clothes, 0), 2 * UNIT);
+        assert_eq!(world.goods.shop(Good::Clothes, 1), 700);
+        assert_eq!(world.goods.shop(Good::Clothes, 2), 900);
+        assert_eq!(world.goods.own(Good::Food, 0), 700);
     }
 
     #[test]
@@ -277,50 +211,8 @@ mod tests {
             (before - world.money(0)) as f64 / before as f64
         };
         let market = default_config().market;
-        assert!((spent(1.0) - market.food_share).abs() < 0.01);
-        assert!((spent(0.0) - market.hungry_food_share).abs() < 0.01);
+        assert!((spent(1.0) - market.daily_share).abs() < 0.01);
+        assert!((spent(0.0) - market.hungry_share).abs() < 0.01);
         assert!(spent(0.5) > spent(1.0) && spent(0.5) < spent(0.0));
-    }
-
-    #[test]
-    fn hunger_puts_food_before_clothes() {
-        let mut world = food_market(&[500.0]);
-        let (food, clothes) = (Good::Food as usize, Good::Clothes as usize);
-        world.bots.satisfaction[clothes][0] = 0.0;
-        world.bots.satisfaction[food][0] = 1.0;
-        let calm = world.priority(Good::Clothes, 0);
-        world.bots.satisfaction[food][0] = 0.3;
-        assert!(world.priority(Good::Clothes, 0) < calm / 2.0);
-        world.bots.satisfaction[food][0] = 0.0;
-        assert_eq!(world.priority(Good::Clothes, 0), 0.0);
-        assert!(world.priority(Good::Food, 0) > 0.0);
-    }
-
-    #[test]
-    fn tools_are_bought_only_if_they_pay_back() {
-        let mut world = food_market(&[500.0]);
-        world.bots.labor[0] = 1.0;
-        let price = world.config.goods.tools.initial_price;
-        let bought = world.profitable_tools(0, price);
-        assert!(bought > 0);
-        assert!(world.profitable_tools(0, price * 2.0) < bought);
-        assert_eq!(world.profitable_tools(0, price * 1000.0), 0);
-
-        // Последняя купленная доля окупается ровно за заданный срок.
-        world.goods = Goods::new(world.bots.len(), [0, 0, bought]);
-        assert!(world.profitable_tools(0, price) <= 1);
-        let profession = world.bots.profession[0];
-        let before = world.full_output(0);
-        world.goods = Goods::new(world.bots.len(), [0, 0, bought + 10]);
-        let extra = (world.full_output(0) - before) * world.health(0) * world.price(profession, 0);
-        let payback = price * 0.01 / extra;
-        assert!((payback / world.config.market.tool_payback_days - 1.0).abs() < 0.02, "{payback}");
-    }
-
-    #[test]
-    fn idle_bot_does_not_invest() {
-        let mut world = food_market(&[500.0]);
-        world.bots.labor[0] = 0.0;
-        assert_eq!(world.profitable_tools(0, 1.0), 0);
     }
 }
