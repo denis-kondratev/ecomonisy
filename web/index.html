@@ -8,30 +8,31 @@
     <script type="module" src="/src/main.ts"></script>
   </head>
   <body>
-    <div id="scene"></div>
-    <aside>
+    <header>
       <h1>Симулятор экономики</h1>
+      <p id="date">–</p>
       <div class="controls">
-        <button id="toggle" type="button">Запустить</button>
+        <button id="toggle" type="button" disabled>Запустить</button>
         <label>
-          Скорость
-          <select id="speed">
-            <option value="1">1 день</option>
-            <option value="10">10 дней</option>
-            <option value="30">месяц</option>
+          <span>Скорость</span>
+          <select id="speed" aria-label="Скорость">
+            <option value="1">1 день в секунду</option>
+            <option value="10">10 дней в секунду</option>
+            <option value="30" selected>Месяц в секунду</option>
+            <option value="90">3 месяца в секунду</option>
+            <option value="360">Год в секунду</option>
+            <option value="Infinity">Как можно быстрее</option>
           </select>
         </label>
+        <span id="pace"></span>
       </div>
-      <dl>
-        <dt>День</dt>
-        <dd id="day">–</dd>
-        <dt>Денег в мире</dt>
-        <dd id="money">–</dd>
-        <dt>Неравенство (Джини)</dt>
-        <dd id="gini">–</dd>
-      </dl>
-      <div id="chart"></div>
-      <p id="status" role="status"></p>
-    </aside>
+      <p id="status" role="alert"></p>
+    </header>
+    <section class="world" aria-label="Боты">
+      <div id="scene"></div>
+      <ul id="legend" class="legend"></ul>
+      <p class="hint">Один кубик – один бот. Низкий серый кубик учится новой профессии.</p>
+    </section>
+    <main id="charts"></main>
   </body>
 </html>

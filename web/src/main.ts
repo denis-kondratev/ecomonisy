@@ -1,72 +1,126 @@
 import configToml from "../../configs/default.toml?raw";
-import { LineChart } from "./chart";
+import { Dashboard } from "./dashboard";
+import { element, legendItem } from "./dom";
+import { advance, GOODS, readStats, type Stats, TRAINING } from "./economy";
+import { formatDate, whole } from "./format";
 import { WorldScene } from "./scene";
 import "./style.css";
 import init, { Simulation } from "./wasm/economy_wasm.js";
 
-const DAYS_PER_MONTH = 30;
-const MINOR_UNITS = 100;
-
-function element<T extends HTMLElement>(id: string): T {
-  const found = document.getElementById(id);
-  if (!found) throw new Error(`Нет элемента #${id}`);
-  return found as T;
-}
-
-const status = element("status");
+/** Сколько времени кадра отдаётся ядру. Остальное нужно графикам и прокрутке. */
+const STEP_BUDGET_MS = 9;
+/** После паузы вкладки не догоняем пропущенное время. */
+const MAX_FRAME_MS = 100;
+/** Чаще перекрашивать кубики незачем: глаз не успевает. */
+const WORLD_REFRESH_MS = 100;
+const PACE_REFRESH_MS = 1000;
 
 function fail(error: unknown): void {
   console.error(error);
-  status.textContent = error instanceof Error ? error.message : String(error);
+  const message = error instanceof Error ? error.message : String(error);
+  element("status").textContent = `Симуляция остановлена: ${message}`;
+  element<HTMLButtonElement>("toggle").disabled = true;
 }
 
 async function start(): Promise<void> {
   await init();
   const simulation = new Simulation(configToml);
-  const scene = new WorldScene(element("scene"), simulation.botMoney().length);
-  const chart = new LineChart(element("chart"), "Джини");
+  const history: Stats[] = [readStats(simulation)];
+  const scene = new WorldScene(element("scene"), simulation.botProfessions().length);
+  const dashboard = new Dashboard(element("charts"), history[0] as Stats);
   const toggle = element<HTMLButtonElement>("toggle");
   const speed = element<HTMLSelectElement>("speed");
-  let running = false;
+  const pace = element("pace");
 
-  const show = () => {
-    element("day").textContent = simulation.day.toLocaleString("ru");
-    element("money").textContent = (simulation.moneySupply / MINOR_UNITS).toLocaleString("ru");
-    element("gini").textContent = simulation.moneyGini.toFixed(3);
-    scene.update(simulation.botMoney());
+  const counts = [...GOODS.map(({ worker, color }) => ({ name: worker, color })), TRAINING].map(
+    ({ name, color }) => {
+      const { item, value } = legendItem(name, color);
+      element("legend").append(item);
+      return value;
+    },
+  );
+
+  const showWorld = () => {
+    element("date").textContent = formatDate(simulation.day);
+    const professions = simulation.botProfessions();
+    const training = simulation.botTraining();
+    scene.update(professions, training);
+    const totals = counts.map(() => 0);
+    professions.forEach((profession, bot) => {
+      const kind = training[bot] ? GOODS.length : profession;
+      totals[kind] = (totals[kind] ?? 0) + 1;
+    });
+    counts.forEach((text, kind) => {
+      text.data = whole(totals[kind] ?? 0);
+    });
   };
 
-  const advance = (days: number) => {
-    // До границы месяца, чтобы график на любой скорости получал одни и те же точки.
-    let left = days;
-    while (left > 0) {
-      const chunk = Math.min(left, DAYS_PER_MONTH - (simulation.day % DAYS_PER_MONTH));
-      simulation.step(chunk);
-      left -= chunk;
-      if (simulation.day % DAYS_PER_MONTH === 0) chart.push(simulation.day, simulation.moneyGini);
+  let running = false;
+  let previous = 0;
+  let owed = 0;
+  let shownDay = 0;
+  let shownAt = 0;
+  let paceDay = 0;
+  let paceAt = 0;
+
+  const showPace = (now: number) => {
+    if (now - paceAt < PACE_REFRESH_MS) return;
+    const actual = ((simulation.day - paceDay) / (now - paceAt)) * 1000;
+    // Обещанную скорость повторять незачем, а нехватку мощности показываем честно.
+    pace.textContent = actual < Number(speed.value) * 0.8 ? `${whole(actual)} дней/с` : "";
+    paceDay = simulation.day;
+    paceAt = now;
+  };
+
+  const resetPace = () => {
+    owed = 0;
+    paceDay = simulation.day;
+    paceAt = performance.now();
+    pace.textContent = "";
+  };
+
+  const frame = (now: number) => {
+    if (!running) return;
+    try {
+      owed += (Math.min(now - previous, MAX_FRAME_MS) / 1000) * Number(speed.value);
+      previous = now;
+      const months = history.length;
+      const days = Math.floor(owed);
+      if (days > 0) {
+        const lived = advance(simulation, days, STEP_BUDGET_MS, (stats) => history.push(stats));
+        // Не успели – долг не копим, иначе после снижения скорости мир ещё долго бежал бы.
+        owed = lived < days ? 0 : owed - lived;
+      }
+      if (history.length > months) dashboard.update(history);
+      if (simulation.day !== shownDay && now - shownAt >= WORLD_REFRESH_MS) {
+        shownDay = simulation.day;
+        shownAt = now;
+        showWorld();
+      }
+      showPace(now);
+      requestAnimationFrame(frame);
+    } catch (error) {
+      // Нарушена проверка денег или товаров: останавливаемся и показываем причину.
+      running = false;
+      fail(error);
     }
-    show();
   };
 
   toggle.addEventListener("click", () => {
     running = !running;
-    toggle.textContent = running ? "Пауза" : "Запустить";
-  });
-
-  chart.push(0, simulation.moneyGini);
-  show();
-
-  const frame = () => {
-    try {
-      if (running) advance(Number(speed.value));
-      scene.render();
+    toggle.textContent = running ? "Пауза" : "Продолжить";
+    resetPace();
+    if (running) {
+      previous = performance.now();
       requestAnimationFrame(frame);
-    } catch (error) {
-      // Нарушена денежная проверка: останавливаемся и показываем причину.
-      fail(error);
+    } else {
+      showWorld();
     }
-  };
-  frame();
+  });
+  speed.addEventListener("change", resetPace);
+
+  showWorld();
+  toggle.disabled = false;
 }
 
 start().catch(fail);

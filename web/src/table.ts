@@ -1,0 +1,64 @@
+import { create } from "./dom";
+import { GOODS, type Stats, TRAINING, traineeCount } from "./economy";
+import { formatMonth, percent, twoDigits, whole } from "./format";
+
+const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
+  { title: "Месяц", value: (stats) => formatMonth(stats.day) },
+  ...GOODS.map(({ name }, i) => ({
+    title: `${name}: цена`,
+    value: (stats: Stats) => twoDigits(stats.goods[i]?.price ?? 0),
+  })),
+  ...GOODS.map(({ name }, i) => ({
+    title: `${name}: выпуск`,
+    value: (stats: Stats) => whole(stats.goods[i]?.output ?? 0),
+  })),
+  ...GOODS.map(({ worker }, i) => ({
+    title: worker,
+    value: (stats: Stats) => whole(stats.goods[i]?.workers ?? 0),
+  })),
+  { title: TRAINING.name, value: (stats) => whole(traineeCount(stats)) },
+  { title: "Голодают", value: (stats) => percent(stats.hungryShare) },
+  { title: "Джини", value: (stats) => twoDigits(stats.gini) },
+  { title: "У богатых 10%", value: (stats) => percent(stats.top10Share) },
+];
+
+/** Те же данные числами. Строки добавляются, только пока таблица открыта. */
+export class MonthTable {
+  private readonly details = create("details");
+  private readonly body = create("tbody");
+  private months: Stats[] = [];
+
+  constructor(container: HTMLElement) {
+    const table = create("table");
+    const head = create("tr");
+    for (const { title } of COLUMNS) {
+      const cell = create("th", "", title);
+      cell.scope = "col";
+      head.append(cell);
+    }
+    const thead = create("thead");
+    thead.append(head);
+    table.append(thead, this.body);
+    const scroll = create("div", "table");
+    scroll.tabIndex = 0;
+    scroll.append(table);
+    this.details.append(create("summary", "", "Все числа по месяцам"), scroll);
+    this.details.addEventListener("toggle", () => this.fill());
+    container.append(this.details);
+  }
+
+  update(months: Stats[]): void {
+    this.months = months;
+    this.fill();
+  }
+
+  /** Новые месяцы сверху. */
+  private fill(): void {
+    if (!this.details.open) return;
+    for (const stats of this.months.slice(this.body.rows.length)) {
+      const row = create("tr");
+      row.append(...COLUMNS.map(({ value }) => create("td", "", value(stats))));
+      this.body.prepend(row);
+    }
+  }
+}

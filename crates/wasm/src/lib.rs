@@ -1,7 +1,19 @@
 //! Тонкий мост в браузер. Правил экономики здесь быть не должно.
 
 use economy_core::{World, WorldConfig};
+use serde::Deserialize;
 use wasm_bindgen::prelude::*;
+
+/// Дни учёбы не видны снаружи ядра, поэтому читаются из сохранённого состояния мира.
+#[derive(Deserialize)]
+struct SavedWorld {
+    bots: SavedBots,
+}
+
+#[derive(Deserialize)]
+struct SavedBots {
+    training_left: Vec<u32>,
+}
 
 #[wasm_bindgen]
 pub struct Simulation {
@@ -33,20 +45,23 @@ impl Simulation {
         self.world.day()
     }
 
-    /// Деньги ботов для отрисовки. `f64` точен до 2^53 минимальных единиц.
-    #[wasm_bindgen(js_name = botMoney)]
-    pub fn bot_money(&self) -> Vec<f64> {
-        self.world.bot_money().into_iter().map(|m| m as f64).collect()
+    /// Показатели мира (`Stats`) в JSON. Потоки – с начала месяца, деньги – в минимальных единицах.
+    #[wasm_bindgen(js_name = statsJson)]
+    pub fn stats_json(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.world.stats())?)
     }
 
-    #[wasm_bindgen(getter, js_name = moneySupply)]
-    pub fn money_supply(&self) -> f64 {
-        self.world.stats().money_supply as f64
+    /// Номер профессии каждого бота в порядке `Good::ALL`.
+    #[wasm_bindgen(js_name = botProfessions)]
+    pub fn bot_professions(&self) -> Vec<u8> {
+        self.world.bot_professions().iter().map(|&good| good as u8).collect()
     }
 
-    #[wasm_bindgen(getter, js_name = moneyGini)]
-    pub fn money_gini(&self) -> f64 {
-        self.world.stats().money_gini
+    /// 1 – бот учится новой профессии, 0 – работает.
+    #[wasm_bindgen(js_name = botTraining)]
+    pub fn bot_training(&self) -> Result<Vec<u8>, JsError> {
+        let saved: SavedWorld = serde_json::from_slice(&serde_json::to_vec(&self.world)?)?;
+        Ok(saved.bots.training_left.iter().map(|&days| u8::from(days > 0)).collect())
     }
 
     pub fn fingerprint(&self) -> String {

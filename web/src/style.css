@@ -1,21 +1,112 @@
 :root {
   color-scheme: dark;
+  --page: #14171c;
+  --panel: #1c2027;
+  --ink: #e6e8eb;
+  --muted: #9aa3ae;
+  --line: #2c323b;
   font:
-    15px / 1.5 system-ui,
+    15px / 1.45 system-ui,
     sans-serif;
-  background: #14171c;
-  color: #e6e8eb;
+  background: var(--page);
+  color: var(--ink);
+}
+
+* {
+  box-sizing: border-box;
 }
 
 body {
   margin: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 2fr) minmax(0, 3fr);
   height: 100dvh;
 }
 
+h1,
+h2,
+h3,
+p,
+ul,
+figure {
+  margin: 0;
+  padding: 0;
+}
+
+h1 {
+  font-size: 16px;
+}
+
+h2 {
+  font-size: 17px;
+}
+
+h3 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+header {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  align-items: center;
+  padding: 10px 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+#date {
+  min-width: 13em;
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+
+button,
+select {
+  font: inherit;
+  min-height: 36px;
+  padding: 4px 12px;
+}
+
+#toggle {
+  min-width: 8em;
+}
+
+#pace,
+.hint,
+.month {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+#status {
+  color: #ff9b8a;
+}
+
+#status:empty {
+  display: none;
+}
+
+.world {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-bottom: 14px;
+  border-right: 1px solid var(--line);
+}
+
 #scene {
-  min-width: 0;
+  flex: 1;
   min-height: 0;
   overflow: hidden;
 }
@@ -24,48 +115,201 @@ body {
   display: block;
 }
 
-aside {
-  padding: 20px;
-  overflow: auto;
-  background: #1c2027;
-}
-
-h1 {
-  margin: 0 0 16px;
-  font-size: 18px;
-}
-
-.controls {
+.legend {
   display: flex;
-  gap: 12px;
-  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  list-style: none;
+  font-size: 13px;
+  color: var(--muted);
 }
 
-button,
-select {
-  font: inherit;
-  padding: 6px 12px;
+.world > .legend,
+.world > .hint {
+  padding: 6px 20px 0;
 }
 
-dl {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px;
-  margin: 20px 0;
-}
-
-dd {
-  margin: 0;
+.legend strong {
+  color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
 
-#status {
-  color: #ff9b8a;
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 2px;
 }
 
-@media (max-width: 720px) {
+main {
+  overflow: auto;
+  padding: 4px 20px 24px;
+}
+
+.period {
+  display: block;
+  padding-top: 12px;
+}
+
+main > section {
+  padding: 16px 0 4px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.grid.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.grid.wide {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+}
+
+.chart {
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 8px;
+}
+
+.chart .u-vt {
+  border-right: 1px solid var(--muted);
+}
+
+.bars {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  list-style: none;
+  font-size: 13px;
+}
+
+.bars li {
+  display: grid;
+  grid-template-columns: 11.5em minmax(0, 1fr) 4em;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+}
+
+.bars strong {
+  color: var(--ink);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.bar {
+  display: block;
+  width: 0;
+  height: 10px;
+  border-radius: 0 4px 4px 0;
+  background: #9887ef;
+}
+
+details {
+  margin-top: 20px;
+}
+
+summary {
+  cursor: pointer;
+}
+
+.table {
+  max-height: 400px;
+  margin-top: 10px;
+  overflow: auto;
+}
+
+table {
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+th,
+td {
+  padding: 4px 10px;
+  text-align: right;
+}
+
+th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  color: var(--muted);
+}
+
+th:first-child,
+td:first-child {
+  text-align: left;
+}
+
+@media (max-width: 760px) {
   body {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    display: block;
+    height: auto;
+  }
+
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    gap: 6px 12px;
+    padding: 8px 14px;
+  }
+
+  h1 {
+    display: none;
+  }
+
+  /* Иначе кнопка и выбор скорости не помещаются в одну строку. */
+  .controls label span {
+    display: none;
+  }
+
+  .controls {
+    flex-wrap: nowrap;
+  }
+
+  #pace {
+    position: absolute;
+    top: 12px;
+    right: 14px;
+  }
+
+  .world {
+    border-right: 0;
+  }
+
+  #scene {
+    flex: none;
+    height: 260px;
+  }
+
+  .world > .legend,
+  .world > .hint {
+    padding-inline: 14px;
+  }
+
+  main {
+    padding-inline: 14px;
+  }
+
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

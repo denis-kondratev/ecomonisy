@@ -1,5 +1,14 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, expect, test } from "vitest";
+import {
+  advance,
+  DAYS_PER_MONTH,
+  readStats,
+  type Stats,
+  summarizeGroups,
+  traineeCount,
+} from "./economy";
+import { formatDate, formatMonth } from "./format";
 import { initSync, Simulation } from "./wasm/economy_wasm.js";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url));
@@ -27,4 +36,87 @@ test("развилка не зависит от исходного мира", ()
 
 test("ошибка в настройках доходит до интерфейса", () => {
   expect(() => new Simulation("seed = 1")).toThrow("ошибка в настройках");
+});
+
+test("показатели переведены в монеты и сходятся с ядром", () => {
+  const simulation = new Simulation(config);
+  const core = JSON.parse(simulation.statsJson());
+  const start = readStats(simulation);
+  expect(start.money).toBe(core.money_supply / 100);
+  // Цена первого дня – из настроек: 250 минимальных единиц.
+  expect(start.goods[0]?.price).toBe(core.goods[0].price / 100);
+  const bots = start.resolveGroups.reduce((sum, group) => sum + group.bots, 0);
+  const money = start.resolveGroups.reduce((sum, group) => sum + group.money * group.bots, 0);
+  expect(bots).toBe(simulation.botProfessions().length);
+  expect(money).toBeCloseTo(start.money, 3);
+});
+
+test("профессии и ученики у ботов те же, что в показателях", () => {
+  const simulation = new Simulation(config);
+  let seen = 0;
+  for (let month = 0; month < 6; month++) {
+    simulation.step(DAYS_PER_MONTH);
+    const stats = readStats(simulation);
+    const training = simulation.botTraining();
+    const professions = simulation.botProfessions();
+    stats.goods.forEach(({ workers, trainees }, good) => {
+      const bots = [...professions.keys()].filter((bot) => professions[bot] === good);
+      expect(bots.filter((bot) => training[bot]).length).toBe(trainees);
+      expect(bots.filter((bot) => !training[bot]).length).toBe(workers);
+    });
+    seen += traineeCount(stats);
+  }
+  expect(seen).toBeGreaterThan(0);
+});
+
+test("месяц записывается в последний день, скорость не влияет на показатели", () => {
+  const run = (chunk: number) => {
+    const simulation = new Simulation(config);
+    const months: Stats[] = [];
+    while (simulation.day < 90) {
+      advance(simulation, Math.min(chunk, 90 - simulation.day), 1e9, (stats) => months.push(stats));
+    }
+    return months;
+  };
+  const months = run(1);
+  expect(months.map(({ day }) => day)).toEqual([30, 60, 90]);
+  expect(run(47)).toEqual(months);
+});
+
+test("без запаса времени проживается ровно один день", () => {
+  const simulation = new Simulation(config);
+  expect(advance(simulation, 100, 0, () => {})).toBe(1);
+  expect(simulation.day).toBe(1);
+});
+
+test("группы решимости сводятся за последний год, а переходы – за всё время", () => {
+  const month = (day: number, income: number): Stats => ({
+    day,
+    money: 0,
+    gini: 0,
+    top10Share: 0,
+    hungryShare: 0,
+    goods: [],
+    resolveGroups: Array.from({ length: 5 }, () => ({
+      bots: 200,
+      money: day,
+      income,
+      satisfaction: 0.5,
+      careerChanges: 1,
+    })),
+  });
+  const months = Array.from({ length: 24 }, (_, i) => month((i + 1) * 30, i < 12 ? 100 : 7));
+  expect(summarizeGroups(months)[4]).toEqual({
+    income: 7,
+    money: 720,
+    satisfaction: 0.5,
+    changesPer100: 12,
+  });
+});
+
+test("дата считается с первого дня первого года", () => {
+  expect(formatDate(1)).toBe("Год 1, месяц 1, день 1");
+  expect(formatDate(360)).toBe("Год 1, месяц 12, день 30");
+  expect(formatDate(361)).toBe("Год 2, месяц 1, день 1");
+  expect(formatMonth(390)).toBe("Год 2, месяц 1");
 });

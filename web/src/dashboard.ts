@@ -1,0 +1,127 @@
+import { MonthlyChart, type Series } from "./chart";
+import { create, section } from "./dom";
+import { GOODS, type Stats, TRAINING, traineeCount } from "./economy";
+import { compact, percent, twoDigits, whole } from "./format";
+import { ResolveComparison } from "./resolve";
+import { MonthTable } from "./table";
+
+/** Показатели всего мира не должны выглядеть как один из товаров. */
+const NEUTRAL = "#d5dae0";
+const SMALL = 120;
+
+/** Все графики справа от мира. */
+export class Dashboard {
+  private readonly charts: MonthlyChart[];
+  private readonly resolve: ResolveComparison;
+  private readonly table: MonthTable;
+  private readonly period: HTMLSelectElement;
+  private history: Stats[] = [];
+
+  constructor(container: HTMLElement, start: Stats) {
+    const label = create("label", "period", "Графики за ");
+    this.period = create("select");
+    // Скачок цен в начале мира сплющивает всё, что было потом: за последние годы видно подробнее.
+    this.period.append(new Option("всё время", ""), new Option("последние 3 года", "36"));
+    this.period.addEventListener("change", () => this.updateCharts());
+    label.append(this.period);
+    container.append(label);
+
+    const add = (title: string, hint: string) => {
+      const { root, grid } = section(title, hint);
+      container.append(root);
+      return grid;
+    };
+
+    const professions = add("Кто кем работает", "Число ботов в каждой профессии на конец месяца.");
+    professions.classList.add("single");
+    const prices = add(
+      "Цены",
+      "Средняя цена единицы товара за месяц, в монетах. У каждого товара своя шкала.",
+    );
+    const output = add(
+      "Выпуск",
+      "Сколько единиц товара сделано за месяц. У каждого товара своя шкала.",
+    );
+    const people = add(
+      "Голод и неравенство",
+      `Во всём мире ${whole(start.money)} монет, и новых пока никто не выпускает. Индекс Джини: ` +
+        "0 – деньги у всех поровну, 1 – все деньги у одного.",
+    );
+
+    const perGood = (grid: HTMLElement, key: "price" | "output") =>
+      GOODS.map(
+        ({ name, color }, i) =>
+          new MonthlyChart(grid, {
+            title: name,
+            series: [
+              {
+                name: key === "price" ? "монет" : "единиц",
+                color,
+                value: ({ day, goods }) => (day === 0 ? null : (goods[i]?.[key] ?? null)),
+              },
+            ],
+            format: key === "price" ? twoDigits : whole,
+            axisFormat: compact,
+            height: SMALL,
+            minTop: 0,
+          }),
+      );
+    const share = (title: string, unit: string, minTop: number, value: Series["value"]) =>
+      new MonthlyChart(people, {
+        title,
+        series: [{ name: unit, color: NEUTRAL, value }],
+        format: percent,
+        axisFormat: percent,
+        height: SMALL,
+        minTop,
+      });
+
+    this.charts = [
+      new MonthlyChart(professions, {
+        title: "Ботов",
+        series: [
+          ...GOODS.map(({ worker, color }, i) => ({
+            name: worker,
+            color,
+            value: ({ goods }: Stats) => goods[i]?.workers ?? null,
+          })),
+          { ...TRAINING, value: traineeCount },
+        ],
+        format: whole,
+        axisFormat: whole,
+        height: 190,
+        minTop: 0,
+      }),
+      ...perGood(prices, "price"),
+      ...perGood(output, "output"),
+      share("Голодают", "ботов", 0.05, ({ day, hungryShare }) => (day === 0 ? null : hungryShare)),
+      new MonthlyChart(people, {
+        title: "Индекс Джини",
+        series: [{ name: "из 1", color: NEUTRAL, value: ({ gini }) => gini }],
+        format: twoDigits,
+        axisFormat: compact,
+        height: SMALL,
+        minTop: 0.5,
+      }),
+      share("Доля денег у богатых 10%", "всех денег", 0.5, ({ top10Share }) => top10Share),
+    ];
+    this.resolve = new ResolveComparison(container);
+    this.table = new MonthTable(container);
+    this.update([start]);
+  }
+
+  /** `history` начинается с начального мира, дальше – по записи на каждый месяц. */
+  update(history: Stats[]): void {
+    this.history = history;
+    this.updateCharts();
+    const months = history.slice(1);
+    this.resolve.update(months);
+    this.table.update(months);
+  }
+
+  private updateCharts(): void {
+    const months = Number(this.period.value);
+    const shown = months > 0 ? this.history.slice(-months - 1) : this.history;
+    for (const chart of this.charts) chart.update(shown);
+  }
+}
