@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Чувствительность настроек и опыт с решимостью (шаг 7 плана этапа 1).
+"""Чувствительность настроек, сравнение правил цены и опыты с характером (шаг 7 плана этапа 1).
 
   cargo build --release -p economy-runner
   python3 scripts/calibrate.py run --out out/calibration        # все варианты, можно прервать и продолжить
   python3 scripts/calibrate.py run --out out/calibration --only wardrobe,market.,switches --seconds 50
   python3 scripts/calibrate.py table --out out/calibration      # сводка в Markdown
-  python3 scripts/calibrate.py resolve --out out/calibration    # пять групп решимости, вариант base
+  python3 scripts/calibrate.py compare --out out/calibration    # старые и новые цены, два старта
+  python3 scripts/calibrate.py traits --out out/calibration     # группы решимости и амбициозности, вариант base
+  python3 scripts/calibrate.py movers --out out/calibration     # кто первым бросил фермерство, первые 2 года
 
 Критерии считает сам `economy --check`. Здесь к ним добавлены абсолютные показатели: критерии сравнивают
 цены со 2-м годом и не заметят мир, который рухнул раньше. Пометка в таблице – подсказка, а не критерий.
@@ -36,9 +38,20 @@ SEEDS = 20
 MAX_ONE = {
     "needs.initial", "needs.hunger_threshold", "needs.threshold", "needs.order",
     "production.labor_exponent", "production.hungry_productivity", "market.hungry_share",
+    "pricing.search.usual_sales",
 }  # fmt: skip
 # Дополнительные значения там, где важна граница, а не только ×0,5 и ×2.
 EXTRA = {"consumption.wardrobe": (25, 35, 70, 85), "initial_goods.tools": (1,)}
+MIXED = {"goods.food.initial_share": 0.35, "goods.clothes.initial_share": 0.45, "goods.tools.initial_share": 0.2}
+OLD_PRICES = {"pricing.rule": "stock"}
+# Старые и новые цены на одних seed, с одними фермерами и со смешанным стартом. Последний – мир до новых правил.
+COMPARED = {
+    "base": ("новые цены, все фермеры", {}),
+    "compare.new_mixed": ("новые цены, смешанный старт", MIXED),
+    "compare.old_farmers": ("старые цены, все фермеры", OLD_PRICES),
+    "compare.old_mixed": ("старые цены, смешанный старт", {**OLD_PRICES, **MIXED}),
+    "compare.old_world": ("то же без желаемого дохода", {**OLD_PRICES, **MIXED, "switches.desired_income": False}),
+}
 # Квантиль Стьюдента 0,975 для 19 степеней свободы.
 T95 = 2.093
 
@@ -78,9 +91,11 @@ def to_toml(table, prefix=""):
 
 def variants(config):
     """Имя варианта и отличия от настроек по умолчанию."""
-    yield "base", {}
+    for name, (_, changes) in COMPARED.items():
+        yield name, changes
     for path, value in leaves(config):
-        if path in ("seed", "population") or path.endswith((".inputs", ".initial_share")):
+        # Числа старого правила цены при новом ни на что не влияют.
+        if path in ("seed", "population") or path.startswith("pricing.stock.") or path.endswith((".inputs", ".initial_share", ".rule")):
             continue
         if isinstance(value, bool):
             yield f"{path}=off", {path: False}
@@ -91,15 +106,6 @@ def variants(config):
     for path, values in EXTRA.items():
         for value in values:
             yield f"{path}={value}", {path: value}
-    # Сумма долей профессий равна 1, поэтому разницу отдаём портным.
-    shares = {good: config["goods"][good]["initial_share"] for good in GOODS}
-    for good in ("food", "tools"):
-        for factor in (0.5, 2):
-            share = shares[good] * factor
-            clothes = round(shares["clothes"] + shares[good] - share, 9)
-            if clothes >= 0:
-                name = f"goods.{good}.initial_share"
-                yield f"{name}_x{factor}", {name: share, "goods.clothes.initial_share": clothes}
 
 
 def command_run(args, config):
@@ -136,9 +142,17 @@ def failed(text):
     return ", ".join(re.findall(r"^НЕТ\s+(\d)\.", text, re.M))
 
 
+def number(text):
+    """Пустая ячейка – показателя нет, слово (название профессии) остаётся словом."""
+    try:
+        return float(text)
+    except ValueError:
+        return text or None
+
+
 def read(path):
     with open(path) as file:
-        return [{key: float(value) for key, value in row.items()} for row in csv.DictReader(file)]
+        return [{key: number(value) for key, value in row.items()} for row in csv.DictReader(file)]
 
 
 def mean(values):
@@ -209,59 +223,172 @@ def interval(values):
     return mean(values), T95 * error, sum(value > 0 for value in values)
 
 
-def command_resolve(args, _config):
-    rows = [r for r in read(args.out / f"{args.variant}.csv") if r["day"] > WARMUP]
-    seeds = sorted({r["seed"] for r in rows})
+def by_seed(rows):
+    result = {}
+    for row in rows:
+        result.setdefault(row["seed"], []).append(row)
+    return result
+
+
+def autocorrelation(values, lag):
+    center = mean(values)
+    shifts = [value - center for value in values]
+    return sum(a * b for a, b in zip(shifts, shifts[lag:])) / sum(a * a for a in shifts)
+
+
+def price_behaviour(runs, good):
+    """После 2-го года: изменение за месяц, размах внутри года, волны и разброс между продавцами."""
+    result = {"change": [], "range": [], "lag3": [], "lag6": [], "spread": []}
+    for rows in runs.values():
+        rows = [r for r in rows if r["day"] > 2 * YEAR]
+        prices = [r[f"{good}_price"] for r in rows]
+        changes = [new / old - 1 for old, new in zip(prices, prices[1:])]
+        years = [prices[i : i + 12] for i in range(0, len(prices), 12)]
+        result["change"].append(mean([abs(change) for change in changes]))
+        result["range"].append(mean([(max(year) - min(year)) / mean(year) for year in years]))
+        result["lag3"].append(autocorrelation(changes, 3))
+        result["lag6"].append(autocorrelation(changes, 6))
+        spread = [(r[f"{good}_asked_high"] - r[f"{good}_asked_low"]) / r[f"{good}_asked_median"] for r in rows]
+        result["spread"].append(mean(spread))
+    return {key: mean(values) for key, values in result.items()}
+
+
+def command_compare(args, config):
+    table = []
+    for name, (title, changes) in COMPARED.items():
+        text = (args.out / f"{name}.txt").read_text()
+        rows = read(args.out / f"{name}.csv")
+        item = summary(changed(config, changes), rows)
+        prices = [price_behaviour(by_seed(rows), good) for good in GOODS]
+        goods = lambda key, form: " / ".join(format(price[key], form) for price in prices)
+        final = [r for r in rows if r["day"] > max(r["day"] for r in rows) - YEAR]
+        groups = [(r[f"resolve{g}_bots"], r[f"resolve{g}_satisfaction"]) for r in final for g in GROUPS]
+        table.append(
+            {
+                "": title,
+                "Не выполнены": failed(text) or "–",
+                "2. Продажи, мин.": measured(text, 2),
+                "3. Цена к 2-му году": measured(text, 3),
+                "4. Дней без работников": measured(text, 4),
+                "5. Голодных, худший seed": measured(text, 5),
+                "6. Скорость": measured(text, 6),
+                "7. Последний год ко 2-му": measured(text, 7),
+                "Пик 1-го года к старту": " / ".join(f"{value:.2f}" for value in item["peak"]),
+                "Цена 10-го года к старту": " / ".join(f"{value:.2f}" for value in item["end"]),
+                "Изменение цены за месяц": goods("change", ".2%"),
+                "Размах цены за год": goods("range", ".1%"),
+                "Связь с изменением 3 мес. назад": goods("lag3", "+.2f"),
+                "Связь с изменением 6 мес. назад": goods("lag6", "+.2f"),
+                "Разброс между продавцами": goods("spread", ".0%"),
+                "Голодных в среднем": f"{item['hungry']:.2%}",
+                "Работников на 10-м году": " / ".join(f"{mean([r[f'{g}_workers'] for r in final]):.0f}" for g in GOODS),
+                "Выпуск в месяц": " / ".join(f"{value:.0f}" for value in item["output"]),
+                "Удовлетворённость": f"{sum(n * s for n, s in groups) / sum(n for n, _ in groups):.3f}",
+                "Джини": f"{item['gini']:.3f}",
+            }
+        )
+    print("Через черту – еда / одежда / инструменты. Критерии 2–5 и 7 – худшее по seed, колебания – после 2-го года.\n")
+    for number, key in enumerate(table[0]):
+        print(f"| {key} | " + " | ".join(column[key] for column in table) + " |")
+        if number == 0:
+            print("|" + "---|" * (len(table) + 1))
+
+
+# Сравнения внутри одного seed: общий для групп шум мира вычитается.
+# «Середина лучше всех», только если группа 3 обгоняет и 1, и 5: обгон одной первой – это насыщение.
+CONTRASTS = {"5 − 1": (4, 0), "3 − 1": (2, 0), "5 − 3": (4, 2)}
+
+
+def show_interval(values, digits):
+    center, half, positive = interval(values)
+    return (
+        f"{center:+.{digits}f} (от {center - half:+.{digits}f} до {center + half:+.{digits}f}), "
+        f"больше нуля {positive} из {len(values)}"
+    )
+
+
+def command_traits(args, _config):
+    runs = by_seed([r for r in read(args.out / f"{args.variant}.csv") if r["day"] > WARMUP])
     metrics = {
         "Деньги": ("money", 1, 0),
         "Доход в день": ("income", 1, 1),
         "Удовлетворённость": ("satisfaction", 1, 4),
         "Переходов на бота в год": ("career_changes", 12, 3),
     }
-    # Сравнения внутри одного seed: общий для групп шум мира вычитается.
-    # «Середина лучше всех», только если группа 3 обгоняет и 1, и 5: обгон одной первой – это насыщение.
-    contrasts = {
-        "5 − 1": (-1, 0, 0, 0, 1),
-        "3 − 1": (-1, 0, 1, 0, 0),
-        "5 − 3": (0, 0, -1, 0, 1),
-        "3 − 2": (0, -1, 1, 0, 0),
-        "3 − 4": (0, 0, 1, -1, 0),
+    for trait, name in (("resolve", "Решимость"), ("ambition", "Амбициозность")):
+        first = [rows[0] for rows in runs.values()]
+        sizes = " / ".join(f"{mean([row[f'{trait}{g}_bots'] for row in first]):.0f}" for g in GROUPS)
+        print(f"\n### {name}, ботов в группах {sizes}\n")
+        print("| | 1 | 2 | 3 | 4 | 5 | " + " | ".join(CONTRASTS) + " |\n" + "|---" * 9 + "|")
+        for title, (column, scale, digits) in metrics.items():
+            table = []
+            for rows in runs.values():
+                bots = lambda g: rows[0][f"{trait}{g}_bots"] if column == "career_changes" else 1
+                table.append([mean([r[f"{trait}{g}_{column}"] for r in rows]) * scale / bots(g) for g in GROUPS])
+            cells = [f"{mean(values):.{digits}f}" for values in zip(*table)]
+            cells += [show_interval([row[a] - row[b] for row in table], digits) for a, b in CONTRASTS.values()]
+            print(f"| {title} | " + " | ".join(cells) + " |")
+
+
+def command_movers(args, _config):
+    path = args.out / "movers.csv"
+    command = [args.binary, "--config", args.config, "--years", "2", "--seeds", str(SEEDS), "--bots-csv", path]
+    subprocess.run(command, check=True, capture_output=True)
+    runs = {seed: {} for seed in range(1, SEEDS + 1)}
+    for row in read(path):
+        bot = runs[row["seed"]].setdefault(row["bot"], {**row, "incomes": []})
+        bot["incomes"].append(row["income"])
+        bot.update(first_move=row["first_move"], money=row["money"])
+
+    print("Доля ушедших из фермеров к концу месяца, %\n")
+    months = (2, 3, 4, 6, 12, 24)
+    print("| Решимость | " + " | ".join(f"{month}-й" for month in months) + " |\n" + "|---" * (len(months) + 1) + "|")
+    everyone = [bot for bots in runs.values() for bot in bots.values()]
+    for group in GROUPS:
+        own = [bot for bot in everyone if min(int(bot["resolve"] * 5), 4) == group - 1]
+        gone = [mean([(b["first_move"] or math.inf) <= 30 * month for b in own]) for month in months]
+        print(f"| {group} | " + " | ".join(f"{share:.0%}" for share in gone) + " |")
+
+    # Первые – сто ушедших раньше всех в своём мире, вторая волна – остальные ушедшие.
+    metrics = {
+        "Решимость": (lambda bot: bot["resolve"], 2),
+        "Доход в 1-й год": (lambda bot: bot["incomes"][0], 0),
+        "Доход во 2-й год": (lambda bot: bot["incomes"][1], 0),
+        "Доход за два года": (lambda bot: mean(bot["incomes"]), 0),
+        "Деньги в конце 2-го года": (lambda bot: bot["money"], 0),
     }
-    for title, (column, scale, digits) in metrics.items():
-        table = []
-        for seed in seeds:
-            own = [r for r in rows if r["seed"] == seed]
-            values = []
-            for group in GROUPS:
-                bots = 1 if column != "career_changes" else own[0][f"resolve{group}_bots"]
-                values.append(mean([r[f"resolve{group}_{column}"] for r in own]) * scale / bots)
-            table.append(values)
-        print(f"\n### {title}\n\n| Группа 1 | 2 | 3 | 4 | 5 |\n|---|---|---|---|---|")
-        print("| " + " | ".join(f"{mean(column):.{digits}f}" for column in zip(*table)) + " |")
-        best = [values.index(max(values)) + 1 for values in table]
-        print("\nЛучшая группа, число seed: " + ", ".join(f"{g} – {best.count(g)}" for g in GROUPS))
-        print("\n| Разница | Среднее | 95% интервал | Больше нуля |\n|---|---|---|---|")
-        for name, weights in contrasts.items():
-            values = [sum(w * v for w, v in zip(weights, row)) for row in table]
-            center, half, positive = interval(values)
-            print(
-                f"| {name} | {center:+.{digits}f} | от {center - half:+.{digits}f} "
-                f"до {center + half:+.{digits}f} | {positive} из {len(values)} |"
-            )
+    print("\n| | Первые 100 | Ушли позже | Не уходили | Первые − позже | Первые − не уходили |\n" + "|---" * 6 + "|")
+    groups = []
+    for bots in runs.values():
+        moved = sorted((b for b in bots.values() if b["first_move"]), key=lambda b: (b["first_move"], b["bot"]))
+        groups.append((moved[:100], moved[100:], [b for b in bots.values() if not b["first_move"]]))
+    for title, (value, digits) in metrics.items():
+        table = [[mean([value(bot) for bot in group]) for group in world] for world in groups]
+        cells = [f"{mean(column):.{digits}f}" for column in zip(*table)]
+        cells += [show_interval([row[0] - row[other] for row in table], digits) for other in (1, 2)]
+        print(f"| {title} | " + " | ".join(cells) + " |")
+    print("\nУшли сотыми: день", mean([world[0][-1]["first_move"] for world in groups]))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("run", "table", "resolve"))
+    parser.add_argument("command", choices=("run", "table", "compare", "traits", "movers"))
     parser.add_argument("--out", type=Path, default=ROOT / "out/calibration", help="папка результатов")
     parser.add_argument("--config", type=Path, default=ROOT / "configs/default.toml")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/economy")
     parser.add_argument("--only", help="части имён вариантов через запятую")
     parser.add_argument("--seconds", type=float, help="не начинать новый вариант позже этого времени")
-    parser.add_argument("--variant", default="base", help="какой вариант разбирать в resolve")
+    parser.add_argument("--variant", default="base", help="какой вариант разбирать в traits")
     args = parser.parse_args()
     config = tomllib.loads(args.config.read_text())
-    {"run": command_run, "table": command_table, "resolve": command_resolve}[args.command](args, config)
+    commands = {
+        "run": command_run,
+        "table": command_table,
+        "compare": command_compare,
+        "traits": command_traits,
+        "movers": command_movers,
+    }
+    commands[args.command](args, config)
 
 
 if __name__ == "__main__":
