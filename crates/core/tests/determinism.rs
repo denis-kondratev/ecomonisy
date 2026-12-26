@@ -85,9 +85,19 @@ fn history_hash(config: WorldConfig, goods: &[Good], months: u32) -> String {
 /// Третий год нужен, чтобы захватить и появление новинок.
 const WITH_PHONES: u32 = 30;
 
+/// Мир этапа 2в, шесть лет. Файл снят с ядра этапа 2в и больше не обновляется.
+#[test]
+fn stage_two_c_world_is_unchanged() {
+    assert_eq!(history_hash(stage_two_c(), &Good::ALL, 72), include_str!("stage-2c.txt").trim());
+}
+
+fn stage_two_c() -> WorldConfig {
+    default_world().config().clone()
+}
+
 /// Настройки этапа 2б: без качества, концертов и исправления голода.
 fn stage_two_b() -> WorldConfig {
-    let mut config = default_world().config().clone();
+    let mut config = stage_two_c();
     config.switches.stale_review = false;
     config.switches.quality = false;
     config.switches.concerts = false;
