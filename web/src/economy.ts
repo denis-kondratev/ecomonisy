@@ -14,6 +14,7 @@ export const GOODS = [
 ] as const;
 
 /** Номера в `GOODS`. */
+export const CLOTHES = 1;
 export const SHOWS = 3;
 export const PHONES = 4;
 
@@ -59,6 +60,22 @@ export interface PriceSpread {
   high: number;
 }
 
+/** Вещи одного уровня. Цена – в монетах. */
+export interface Tier {
+  quality: number;
+  price: number;
+}
+
+/** Что покупали за месяц. */
+export interface QualityStats {
+  mean: number;
+  /** Самая простая десятая часть проданного и самая дорогая. */
+  simple: Tier;
+  fine: Tier;
+  /** Среднее качество у каждой пятой части ботов по деньгам, от бедных к богатым. `null` – не покупали. */
+  fifths: (number | null)[];
+}
+
 export interface GoodStats {
   /** Монет за единицу. `null` – товара в мире ещё нет. */
   price: number | null;
@@ -73,6 +90,8 @@ export interface GoodStats {
   skill: number;
   /** Машин у всех работников вместе. */
   machines: number;
+  /** `null` – за месяц ничего не купили или у товара не бывает качества. */
+  quality: QualityStats | null;
 }
 
 export interface TraitStats {
@@ -96,6 +115,10 @@ export interface Stats {
   gini: number;
   top10Share: number;
   hungryShare: number;
+  /** Какую долю всех денег тратят за день. */
+  turnover: number;
+  /** Целые телефоны, которые за месяц сменили на лучшие. */
+  phonesReplaced: number;
   /** Доля ботов с работающим телефоном. `null` – телефонов в мире ещё нет. */
   phoneShare: number | null;
   /** Доля ботов, которые знают о телефоне. `null` – телефонов в мире ещё нет. */
@@ -124,6 +147,8 @@ interface CoreStats {
   money_gini: number;
   top10_money_share: number;
   hungry_share: number;
+  turnover: number;
+  phones_replaced: number;
   phone_owners: number;
   phone_known: number;
   largest_hall: number;
@@ -137,6 +162,7 @@ interface CoreStats {
     main_makers: number;
     skill: number;
     machines: number;
+    quality: QualityStats | null;
   }[];
   resolve_groups: CoreTraitStats[];
   ambition_groups: CoreTraitStats[];
@@ -158,6 +184,14 @@ const readSpread = ({ low, median, high }: PriceSpread): PriceSpread => ({
   high: high / MINOR_UNITS,
 });
 
+const readTier = ({ quality, price }: Tier): Tier => ({ quality, price: price / MINOR_UNITS });
+
+const readQuality = (stats: QualityStats): QualityStats => ({
+  ...stats,
+  simple: readTier(stats.simple),
+  fine: readTier(stats.fine),
+});
+
 export function readStats(simulation: Simulation): Stats {
   const core: CoreStats = JSON.parse(simulation.statsJson());
   const population = core.resolve_groups.reduce((sum, { bots }) => sum + bots, 0);
@@ -168,6 +202,8 @@ export function readStats(simulation: Simulation): Stats {
     gini: core.money_gini,
     top10Share: core.top10_money_share,
     hungryShare: core.hungry_share,
+    turnover: core.turnover,
+    phonesReplaced: core.phones_replaced,
     phoneShare: phonesExist ? core.phone_owners / population : null,
     phoneKnownShare: phonesExist ? core.phone_known / population : null,
     largestHall: core.largest_hall,
@@ -181,6 +217,7 @@ export function readStats(simulation: Simulation): Stats {
       mainMakers: good.main_makers,
       skill: good.skill,
       machines: good.machines,
+      quality: good.quality && readQuality(good.quality),
     })),
     traits: {
       resolve: core.resolve_groups.map(readGroup),

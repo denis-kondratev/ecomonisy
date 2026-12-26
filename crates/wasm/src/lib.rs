@@ -62,6 +62,13 @@ impl Simulation {
         (0..self.world.bot_professions().len()).map(kind).collect()
     }
 
+    /// Качество работающего телефона каждого бота в десятых долях, 0 – телефона нет.
+    #[wasm_bindgen(js_name = botPhoneQuality)]
+    pub fn bot_phone_quality(&self) -> Vec<u8> {
+        let tenths = |bot| (self.world.bot(bot).phone_quality * 10.0).round() as u8;
+        (0..self.world.bot_professions().len()).map(tenths).collect()
+    }
+
     /// Опыт каждого бота в его нынешней профессии, в процентах от 0 до 100.
     #[wasm_bindgen(js_name = botSkills)]
     pub fn bot_skills(&self) -> Vec<u8> {

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { beforeAll, expect, test } from "vitest";
 import {
   advance,
+  CLOTHES,
   DAYS_PER_MONTH,
   PHONES,
   readStats,
@@ -133,6 +134,26 @@ test("опыт на карте и в показателях – один и то
   expect(stats.largestHall).toBeGreaterThan(30);
 });
 
+test("качество телефона на карте – у тех же владельцев, а покупки видны по богатству", () => {
+  const simulation = new Simulation(config);
+  simulation.step(1080);
+  const kinds = VIEWS.quality.read(simulation);
+  const owners = VIEWS.phones.read(simulation).map((kind) => (kind === 2 ? 1 : 0));
+  expect(kinds.map((kind) => (kind > 0 ? 1 : 0))).toEqual(owners);
+  expect(Math.max(...kinds)).toBeLessThan(VIEWS.quality.kinds.length);
+
+  const { goods, turnover } = readStats(simulation);
+  expect(goods[0]?.quality).toBeNull();
+  const clothes = goods[CLOTHES]?.quality;
+  expect(clothes?.fifths).toHaveLength(5);
+  expect(clothes?.simple.quality).toBeGreaterThanOrEqual(1);
+  expect(clothes?.fine.quality).toBeGreaterThan(clothes?.simple.quality ?? 0);
+  // Цена – в монетах, как и все цены: рядом со средней, а не в сто раз больше.
+  expect(clothes?.simple.price).toBeLessThan(3 * (goods[CLOTHES]?.price ?? 0));
+  expect(turnover).toBeGreaterThan(0);
+  expect(turnover).toBeLessThan(0.05);
+});
+
 test("без запаса времени проживается ровно один день", () => {
   const simulation = new Simulation(config);
   expect(advance(simulation, 100, 0, () => {})).toBe(1);
@@ -155,6 +176,8 @@ test("группы сводятся за последний год по свое
     gini: 0,
     top10Share: 0,
     hungryShare: 0,
+    turnover: 0,
+    phonesReplaced: 0,
     phoneShare: 0.25,
     phoneKnownShare: 0.5,
     largestHall: 0,

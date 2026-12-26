@@ -13,7 +13,15 @@ interface View {
 /** Чем светлее, тем опытнее. */
 const SKILL_COLORS = ["#343b46", "#2f5d7c", "#2f8fae", "#62c3cf", "#d3f5ee"];
 
-export const VIEWS: Record<"professions" | "phones" | "skill", View> = {
+/** Нижние границы качества и цвета, от простых телефонов к лучшим. */
+const QUALITY_KINDS = [
+  { from: 1, name: "Простой, до 1,5", color: "#7a5a12" },
+  { from: 1.5, name: "Получше, 1,5–3", color: "#b98a14" },
+  { from: 3, name: "Хороший, 3–6", color: "#efbe3a" },
+  { from: 6, name: "Лучший, от 6", color: "#fff2c4" },
+];
+
+export const VIEWS: Record<"professions" | "phones" | "quality" | "skill", View> = {
   professions: {
     about: "Один кубик – один бот. Низкий серый кубик учится новой профессии.",
     kinds: [
@@ -36,6 +44,16 @@ export const VIEWS: Record<"professions" | "phones" | "skill", View> = {
       { name: "С телефоном", color: GOODS[PHONES].color },
     ],
     read: (simulation) => simulation.botPhones(),
+  },
+  quality: {
+    about:
+      "Один кубик – один бот. Чем светлее высокий кубик, тем лучше у бота телефон. Низкий серый – " +
+      "без телефона. Кто-то держит простой, пока знакомые не купят заметно лучший.",
+    kinds: [{ name: "Без телефона", color: "#343b46", low: true }, ...QUALITY_KINDS],
+    read: (simulation) =>
+      simulation
+        .botPhoneQuality()
+        .map((tenths) => QUALITY_KINDS.filter(({ from }) => tenths >= from * 10).length),
   },
   skill: {
     about:
