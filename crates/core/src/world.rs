@@ -35,6 +35,9 @@ pub struct World {
     /// Инструменты бота и во сколько раз они увеличивают выпуск. Только чтобы не считать степень заново.
     #[serde(skip)]
     pub(crate) known_capital: Vec<Cell<(Qty, f64)>>,
+    /// То же для степени от доли рабочего дня.
+    #[serde(skip)]
+    pub(crate) known_labor: Vec<Cell<(f64, f64)>>,
 }
 
 /// Что видно об одном боте снаружи.
@@ -105,6 +108,7 @@ impl World {
             sales_today: Default::default(),
             month: MonthTotals::default(),
             known_capital: Vec::new(),
+            known_labor: Vec::new(),
         })
     }
 
@@ -114,6 +118,8 @@ impl World {
         self.goods.start_day();
         self.known_capital.clear();
         self.known_capital.resize(self.bots.len(), Cell::new((-1, 0.0)));
+        self.known_labor.clear();
+        self.known_labor.resize(self.bots.len(), Cell::new((1.0, 1.0)));
         self.start_month_if_needed();
         self.produce()?;
         self.own_uses.clear();

@@ -399,7 +399,7 @@ impl World {
         let owned = self.goods.own(Good::Tools, bot);
         let exponent = production.capital_exponent;
         let revenue_at_unit_capital = self.full_output(bot) / self.capital_factor(bot)
-            * pow(labor, production.labor_exponent)
+            * self.labor_factor(bot, labor)
             * self.health(bot)
             * self.making_price(bot);
         let gain = exponent * revenue_at_unit_capital * self.config.market.tool_payback_days / tool_price;

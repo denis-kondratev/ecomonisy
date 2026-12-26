@@ -266,8 +266,14 @@ impl Crowd {
 
     /// Номер того, на кого приходится `ticket` из `0..total`.
     pub fn pick(&self, ticket: u64) -> usize {
-        let hint = self.hints[(ticket >> self.shift) as usize] as usize;
-        hint + self.ends[hint..].iter().take_while(|&&end| end <= ticket).count()
+        let mut place = self.hints[(ticket >> self.shift) as usize] as usize;
+        // Чаще всего продавец стоит у самой подсказки. Первые шаги делаем без ветвлений: угадать их нельзя.
+        place += usize::from(self.ends[place] <= ticket);
+        place += usize::from(self.ends[place] <= ticket);
+        while self.ends[place] <= ticket {
+            place += 1;
+        }
+        place
     }
 
     pub fn remove(&mut self, index: usize) {

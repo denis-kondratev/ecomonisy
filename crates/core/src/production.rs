@@ -17,7 +17,7 @@ impl World {
             if labor == 0.0 {
                 continue;
             }
-            let output = full_output * self.health(bot) * pow(labor, self.config.production.labor_exponent);
+            let output = full_output * self.health(bot) * self.labor_factor(bot, labor);
             let profession = self.bots.profession[bot];
             let output = if profession == Good::Shows { self.rehearse(bot, output) } else { output };
             let done =
@@ -163,6 +163,25 @@ impl World {
         }
         let factor = count();
         known.set((tools, factor));
+        factor
+    }
+
+    /// Какая часть дневного выпуска получится за такую часть дня.
+    pub(crate) fn labor_factor(&self, bot: usize, labor: f64) -> f64 {
+        // Полный день – самый частый случай, а степень считать долго.
+        if labor == 1.0 {
+            return 1.0;
+        }
+        let count = || pow(labor, self.config.production.labor_exponent);
+        let Some(known) = self.known_labor.get(bot) else {
+            return count();
+        };
+        let (known_labor, factor) = known.get();
+        if known_labor == labor {
+            return factor;
+        }
+        let factor = count();
+        known.set((labor, factor));
         factor
     }
 
