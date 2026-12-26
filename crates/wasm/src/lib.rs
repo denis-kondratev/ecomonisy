@@ -1,6 +1,6 @@
 //! Тонкий мост в браузер. Правил экономики здесь быть не должно.
 
-use economy_core::{World, WorldConfig};
+use economy_core::{Good, World, WorldConfig};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -88,6 +88,22 @@ impl Simulation {
     #[wasm_bindgen(js_name = botLevels)]
     pub fn bot_levels(&self) -> Vec<f32> {
         (0..self.world.bot_professions().len()).map(|bot| self.world.bot(bot).level as f32).collect()
+    }
+
+    /// Родное село каждого бота.
+    #[wasm_bindgen(js_name = botVillages)]
+    pub fn bot_villages(&self) -> Vec<u8> {
+        (0..self.world.bot_professions().len()).map(|bot| self.world.home_village(bot) as u8).collect()
+    }
+
+    /// Почём в каждом селе вещь качества 1, в минимальных единицах. 0 – там её давно не продавали.
+    #[wasm_bindgen(js_name = villagePrices)]
+    pub fn village_prices(&self, good: usize) -> Vec<f64> {
+        let Some(&good) = Good::ALL.get(good) else {
+            return Vec::new();
+        };
+        let price = |village| self.world.village_price(good, village).unwrap_or(0.0);
+        (0..self.world.village_count()).map(price).collect()
     }
 
     /// Всё, что видно об одном боте (`BotView`), в JSON. Деньги – в минимальных единицах.

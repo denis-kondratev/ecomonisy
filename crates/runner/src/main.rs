@@ -65,7 +65,7 @@ struct Args {
     /// Куда записать, как живут сёла и торговцы, за каждый год
     #[arg(long)]
     trade_csv: Option<PathBuf>,
-    /// Проверить критерии готовности этапа 2д.2. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
+    /// Проверить критерии готовности этапа 2г. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
     #[arg(long)]
     check: bool,
 }
@@ -361,12 +361,21 @@ fn main() -> Result<ExitCode, AnyError> {
         let unschooled: Vec<Result<Run, String>> =
             (config.seed..end).into_par_iter().map(unschooled).collect();
         criteria.extend(check::evaluate_care(&results, &unschooled, &long));
+        // И те же миры без торговцев: с ними сравниваем цены в сёлах и покупки.
+        let idle = |seed| {
+            let mut config = WorldConfig { seed, ..config.clone() };
+            config.switches.traders = false;
+            run(config, days, Details::default())
+        };
+        let idle: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(idle).collect();
+        criteria.extend(check::evaluate_trade(&results, &idle));
         check::print(&criteria);
         let details = check::trend_details(&results, &calm).into_iter();
         for line in details
             .chain(check::growth_details(&results, &plain))
             .chain(check::quality_details(&results, &simple))
             .chain(check::care_details(&results, &long))
+            .chain(check::trade_details(&results, &idle))
         {
             println!("дополнительно: {line}");
         }

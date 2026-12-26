@@ -101,6 +101,7 @@ select {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow-y: auto;
   padding-bottom: 14px;
   border-right: 1px solid var(--line);
 }
@@ -110,8 +111,7 @@ select {
 }
 
 #scene {
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 260px;
   overflow: hidden;
 }
 

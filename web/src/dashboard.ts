@@ -1,18 +1,21 @@
 import { MonthlyChart, type Series } from "./chart";
 import { create, section } from "./dom";
 import {
+  CARRIED,
   CLOTHES,
   FURNITURE,
   GOODS,
   type HomeStats,
   type LifeStats,
   PHONES,
+  PROFESSIONS,
   type PriceSpread,
   type QualityStats,
   SHOWS,
   type Stats,
   TRAINING,
   TRAITS,
+  type TradeStats,
   type Trait,
   traineeCount,
 } from "./economy";
@@ -55,6 +58,12 @@ export class Dashboard {
 
     const professions = add("Кто кем работает", "Число ботов в каждой профессии на конец месяца.");
     professions.classList.add("single");
+    const trade = add(
+      "Сёла и торговцы",
+      "В каждом селе свои цены. Торговец закупает товар там, где дешевле, и везёт туда, где дороже. В пути он " +
+        "ничего не продаёт, а если просчитался – продаёт в убыток. Разброс цен показывает, насколько сёла " +
+        "расходятся: 10% – обычное отличие от средней цены.",
+    );
     const makers = add(
       "Сколько мастеров кормят весь мир",
       "Сколько самых крупных мастеров вместе делают 80% товара за месяц, у артистов – продают 80% билетов. " +
@@ -250,11 +259,16 @@ export class Dashboard {
         minTop,
       });
 
+    const tradeLine =
+      (pick: (stats: TradeStats) => number | null | undefined): Series["value"] =>
+      ({ day, trade }) =>
+        day === 0 || !trade ? null : (pick(trade) ?? null);
+
     this.charts = [
       new MonthlyChart(professions, {
         title: "Ботов",
         series: [
-          ...GOODS.map(({ worker, color }, i) => ({
+          ...PROFESSIONS.map(({ worker, color }, i) => ({
             name: worker,
             color,
             value: ({ goods }: Stats) => goods[i]?.workers ?? null,
@@ -266,10 +280,66 @@ export class Dashboard {
         height: 190,
         minTop: 0,
       }),
+      new MonthlyChart(trade, {
+        title: "Разброс цен между сёлами",
+        series: CARRIED.map((good) => ({
+          name: GOODS[good].name,
+          color: GOODS[good].color,
+          value: tradeLine(({ spread }) => spread[good]),
+        })),
+        format: percent,
+        axisFormat: percent,
+        height: SMALL,
+        minTop: 0.2,
+      }),
+      new MonthlyChart(trade, {
+        title: "Торговцы",
+        series: [
+          {
+            name: "всего",
+            color: PROFESSIONS[GOODS.length]?.color ?? NEUTRAL,
+            value: ({ goods }) => goods[GOODS.length]?.workers ?? null,
+          },
+          { name: "в дороге", color: NEUTRAL, value: tradeLine(({ onRoad }) => onRoad) },
+        ],
+        format: whole,
+        axisFormat: whole,
+        height: SMALL,
+        minTop: 10,
+      }),
+      new MonthlyChart(trade, {
+        title: "Закупки торговцев",
+        series: [
+          { name: "всех покупок", color: NEUTRAL, value: tradeLine(({ resold }) => resold) },
+        ],
+        format: smallPercent,
+        axisFormat: smallPercent,
+        height: SMALL,
+        minTop: 0.01,
+      }),
+      new MonthlyChart(trade, {
+        title: "Денег на жителя, монет",
+        series: [
+          {
+            name: "самое богатое село",
+            color: WEALTH_COLORS[4] ?? NEUTRAL,
+            value: tradeLine(({ richestVillage }) => richestVillage),
+          },
+          {
+            name: "самое бедное",
+            color: WEALTH_COLORS[1] ?? NEUTRAL,
+            value: tradeLine(({ poorestVillage }) => poorestVillage),
+          },
+        ],
+        format: whole,
+        axisFormat: compact,
+        height: SMALL,
+        minTop: 0,
+      }),
       ...perGood(makers, "mainMakers", "мастеров"),
       new MonthlyChart(growth, {
         title: "Средний опыт",
-        series: GOODS.map(({ worker, color }, i) => ({
+        series: PROFESSIONS.map(({ worker, color }, i) => ({
           name: worker,
           color,
           // Пока в профессии никого нет, нет и опыта.
@@ -282,7 +352,7 @@ export class Dashboard {
       }),
       new MonthlyChart(growth, {
         title: "Машины",
-        series: GOODS.flatMap(({ worker, color }, i) =>
+        series: PROFESSIONS.flatMap(({ worker, color }, i) =>
           i === SHOWS
             ? []
             : [{ name: worker, color, value: ({ goods }: Stats) => goods[i]?.machines ?? null }],

@@ -168,8 +168,17 @@ impl World {
             return world;
         }
         let stall = &self.villages.stalls[village][good as usize];
-        let is_fresh = stall.sold_on > 0 && self.day - stall.sold_on <= self.config.villages.price_memory;
-        if is_fresh { (stall.price, stall.quality) } else { world }
+        if self.is_remembered(stall) { (stall.price, stall.quality) } else { world }
+    }
+
+    /// Почём в селе вещь качества 1. `None` – её там давно не продавали.
+    pub fn village_price(&self, good: Good, village: usize) -> Option<f64> {
+        let stall = &self.villages.stalls[village][good as usize];
+        self.is_remembered(stall).then(|| stall.price / stall.quality)
+    }
+
+    fn is_remembered(&self, stall: &Stall) -> bool {
+        stall.sold_on > 0 && self.day - stall.sold_on <= self.config.villages.price_memory
     }
 
     /// Обычное качество товара в селе.

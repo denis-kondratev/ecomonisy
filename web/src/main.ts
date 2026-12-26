@@ -6,7 +6,7 @@ import { advance, readBot, readStats, type Stats } from "./economy";
 import { formatDate, whole } from "./format";
 import { WorldScene } from "./scene";
 import "./style.css";
-import { VIEWS } from "./views";
+import { findView, PRICE_VIEWS } from "./views";
 import init, { Simulation } from "./wasm/economy_wasm.js";
 
 /** Сколько времени кадра отдаётся ядру. Остальное нужно графикам и прокрутке. */
@@ -39,11 +39,15 @@ async function start(): Promise<void> {
   const pace = element("pace");
 
   const paint = element<HTMLSelectElement>("paint");
-  let view = VIEWS.professions;
+  const priceOptions = document.createElement("optgroup");
+  priceOptions.label = "по цене в селе";
+  priceOptions.append(...PRICE_VIEWS.map(({ key, name }) => new Option(name, key)));
+  paint.append(priceOptions);
+  let view = findView(paint.value);
   let counts: Text[] = [];
 
   const showView = () => {
-    view = VIEWS[paint.value as keyof typeof VIEWS];
+    view = findView(paint.value);
     const items = view.kinds.map(({ name, color }) => legendItem(name, color));
     element("legend").replaceChildren(...items.map(({ item }) => item));
     counts = items.map(({ value }) => value);

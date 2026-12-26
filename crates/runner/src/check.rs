@@ -1,15 +1,16 @@
 //! Критерии готовности: 1–7 из `docs/plans/stage-1.md`, 8–10 из `docs/plans/stage-2a.md`,
 //! 11–13 из `docs/plans/stage-2b.md`, 14–16 из `docs/plans/stage-2c.md`,
 //! 17–18 из `docs/plans/stage-2c1.md`, 19–20 из `docs/plans/stage-2d1.md`, 21–24 и новый способ мерить 14 из
-//! `docs/plans/stage-2d2.md`. Пороги меняются только вместе с планом.
+//! `docs/plans/stage-2d2.md`, 25–27 из `docs/plans/stage-2g.md`. Пороги меняются только вместе с планом.
 
 use std::time::Duration;
 
 use economy_core::{COIN, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats, WEALTH_GROUPS};
 
 use crate::care::CareYear;
-use crate::growth::{base_prices, output_value};
+use crate::growth::{base_prices, output_value, sales_value};
 use crate::quality::QualityYear;
+use crate::trade::TradeYear;
 use crate::trend::{Leaders, Spread, Trend};
 use crate::{Run, WARMUP_DAYS};
 
@@ -35,6 +36,8 @@ const MIN_POOR_HOME: f64 = 0.5;
 const MIN_LEVEL_GAP: f64 = 3.0;
 const MIN_CURED_SHARE: f64 = 0.5;
 const MAX_CROWDING: f64 = 0.5;
+const MIN_TRADERS: f64 = 10.0;
+const MIN_TRADER_INCOME: f64 = 0.5;
 /// Малые покупки округляются вверх, поэтому у самой границы средняя цена бывает чуть выше неё.
 const AT_FLOOR: f64 = 2.0 * MIN_PRICE;
 
@@ -382,6 +385,87 @@ pub fn evaluate_care(
     ]
 }
 
+/// Торговля: `idle` – те же миры без торговцев.
+pub fn evaluate_trade(results: &[Result<Run, String>], idle: &[Result<Run, String>]) -> Vec<Criterion> {
+    let traders = Interval::of(last_trade(results, |year| Some(year.traders)));
+    let income = relative_income(results);
+    let closer = Interval::of(spread_changes(results, idle));
+    let sold = Interval::of(sales_gains(results, idle));
+    vec![
+        Criterion {
+            name: "Торговцы появляются сами и живут этим: сколько их в конце и их средний доход к доходу остальных",
+            threshold: format!("среднее ≥ {MIN_TRADERS} и доход ≥ {MIN_TRADER_INCOME}"),
+            measured: format!(
+                "{}, доход {}",
+                show(traders, 1),
+                income.map_or(NO_DATA.into(), |ratio| format!("{ratio:.2}"))
+            ),
+            passed: traders.is_some_and(|traders| traders.mean >= MIN_TRADERS)
+                && income.is_some_and(|ratio| ratio >= MIN_TRADER_INCOME),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Торговцы сближают цены: разброс цен между сёлами минус то же без торговцев",
+            threshold: "интервал ниже нуля".into(),
+            measured: show(closer, 4),
+            passed: closer.is_some_and(|change| change.mean + change.half < 0.0),
+            for_reference: false,
+        },
+        Criterion {
+            name: "От торговли миру лучше: насколько больше куплено для себя, чем без торговцев",
+            threshold: "интервал выше нуля".into(),
+            measured: show(sold, 4),
+            passed: is_positive(sold),
+            for_reference: false,
+        },
+    ]
+}
+
+fn last_trade(runs: &[Result<Run, String>], value: impl Fn(&TradeYear) -> Option<f64>) -> Option<Vec<f64>> {
+    runs.iter().map(|run| value(run.as_ref().ok()?.trade_years.last()?)).collect()
+}
+
+/// Средний доход торговца к среднему доходу остальных. Миры, где торговцев за год не было, доход не меряют.
+fn relative_income(results: &[Result<Run, String>]) -> Option<f64> {
+    let years =
+        results.iter().map(|run| run.as_ref().ok()?.trade_years.last()).collect::<Option<Vec<_>>>()?;
+    let ratios: Vec<f64> =
+        years.iter().filter_map(|year| Some(year.trader_income? / year.other_income)).collect();
+    (!ratios.is_empty()).then(|| mean(ratios.into_iter()))
+}
+
+fn spread_changes(results: &[Result<Run, String>], idle: &[Result<Run, String>]) -> Option<Vec<f64>> {
+    let spread = |runs| last_trade(runs, |year| year.spread);
+    Some(spread(results)?.into_iter().zip(spread(idle)?).map(|(with, without)| with - without).collect())
+}
+
+/// На какую долю больше куплено за последний год. Цены у обоих миров одни.
+fn sales_gains(results: &[Result<Run, String>], idle: &[Result<Run, String>]) -> Option<Vec<f64>> {
+    let pairs = results.iter().zip(idle);
+    pairs
+        .map(|(run, idle)| {
+            let (run, idle) = (run.as_ref().ok()?, idle.as_ref().ok()?);
+            let prices = base_prices(&idle.history, &idle.warmup);
+            let usual = sales_value(&idle.history, &prices);
+            (usual > 0.0).then(|| sales_value(&run.history, &prices) / usual - 1.0)
+        })
+        .collect()
+}
+
+/// Что стоит за критериями 25–27.
+pub fn trade_details(results: &[Result<Run, String>], idle: &[Result<Run, String>]) -> Vec<String> {
+    let spread = |runs| show(Interval::of(last_trade(runs, |year| year.spread)), 3);
+    let named = |name: &str, digits: usize| {
+        let value = |year: &TradeYear| Some(year.named().into_iter().find(|(key, _)| key == name)?.1);
+        show(Interval::of(last_trade(results, value)), digits)
+    };
+    vec![
+        format!("разброс цен между сёлами: {}, без торговцев: {}", spread(results), spread(idle)),
+        format!("доля перепродажи в покупках: {}", named("resold", 4)),
+        format!("рейсов за год: {}, из них убыточных: {}", named("trips", 0), named("lost_trips", 2)),
+    ]
+}
+
 /// Что стоит за критериями 21–24.
 pub fn care_details(results: &[Result<Run, String>], long: &[Result<Run, String>]) -> Vec<String> {
     let last = |value: fn(&CareYear) -> Option<f64>, digits: usize| {
@@ -600,7 +684,7 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
 
 pub fn print(criteria: &[Criterion]) {
     println!(
-        "\nКритерии готовности этапа 2д.2. 1–7, 17 и 24 – худшее значение по всем seed, 8–16 и 18–23 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
+        "\nКритерии готовности этапа 2г. 1–7, 17 и 24 – худшее значение по всем seed, 8–16, 18–23 и 25–27 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
     );
     for (number, criterion) in (1..).zip(criteria) {
         println!(
@@ -955,8 +1039,9 @@ mod tests {
         criteria.extend(evaluate_money(&worlds, &worlds));
         criteria.extend(evaluate_home(&worlds, &worlds));
         criteria.extend(evaluate_care(&worlds, &worlds, &worlds));
+        criteria.extend(evaluate_trade(&worlds, &worlds));
         let marks: Vec<bool> = criteria.iter().map(|criterion| criterion.for_reference).collect();
-        assert_eq!(marks, (1..=24).map(|number| number == 10).collect::<Vec<_>>());
+        assert_eq!(marks, (1..=27).map(|number| number == 10).collect::<Vec<_>>());
     }
 
     /// Дно ищем по всем мирам, голод – в среднем, а сорванный прогон или год без замера – не успех.
@@ -1027,6 +1112,37 @@ mod tests {
         // Прогон короче пяти лет или сорванный критерий 24 не меряет.
         let short = [Ok(good_run()), Err("сбой".to_string())];
         assert!(evaluate_care(&short, &short, &short).iter().all(|criterion| !criterion.passed));
+    }
+
+    #[test]
+    fn trade_criteria_judge_each_measure_alone() {
+        let world = |traders: f64, income: f64, spread: f64, sales: f64| {
+            let year = TradeYear {
+                traders,
+                trader_income: Some(income),
+                other_income: 100.0,
+                spread: Some(spread),
+                ..TradeYear::default()
+            };
+            let mut run = good_run();
+            run.history.iter_mut().skip(25).for_each(|stats| stats.goods[0].sales = sales);
+            Ok(Run { trade_years: vec![year], ..run })
+        };
+        let passed = |traders: f64, income: f64, spread: f64, sales: f64| {
+            let small = |i: u32| f64::from(i) * 0.001;
+            let worlds: Vec<_> = (0..5)
+                .map(|i| world(traders, income, 0.2 + spread + small(i), 10.0 + sales + small(i)))
+                .collect();
+            let idle: Vec<_> = (0..5).map(|_| world(0.0, 0.0, 0.2, 10.0)).collect();
+            evaluate_trade(&worlds, &idle).iter().map(|c| c.passed).collect::<Vec<_>>()
+        };
+        assert_eq!(passed(10.0, 50.0, -0.05, 1.0), [true; 3]);
+        assert_eq!(passed(9.9, 50.0, -0.05, 1.0), [false, true, true]);
+        assert_eq!(passed(10.0, 49.0, -0.05, 1.0), [false, true, true]);
+        assert_eq!(passed(10.0, 50.0, 0.0, 1.0), [true, false, true]);
+        assert_eq!(passed(10.0, 50.0, -0.05, -1.0), [true, true, false]);
+        let failed = [Ok(good_run()), Err("сбой".to_string())];
+        assert!(evaluate_trade(&failed, &failed).iter().all(|criterion| !criterion.passed));
     }
 
     #[test]

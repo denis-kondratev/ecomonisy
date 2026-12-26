@@ -69,6 +69,13 @@ pub fn base_prices(history: &[Stats], warmup: &[u32; Good::COUNT]) -> [f64; Good
     })
 }
 
+/// Всё, что куплено для себя за последний год, вместе с билетами и работой мастеров, в постоянных ценах.
+pub fn sales_value(history: &[Stats], prices: &[f64; Good::COUNT]) -> f64 {
+    let last = history.last().map_or(0, |stats| stats.day);
+    let year = history.iter().filter(|stats| stats.day + DAYS_PER_YEAR > last);
+    year.flat_map(|stats| stats.goods.iter().zip(prices)).map(|(sold, price)| sold.sales * price).sum()
+}
+
 /// Всё, что сделано за последний год, в постоянных ценах. Билеты не считаем: пустые места – не товар.
 /// У тех, кого нанимают, считаем только проданную работу: время без заказа ничего не дало.
 pub fn output_value(history: &[Stats], prices: &[f64; Good::COUNT]) -> f64 {

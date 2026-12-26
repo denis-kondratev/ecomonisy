@@ -1,10 +1,23 @@
 import { create } from "./dom";
-import { type Bot, GOODS, TRAITS, type Trait } from "./economy";
+import { type Bot, GOODS, PROFESSIONS, TRAITS, type Trait } from "./economy";
 import { oneDigit, percent, price, twoDigits, whole } from "./format";
+
+/** Где бот сейчас. Сёла на экране считаем с единицы. */
+function describePlace({ homeVillage, village, cart }: Bot): string {
+  if (cart && cart.heading !== null) {
+    return `едет в село ${cart.heading + 1}, осталось дней: ${whole(cart.daysLeft)}`;
+  }
+  return village === homeVillage ? "дома" : `в селе ${village + 1}`;
+}
+
+function describeCargo({ cart }: Bot): string {
+  if (!cart || cart.cargo === null) return "пусто";
+  return `${GOODS[cart.cargo]?.name.toLowerCase()}, ${oneDigit(cart.units)} шт.`;
+}
 
 /** Что написать в карточке: название и значение. */
 export function describeBot(bot: Bot): [string, string][] {
-  const worker = GOODS[bot.profession]?.name ?? "–";
+  const worker = PROFESSIONS[bot.profession]?.name ?? "–";
   // Слабая черта – первая группа, сильная – последняя.
   const trait = (name: Trait) => {
     const { groups } = TRAITS[name];
@@ -12,6 +25,13 @@ export function describeBot(bot: Bot): [string, string][] {
   };
   return [
     [bot.training ? "Учится делу" : "Дело", worker],
+    ["Село", whole(bot.homeVillage + 1)],
+    ...(bot.cart || bot.village !== bot.homeVillage
+      ? ([
+          ["Где сейчас", describePlace(bot)],
+          ["В повозке", describeCargo(bot)],
+        ] as [string, string][])
+      : []),
     ["Опыт", percent(bot.skill)],
     ["Машин", whole(bot.machines)],
     ["Менял дело, раз", whole(bot.careerChanges)],

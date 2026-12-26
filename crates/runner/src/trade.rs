@@ -63,7 +63,7 @@ pub struct TradeYear {
     /// Стандартное отклонение логарифма цены между сёлами, среднее по товарам.
     pub spread: Option<f64>,
     /// Всё остальное – для отчёта.
-    rows: Vec<(String, f64)>,
+    pub rows: Vec<(String, f64)>,
 }
 
 impl TradeYear {
@@ -255,4 +255,55 @@ fn correlation(a: &[f64], b: &[f64]) -> Option<f64> {
     let (mean_a, mean_b) = (mean(a), mean(b));
     let product = a.iter().zip(b).map(|(a, b)| (a - mean_a) * (b - mean_b)).sum::<f64>() / a.len() as f64;
     (spread > 0.0).then(|| product / spread)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use economy_core::WorldConfig;
+
+    fn years(change: fn(&mut WorldConfig)) -> Vec<TradeYear> {
+        let mut config = WorldConfig::from_toml(include_str!("../../../configs/default.toml")).unwrap();
+        config.goods.food.initial_share = 0.6;
+        config.goods.clothes.initial_share = 0.3;
+        config.goods.trade.initial_share = 0.1;
+        change(&mut config);
+        let mut world = World::new(config).unwrap();
+        let mut diary = TradeDiary::default();
+        for _ in 0..DAYS_PER_YEAR {
+            world.step().unwrap();
+            diary.record(&world);
+        }
+        diary.finish()
+    }
+
+    fn value(year: &TradeYear, name: &str) -> f64 {
+        year.named().into_iter().find(|(key, _)| key == name).unwrap_or_else(|| panic!("нет {name}")).1
+    }
+
+    #[test]
+    fn diary_counts_trips_and_resale() {
+        let years = years(|_| {});
+        assert_eq!(years.len(), 1);
+        let year = &years[0];
+        assert!(year.traders > 0.0 && year.trader_income.is_some() && year.spread.unwrap() > 0.0);
+        assert!(value(year, "trips") > 0.0 && value(year, "resold") > 0.0);
+        assert!((0.0..=1.0).contains(&value(year, "lost_trips")));
+        assert!(value(year, "trip_distance") >= 8.0, "ближе соседнего села ехать некуда");
+        let shares: f64 = CARRIED.iter().map(|good| value(year, &format!("trips_{}", good.key()))).sum();
+        assert!((shares - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn one_market_has_neither_traders_nor_spread() {
+        let years = years(|config| {
+            let switches = &mut config.switches;
+            (switches.distance, switches.land, switches.traders) = (false, false, false);
+            config.goods.food.initial_share = 0.7;
+            config.goods.trade.initial_share = 0.0;
+        });
+        assert!(years[0].traders == 0.0 && years[0].trader_income.is_none());
+        assert_eq!(value(&years[0], "lost_days"), 0.0);
+        assert_eq!(value(&years[0], "resold"), 0.0);
+    }
 }

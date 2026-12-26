@@ -42,7 +42,8 @@ pub use phones::{PhoneBarrier, PhoneReason};
 pub use pricing::MIN_PRICE;
 pub use social::live_nearby;
 pub use stats::{
-    GoodStats, HomeStats, PriceSpread, QualityStats, Stats, TRAIT_GROUPS, Tier, TraitStats, WEALTH_GROUPS,
+    GoodStats, HomeStats, PriceSpread, QualityStats, Stats, TRAIT_GROUPS, Tier, TradeStats, TraitStats,
+    WEALTH_GROUPS,
 };
 pub use traders::{CartView, Trip};
 pub use world::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Recovery, World};
