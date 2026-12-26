@@ -325,13 +325,32 @@ impl Crowd {
 
 impl World {
     /// Насколько часто встречают каждого продавца. Без правила об охвате все на виду одинаково.
-    pub(crate) fn crowd(&self, sellers: &[usize]) -> Crowd {
+    pub(crate) fn crowd(&self, sellers: &[usize], fame: &[u64]) -> Crowd {
         if !self.config.switches.reach {
             return Crowd::default();
         }
-        let weights: Vec<u64> =
-            sellers.iter().map(|&seller| self.bots.reach[seller].round() as u64).collect();
+        let weights: Vec<u64> = sellers.iter().map(|&seller| fame[seller]).collect();
         Crowd::new(&weights)
+    }
+
+    /// Известность каждого бота сегодня – его охват. Повозка приезжего бросается в глаза: его замечают не хуже,
+    /// чем самого известного местного продавца того же товара. `villages` – продавцы по сёлам.
+    pub(crate) fn fame(&self, villages: &[[Vec<usize>; Good::COUNT]]) -> Vec<u64> {
+        let own = |bot: usize| self.bots.reach[bot].round() as u64;
+        let mut fame: Vec<u64> = (0..self.bots.len()).map(own).collect();
+        if !self.config.switches.trader_fame {
+            return fame;
+        }
+        for sellers in villages.iter().flat_map(|goods| Good::ALL.map(|good| (good, &goods[good as usize]))) {
+            let (good, sellers) = sellers;
+            let (visitors, locals): (Vec<usize>, Vec<usize>) =
+                sellers.iter().partition(|&&seller| self.is_cargo(good, seller));
+            let best = locals.into_iter().map(own).max().unwrap_or(0);
+            for visitor in visitors {
+                fame[visitor] = fame[visitor].max(best);
+            }
+        }
+        fame
     }
 
     /// Инструменты сверх рабочих, купленные сегодня, идут в недостроенную машину.

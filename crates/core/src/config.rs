@@ -106,6 +106,10 @@ pub struct Switches {
     pub land: bool,
     /// Профессия торговца. Без расстояний (`distance`) возить некуда.
     pub traders: bool,
+    /// Приезжий торговец делит с покупателем разницу цен, а не продаёт по местной.
+    pub trader_discount: bool,
+    /// Приезжего с товаром в селе замечают не хуже, чем самого известного местного.
+    pub trader_fame: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -625,6 +629,8 @@ pub struct Traders {
     pub max_stake: f64,
     /// Цены скольких случайных сёл он видит, кроме того, где стоит.
     pub villages_seen: u32,
+    /// Какую часть разницы между закупочной и местной ценой он оставляет себе, приехав.
+    pub margin_share: f64,
     /// Сколько места в повозке занимает единица товара.
     pub weights: Weights,
 }
@@ -876,6 +882,7 @@ impl WorldConfig {
         check("traders.speed", traders.speed, TINY, MAX_UNITS)?;
         check("traders.max_stake", traders.max_stake, 0.0, 1.0)?;
         check("traders.villages_seen", traders.villages_seen, 0, 224)?;
+        check("traders.margin_share", traders.margin_share, 0.0, 1.0)?;
         for good in Good::ALL.into_iter().filter(|good| good.is_carried()) {
             check(&format!("traders.weights.{}", good.key()), traders.weight(good), TINY, MAX_UNITS)?;
         }

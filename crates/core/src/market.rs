@@ -38,6 +38,8 @@ pub(crate) struct Fair {
     villages: Vec<[Row; Good::COUNT]>,
     /// Утренние продавцы сёл: из этих списков никого не вычёркивают.
     morning: Vec<[Vec<usize>; Good::COUNT]>,
+    /// Насколько часто встречают каждого бота, если он продаёт.
+    pub fame: Vec<u64>,
     /// Предложения для текущего покупателя, от дешёвых к дорогим.
     offers: [Vec<usize>; Good::COUNT],
     /// Предложения с выгодой от каждого. Место для расчёта, чтобы не заводить его заново у каждого прилавка.
@@ -186,7 +188,8 @@ impl World {
             Good::ALL.map(|good| self.best_offers(good, &sellers[good as usize]))
         };
         let local_best = morning.iter().map(best_of).collect();
-        let row = |sellers: &Vec<usize>| Row { crowd: self.crowd(sellers), sellers: sellers.clone() };
+        let fame = self.fame(&morning);
+        let row = |sellers: &Vec<usize>| Row { crowd: self.crowd(sellers, &fame), sellers: sellers.clone() };
         // Немногих соседей обходят без жребия, для них хватает утреннего списка.
         let village_row = |sellers: &Vec<usize>| {
             if self.are_few(sellers) { Row::default() } else { row(sellers) }
@@ -203,6 +206,7 @@ impl World {
             world: sellers.each_ref().map(row),
             villages,
             morning,
+            fame,
             offers: Default::default(),
             ranked: Vec::new(),
             prices: Vec::new(),
@@ -359,7 +363,7 @@ impl World {
     fn meet_neighbours(
         &self,
         good: Good,
-        sellers: &[usize],
+        (sellers, fame): (&[usize], &[u64]),
         met: &mut Vec<usize>,
         buyer: usize,
         rng: &mut Rng,
@@ -368,7 +372,7 @@ impl World {
         let limit = self.config.market.offers as usize;
         met.extend(sellers.iter().copied().filter(|&seller| stock[seller] >= lot && seller != buyer));
         let by_reach = self.config.switches.reach && met.len() > limit;
-        let reach = |bot: usize| if by_reach { self.bots.reach[bot].round() as u64 } else { 1 };
+        let reach = |bot: usize| if by_reach { fame[bot] } else { 1 };
         let mut total: u64 = met.iter().map(|&bot| reach(bot)).sum();
         // Порядок тоже случайный: при равной цене первым берут того, кто встретился раньше.
         for place in 0..limit.min(met.len()) {
@@ -391,10 +395,10 @@ impl World {
         let i = good as usize;
         let here = self.market_of(good, buyer);
         let own = self.has_goods(good, buyer);
-        let Fair { world, villages, morning, met, seen, searches, .. } = fair;
+        let Fair { world, villages, morning, fame, met, seen, searches, .. } = fair;
         let neighbours = &morning[here][i];
         if self.are_few(neighbours) {
-            self.meet_neighbours(good, neighbours, met, buyer, rng);
+            self.meet_neighbours(good, (neighbours, fame), met, buyer, rng);
             met.iter().for_each(|&seller| seen[seller] = *searches);
         } else {
             self.meet(good, &mut villages[here][i], (met, seen), *searches, Some(own), rng);

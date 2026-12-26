@@ -127,6 +127,20 @@ const WITH_CARE: [Good; 9] = [
     Good::Lessons,
 ];
 
+/// Мир с сёлами и первыми торговцами, которые продают по местной цене и никому в чужом селе не известны, шесть лет.
+/// Файл снят с ядра до правил `trader_discount` и `trader_fame` и больше не обновляется.
+#[test]
+fn world_of_first_traders_is_unchanged() {
+    assert_eq!(history_hash(first_traders(), &WITH_CARE, 72), include_str!("stage-2g-first.txt").trim());
+}
+
+/// Сёла без правил цены и заметности торговца.
+fn first_traders() -> WorldConfig {
+    let mut config = default_world().config().clone();
+    (config.switches.trader_discount, config.switches.trader_fame) = (false, false);
+    config
+}
+
 /// Мир этапа 2д.2, шесть лет. Файл снят с ядра этапа 2д.2 и больше не обновляется.
 #[test]
 fn stage_two_d_two_world_is_unchanged() {

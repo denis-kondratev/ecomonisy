@@ -248,7 +248,7 @@ impl World {
         to: usize,
     ) -> Route {
         let i = good as usize;
-        let daily_sales = self.villages.stalls[to][i].demand / f64::from(counters[to][i].sellers + 1);
+        let daily_sales = self.villages.stalls[to][i].demand * self.share_of_sales(counters[to][i].sellers);
         let quality = self.usual_quality(good, from);
         let ask = self.fair_price_in(good, from, quality);
         let limits = [
@@ -258,7 +258,7 @@ impl World {
             daily_sales * f64::from(self.stale_days(good)),
         ];
         let qty = to_units(self.whole_lots(good, to_qty(limits.into_iter().fold(f64::INFINITY, f64::min))));
-        let price = self.fair_price_in(good, to, 1.0);
+        let price = self.visitor_price(self.fair_price_in(good, to, 1.0), ask / quality);
         let here = self.village(bot);
         let approach = if here == from { 0 } else { self.travel_days(here, from) };
         let riding = f64::from(approach + self.travel_days(from, to));
@@ -274,6 +274,22 @@ impl World {
             qty,
             profit_per_day: profit / (riding + LOADING + selling),
         }
+    }
+
+    /// Почём торговец выставит товар, за который заплатил `paid`, там, где он обычно стоит `local`: разницу он
+    /// делит с покупателем. Дороже местных не просит никогда.
+    fn visitor_price(&self, local: f64, paid: f64) -> f64 {
+        if !self.config.switches.trader_discount {
+            return local;
+        }
+        local.min(paid + self.config.traders.margin_share * (local - paid).max(0.0))
+    }
+
+    /// Какую часть местного спроса торговец надеется взять, если там уже столько продавцов. Самого дешёвого
+    /// выбирает каждый, кто его увидел, а видит покупатель сразу нескольких.
+    fn share_of_sales(&self, sellers: u32) -> f64 {
+        let seen = if self.config.switches.trader_discount { self.config.market.offers } else { 1 };
+        (f64::from(seen) / f64::from(sellers + 1)).min(1.0)
     }
 
     /// Сколько груза помещается в повозку. Голодный и больной грузит меньше.
@@ -415,14 +431,20 @@ impl World {
         }
     }
 
-    /// Приехал: всё, что привёз, выставляет по местной цене.
+    /// Приехал: груз выставляет чуть дешевле местных, а остатки прошлого дела – по местной цене.
     fn arrive(&mut self, bot: usize) {
         let to = self.bots.cart[bot].heading.take().expect("бот был в дороге");
         self.bots.village[bot] = to;
         for good in Good::ALL.into_iter().filter(|good| good.is_carried()) {
             if self.has_goods(good, bot) {
                 let quality = self.goods.shop_quality(good, bot);
-                self.bots.price[good as usize][bot] = self.fair_price_in(good, usize::from(to), quality);
+                let local = self.fair_price_in(good, usize::from(to), quality);
+                let price = if self.is_cargo(good, bot) {
+                    self.visitor_price(local, self.bots.cart[bot].unit_paid)
+                } else {
+                    local
+                };
+                self.bots.price[good as usize][bot] = price;
                 self.bots.unsold_days[good as usize][bot] = 0;
             }
         }
@@ -536,23 +558,66 @@ mod tests {
         world.ledger.verify().unwrap();
     }
 
-    /// До соседнего села день пути: утром через день груз уже на прилавке по местной цене.
+    /// До соседнего села день пути: утром через день груз уже на прилавке, посередине между ценой закупки
+    /// и местной.
     #[test]
-    fn the_cart_arrives_and_sells_at_the_local_price() {
+    fn the_cart_arrives_and_undercuts_the_locals() {
         let mut world = on_the_way();
         world.drive_carts();
         assert_eq!(world.cart(TRADER).unwrap().days_left, 1);
         world.drive_carts();
         assert_eq!(world.village(TRADER), 1);
-        assert_eq!(world.price(Good::Clothes, TRADER), 3000.0);
+        assert_eq!(world.price(Good::Clothes, TRADER), 2000.0);
         assert!(world.has_goods(Good::Clothes, TRADER));
         // Продал одну вещь: доход – разница, а не вся выручка.
         let buyer = (0..64).find(|&bot| world.home_village(bot) == 1).unwrap();
         world.bots.income_today[TRADER] = 0.0;
         let fair = world.open_fair();
         world.goods.hand_over(Good::Clothes, TRADER, buyer, UNIT).unwrap();
-        world.note_sale(Good::Clothes, TRADER, UNIT, 3000, &fair);
-        assert!((world.bots.income_today[TRADER] - 2000.0).abs() < 1.0);
+        world.note_sale(Good::Clothes, TRADER, UNIT, 2000, &fair);
+        assert!((world.bots.income_today[TRADER] - 1000.0).abs() < 1.0);
+    }
+
+    /// Без правила цены торговец просит столько же, сколько местные, и ждёт только равной доли покупателей.
+    #[test]
+    fn without_the_discount_the_trader_is_one_of_many() {
+        let mut world = on_the_way();
+        assert_eq!(world.share_of_sales(1), 1.0, "самого дешёвого берёт каждый, кто его увидел");
+        assert_eq!(world.share_of_sales(9), 0.5, "увидят его пять покупателей из десяти");
+        world.config.switches.trader_discount = false;
+        assert_eq!((world.share_of_sales(1), world.share_of_sales(9)), (0.5, 0.1));
+        world.drive_carts();
+        world.drive_carts();
+        assert_eq!(world.price(Good::Clothes, TRADER), 3000.0);
+    }
+
+    /// Пока торговец ехал, цена в селе могла упасть ниже закупочной. Дороже местной он не просит.
+    #[test]
+    fn the_visitor_never_asks_more_than_the_locals() {
+        let world = world_with_trader(3000.0);
+        assert_eq!(world.visitor_price(3000.0, 1000.0), 2000.0);
+        assert_eq!(world.visitor_price(800.0, 1000.0), 800.0);
+    }
+
+    /// Приезжего с грузом встречают так же часто, как самого известного местного портного.
+    #[test]
+    fn everybody_notices_the_cart() {
+        let mut world = on_the_way();
+        world.drive_carts();
+        world.drive_carts();
+        let locals: Vec<usize> = (1..64).filter(|&bot| world.home_village(bot) == 1).take(2).collect();
+        world.bots.reach.fill(20.0);
+        for (&local, reach) in locals.iter().zip([300.0, 50.0]) {
+            world.goods.produce(Good::Clothes, local, UNIT).unwrap();
+            world.bots.reach[local] = reach;
+        }
+        let fame = world.open_fair().fame;
+        assert_eq!((fame[TRADER], fame[locals[0]], fame[locals[1]]), (300, 300, 50));
+        world.bots.reach[TRADER] = 400.0;
+        assert_eq!(world.open_fair().fame[TRADER], 400, "свою известность он не теряет");
+        world.bots.reach[TRADER] = 20.0;
+        world.config.switches.trader_fame = false;
+        assert_eq!(world.open_fair().fame[TRADER], 20);
     }
 
     /// Торговец передумал в дороге: груз доедет вместе с ним, распродастся, а сам он вернётся домой.
