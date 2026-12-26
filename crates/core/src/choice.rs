@@ -4,10 +4,10 @@
 //! где эта сумма сильнее всего превышает цену. Все суммы пропорциональны деньгам бота, поэтому, если умножить
 //! и деньги, и цены на одно число, выбор не изменится.
 
-use crate::goods::{Qty, UNIT, to_units};
+use crate::goods::{Qty, UNIT, to_qty, to_units};
 use crate::market::Fair;
 use crate::rng::{Purpose, Rng};
-use crate::{Good, World};
+use crate::{Good, SimError, World};
 
 /// На что бот смотрит у прилавка.
 #[derive(Clone, Copy, Debug)]
@@ -50,7 +50,15 @@ impl World {
                 // Каждая следующая вещь в гардеробе нужна меньше предыдущей.
                 let full = to_units(self.goods.own(good, bot)) / self.config.consumption.wardrobe;
                 let want = self.config.needs.clothes.preference * (1.0 - full).max(0.0) * self.satiety(bot);
-                config.clothes_worth * money * want * Self::usefulness(quality)
+                let to_empty_place = config.clothes_worth * money * want * Self::usefulness(quality);
+                match self.improvement_worth(bot, quality) {
+                    // Место займёт вещь не хуже прежних, а сверх того весь гардероб станет лучше.
+                    Some(better) => {
+                        let own = Self::usefulness(self.goods.own_quality(good, bot));
+                        to_empty_place * own / Self::usefulness(quality) + better
+                    }
+                    None => to_empty_place,
+                }
             }
             Good::Shows => {
                 let want = self.priority(crate::needs::Need::Pleasure, bot);
@@ -62,6 +70,56 @@ impl World {
             }
             Good::Food | Good::Tools => 0.0,
         }
+    }
+
+    /// Сколько стоит для бота замена одной вещи гардероба на лучшую. `None` – она не лучше или правило выключено.
+    ///
+    /// Польза гардероба из `n` вещей складывается из убывающей пользы каждой, `1 - n / wardrobe`, поэтому
+    /// средняя вещь в нём стоит `1 - full / 2` от первой. Замена меняет только её качество.
+    fn improvement_worth(&self, bot: usize, quality: f64) -> Option<f64> {
+        let good = Good::Clothes;
+        let own = self.goods.own_quality(good, bot);
+        if !self.config.switches.renewal || self.goods.own(good, bot) == 0 || quality <= own {
+            return None;
+        }
+        let full = (to_units(self.goods.own(good, bot)) / self.config.consumption.wardrobe).min(1.0);
+        let scale = self.config.quality.clothes_worth
+            * self.money(bot) as f64
+            * self.config.needs.clothes.preference
+            * self.satiety(bot);
+        Some(scale * (1.0 - full / 2.0) * (Self::usefulness(quality) - Self::usefulness(own)))
+    }
+
+    /// Сколько вещей гардероба стоит сменить на такие: пока разница с оставшимися заметна и стоит своей цены.
+    /// Выбрасывается вещь среднего качества: отдельных вещей модель не помнит.
+    fn worth_renewing(&self, bot: usize, quality: f64, price: f64) -> f64 {
+        let good = Good::Clothes;
+        let own = self.goods.own_quality(good, bot);
+        match self.improvement_worth(bot, quality) {
+            Some(better) if quality >= self.config.quality.noticeable * own && better > price => {
+                let gap = Self::usefulness(quality) - Self::usefulness(own);
+                // До такого среднего качества гардероба следующая замена ещё окупается.
+                let worthwhile = Self::usefulness(quality) - gap * price / better;
+                let target = (worthwhile * worthwhile).min(quality / self.config.quality.noticeable);
+                to_units(self.goods.own(good, bot)) * (target - own) / (quality - own)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Стоит ли заглянуть к портным, когда гардероб полон.
+    pub(crate) fn may_renew_clothes(&self) -> bool {
+        self.config.switches.renewal && self.is_judged_by_quality(Good::Clothes)
+    }
+
+    /// Освобождает место для `qty` купленных вещей: из полного гардероба выбрасывается столько же старых.
+    pub(crate) fn discard_old_clothes(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), SimError> {
+        if good == Good::Clothes && self.may_renew_clothes() {
+            let own = self.goods.own(good, bot);
+            let extra = own + qty - to_qty(self.config.consumption.wardrobe);
+            self.goods.discard(good, bot, extra.clamp(0, own))?;
+        }
+        Ok(())
     }
 
     /// Сколько пользы в день прибавит новый телефон. Кто меняет целый, тот теряет остаток старого.
@@ -84,19 +142,31 @@ impl World {
         match good {
             Good::Clothes => {
                 let wardrobe = self.config.consumption.wardrobe;
-                let left = wardrobe - to_units(self.goods.own(good, shopper.bot));
-                (left * (1.0 - price / worth)).ceil() as Qty * UNIT
+                let left = (wardrobe - to_units(self.goods.own(good, shopper.bot))).max(0.0);
+                match self.improvement_worth(shopper.bot, quality) {
+                    // Лучшей вещью стоит занять все пустые места, а потом менять и старые.
+                    Some(better) if better >= price => {
+                        let renewed = self.worth_renewing(shopper.bot, quality, price);
+                        (left + renewed) as Qty * UNIT
+                    }
+                    // Пустым местам остаётся оправдать только ту часть цены, которую не оправдало качество.
+                    Some(better) => (left * (1.0 - (price - better) / (worth - better))).ceil() as Qty * UNIT,
+                    None => (left * (1.0 - price / worth)).ceil() as Qty * UNIT,
+                }
             }
             _ => UNIT,
         }
     }
 
-    /// Кто копит на хорошую вещь, не разменивается на заметно худшую. Целый телефон меняют только на заметно лучший.
+    /// Кто копит на хорошую вещь, не разменивается на заметно худшую. Целый телефон и вещь из полного гардероба
+    /// меняют только на заметно лучшие.
     fn is_better(&self, good: Good, shopper: &Shopper, quality: f64) -> bool {
         let noticeable = self.config.quality.noticeable;
         let has_phone = good == Good::Phones && self.goods.own(good, shopper.bot) >= UNIT;
+        let room = self.config.consumption.wardrobe - to_units(self.goods.own(good, shopper.bot));
+        let is_full = good == Good::Clothes && self.config.switches.renewal && room < 1.0;
         quality * noticeable > shopper.target
-            && (!has_phone || quality >= noticeable * self.goods.own_quality(good, shopper.bot))
+            && (!(has_phone || is_full) || quality >= noticeable * self.goods.own_quality(good, shopper.bot))
     }
 
     /// Стоит ли бот перед витриной ради замены целого телефона. Присматривается он раз в месяц,
@@ -321,6 +391,45 @@ mod tests {
         let base = scaled(1000);
         assert!(base.len() > 100, "{}", base.len());
         assert_eq!(scaled(10_000), base);
+    }
+
+    /// Богач с полным гардеробом простых вещей меняет их на лучшие, а простых больше не берёт. Денег и вещей
+    /// при этом не появляется и не пропадает: `visit` сверяет обе книги.
+    #[test]
+    fn full_wardrobe_is_renewed_with_noticeably_better_clothes() {
+        let after = |rule: bool, fine: f64| {
+            let mut world = counter(Good::Clothes, 10_000_000, 1000.0);
+            world.config.switches.renewal = rule;
+            let mut better = Goods::new(3, basics(3 * UNIT, 0, 0));
+            better.produce_quality(Good::Clothes, SIMPLE, 100 * UNIT, 1.0).unwrap();
+            better.hand_over(Good::Clothes, SIMPLE, BUYER, 100 * UNIT).unwrap();
+            better.produce_quality(Good::Clothes, FINE, 50 * UNIT, fine).unwrap();
+            world.goods = better;
+            world.bots.price[Good::Clothes as usize][FINE] = 1000.0 * fine;
+            let bought = visit(&mut world);
+            let own = world.goods.own(Good::Clothes, BUYER);
+            (bought, own, world.goods.own_quality(Good::Clothes, BUYER) > 1.0)
+        };
+        assert_eq!(after(true, 4.0), (Some(4.0), 100 * UNIT, true));
+        assert_eq!(after(false, 4.0), (None, 100 * UNIT, false));
+        assert_eq!(after(true, 1.4), (None, 100 * UNIT, false), "разница незаметна");
+    }
+
+    /// Меняют, пока следующая замена стоит своей цены: чем дороже вещь, тем меньше старых уходит.
+    #[test]
+    fn renewal_stops_when_the_next_swap_is_not_worth_its_price() {
+        let mut world = counter(Good::Clothes, 10_000_000, 1000.0);
+        world.goods = Goods::new(3, basics(3 * UNIT, 0, 0));
+        world.goods.produce_quality(Good::Clothes, SIMPLE, 100 * UNIT, 1.0).unwrap();
+        world.goods.hand_over(Good::Clothes, SIMPLE, BUYER, 100 * UNIT).unwrap();
+        let swap = world.improvement_worth(BUYER, 4.0).unwrap();
+        let renewed = |price: f64| world.worth_renewing(BUYER, 4.0, price);
+        assert_eq!(renewed(swap), 0.0);
+        assert!(renewed(swap * 0.9) > 0.0 && renewed(swap * 0.9) < renewed(swap * 0.5));
+        // Почти даром – до тех пор, пока новое ещё заметно лучше: средний гардероб 4 / 1,5.
+        assert!((renewed(1.0) - 100.0 * (4.0 / 1.5 - 1.0) / 3.0).abs() < 1e-9);
+        // Половина прибавки оправдана, когда гардероб стал вполовину ближе к новому по пользе.
+        assert!((renewed(swap * 0.5) - 100.0 * (1.5 * 1.5 - 1.0) / 3.0).abs() < 1e-9);
     }
 
     /// Лучшее ещё не по карману, но бот копит на него и простым не соблазняется.

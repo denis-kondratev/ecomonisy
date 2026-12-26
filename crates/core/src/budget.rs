@@ -78,6 +78,10 @@ impl World {
             if good == Good::Phones && self.may_replace_phone(bot) {
                 qty = UNIT;
             }
+            if good == Good::Clothes && self.may_renew_clothes() {
+                // Сколько из старых вещей стоит сменить, решится у прилавка.
+                qty += self.whole_lots(good, self.goods.own(good, bot));
+            }
             let price = match good {
                 Good::Shows | Good::Phones if qty == 0 => self.market_price[good as usize],
                 // Отдельная случайность: новинки не должны менять, каких продавцов еды видит бот.
@@ -227,6 +231,7 @@ impl World {
         let qty = self.whole_lots(good, wanted.min(affordable).min(self.goods.shop(good, bot)));
         if qty > 0 {
             self.discard_old_phone(good, bot)?;
+            self.discard_old_clothes(good, bot, qty)?;
         }
         self.goods.hand_over(good, bot, bot, qty)?;
         if good == self.bots.profession[bot] {
@@ -235,6 +240,7 @@ impl World {
         }
         let cost = to_units(qty) * price;
         self.bots.income_today[bot] += cost;
+        self.note_own_use(good, bot, qty, cost);
         Ok((qty, (cost.ceil() as Money).min(budget)))
     }
 

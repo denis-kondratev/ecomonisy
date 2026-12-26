@@ -1,9 +1,10 @@
 //! Критерии готовности: 1–7 из `docs/plans/stage-1.md`, 8–10 из `docs/plans/stage-2a.md`,
-//! 11–13 из `docs/plans/stage-2b.md`, 14–16 из `docs/plans/stage-2c.md`. Пороги меняются только вместе с планом.
+//! 11–13 из `docs/plans/stage-2b.md`, 14–16 из `docs/plans/stage-2c.md`,
+//! 17–18 из `docs/plans/stage-2c1.md`. Пороги меняются только вместе с планом.
 
 use std::time::Duration;
 
-use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats, WEALTH_GROUPS};
+use economy_core::{COIN, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats, WEALTH_GROUPS};
 
 use crate::growth::{base_prices, output_value};
 use crate::quality::QualityYear;
@@ -12,6 +13,8 @@ use crate::{Run, WARMUP_DAYS};
 
 pub const PLAN_SEEDS: u32 = 20;
 pub const PLAN_YEARS: u32 = 10;
+/// Столько живут миры, в которых ищем дно у цен.
+pub const LONG_YEARS: u32 = 30;
 
 const MIN_SALES_RATIO: f64 = 0.2;
 const MIN_PRICE_RATIO: f64 = 1.0 / 5.0;
@@ -21,11 +24,12 @@ const MAX_HUNGRY_SHARE: f64 = 0.05;
 const MAX_DURATION: Duration = Duration::from_secs(5);
 const MIN_DRIFT: f64 = 0.70;
 const MAX_DRIFT: f64 = 1.40;
-/// В монете 100 минимальных единиц.
-const COIN: f64 = 100.0;
 const LARGE_HALL: f64 = 500.0;
 const MIN_LARGE_HALL_WORLDS: f64 = 0.5;
 const MIN_QUALITY_RATIO: f64 = 1.5;
+const MIN_TURNOVER: f64 = 0.25;
+/// Малые покупки округляются вверх, поэтому у самой границы средняя цена бывает чуть выше неё.
+const AT_FLOOR: f64 = 2.0 * MIN_PRICE;
 
 pub struct Criterion {
     name: &'static str,
@@ -188,7 +192,7 @@ pub fn evaluate_trend(results: &[Result<Run, String>], calm: &[Result<Trend, Str
 
 /// Критерии развития. `plain` – те же миры без опыта, машин и охвата.
 pub fn evaluate_growth(results: &[Result<Run, String>], plain: &[Result<Run, String>]) -> Vec<Criterion> {
-    let gaps = results.iter().map(|run| Some(run.as_ref().ok()?.skill_gap? / COIN));
+    let gaps = results.iter().map(|run| Some(run.as_ref().ok()?.skill_gap? / COIN as f64));
     let gap = Interval::of(gaps.collect());
     let extra = Interval::of(output_gains(results, plain));
     let halls: Option<Vec<f64>> = results.iter().map(|run| Some(last_hall(run.as_ref().ok()?))).collect();
@@ -258,6 +262,41 @@ pub fn evaluate_quality(results: &[Result<Run, String>], simple: &[Result<Run, S
             for_reference: false,
         },
     ]
+}
+
+/// Критерии денег. `long` – те же миры за 30 лет.
+pub fn evaluate_money(results: &[Result<Run, String>], long: &[Result<Run, String>]) -> Vec<Criterion> {
+    let turnover = Interval::of(last_years(results, |year| Some(year.turnover * 100.0)));
+    let runs: Vec<&Run> = long.iter().flatten().collect();
+    let lowest = worst(&runs, f64::min, |run, good| run.lowest_price[good as usize]);
+    let hungry = (!runs.is_empty()).then(|| mean(runs.iter().map(|run| last_year_hungry(run))));
+    vec![
+        Criterion {
+            name: "Нет дна у цен: за 30 лет самая низкая цена дня, единиц; голодных в последний год",
+            threshold: format!("≥ {AT_FLOOR:.0}, ≤ {:.0}%", MAX_HUNGRY_SHARE * 100.0),
+            measured: format!(
+                "{}; {}",
+                describe(&lowest, |value| format!("{value:.0}")),
+                hungry.map_or(NO_DATA.into(), |share| format!("{:.2}%", share * 100.0))
+            ),
+            passed: runs.len() == long.len()
+                && holds(&lowest, |value| value >= AT_FLOOR)
+                && hungry.is_some_and(|share| share <= MAX_HUNGRY_SHARE),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Оборот вырос: в последний год тратят за день, % всех денег",
+            threshold: format!("среднее ≥ {MIN_TURNOVER}"),
+            measured: show(turnover, 3),
+            passed: turnover.is_some_and(|turnover| turnover.mean >= MIN_TURNOVER),
+            for_reference: false,
+        },
+    ]
+}
+
+fn last_year_hungry(run: &Run) -> f64 {
+    let months = (DAYS_PER_YEAR / DAYS_PER_MONTH) as usize;
+    mean(run.history.iter().rev().take(months).map(|stats| stats.hungry_share))
 }
 
 /// Показатель последнего года в каждом мире. Не измерен хотя бы в одном – не измерен вовсе.
@@ -427,10 +466,8 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
     let mut first_days: [Vec<(u32, u32)>; Good::COUNT] = Default::default();
     for run in runs {
         for good in Good::ALL {
-            // Малые покупки округляются вверх, поэтому средняя цена чуть выше самой границы.
-            let at_floor = |stats: &&Stats| {
-                stats.goods[good as usize].price.is_some_and(|price| price < 2.0 * MIN_PRICE)
-            };
+            let at_floor =
+                |stats: &&Stats| stats.goods[good as usize].price.is_some_and(|price| price < AT_FLOOR);
             if let Some(stats) = run.history.iter().find(at_floor) {
                 first_days[good as usize].push((stats.day, run.seed));
             }
@@ -451,7 +488,7 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
 
 pub fn print(criteria: &[Criterion]) {
     println!(
-        "\nКритерии готовности этапа 2в. 1–7 – худшее значение по всем seed, 8–12 и 14–16 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
+        "\nКритерии готовности этапа 2в.1. 1–7 и 17 – худшее значение по всем seed, 8–16 и 18 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
     );
     for (number, criterion) in (1..).zip(criteria) {
         println!(
@@ -567,6 +604,8 @@ mod tests {
             trend: Trend::default(),
             skill_gap: Some(500.0),
             quality_years: Vec::new(),
+            lowest_price: [50.0; Good::COUNT],
+            wealth_years: Vec::new(),
             fingerprint: 0,
         }
     }
@@ -792,8 +831,31 @@ mod tests {
         criteria.extend(evaluate_trend(&worlds, &calm));
         criteria.extend(evaluate_growth(&worlds, &worlds));
         criteria.extend(evaluate_quality(&worlds, &worlds));
+        criteria.extend(evaluate_money(&worlds, &worlds));
         let marks: Vec<bool> = criteria.iter().map(|criterion| criterion.for_reference).collect();
-        assert_eq!(marks, (1..=16).map(|number| number == 10).collect::<Vec<_>>());
+        assert_eq!(marks, (1..=18).map(|number| number == 10).collect::<Vec<_>>());
+    }
+
+    /// Дно ищем по всем мирам, голод – в среднем, а сорванный прогон или год без замера – не успех.
+    #[test]
+    fn money_criteria_need_every_price_above_the_floor() {
+        let year = |turnover: f64| {
+            let years = vec![QualityYear { turnover, ..QualityYear::default() }];
+            Ok(Run { quality_years: years, ..good_run() })
+        };
+        let passed = |long: Vec<Result<Run, String>>, turnover: f64| {
+            let criteria = evaluate_money(&[year(turnover), year(turnover + 0.0002)], &long);
+            [criteria[0].passed, criteria[1].passed]
+        };
+        let at_floor = || {
+            let mut run = good_run();
+            run.lowest_price[Good::Shows as usize] = 1.5;
+            Ok(run)
+        };
+        assert_eq!(passed(vec![Ok(good_run()), Ok(good_run())], 0.0025), [true, true]);
+        assert_eq!(passed(vec![Ok(good_run()), at_floor()], 0.0023), [false, false]);
+        assert_eq!(passed(vec![Ok(good_run()), Err("сбой".into())], 0.0025), [false, true]);
+        assert_eq!(passed(Vec::new(), 0.0025), [false, true]);
     }
 
     #[test]

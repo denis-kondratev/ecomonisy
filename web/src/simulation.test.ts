@@ -4,6 +4,7 @@ import {
   advance,
   CLOTHES,
   DAYS_PER_MONTH,
+  MINOR_UNITS,
   PHONES,
   readStats,
   SHOWS,
@@ -11,7 +12,7 @@ import {
   summarizeGroups,
   traineeCount,
 } from "./economy";
-import { formatDate, formatMonth } from "./format";
+import { formatDate, formatMonth, price } from "./format";
 import { VIEWS } from "./views";
 import { initSync, Simulation } from "./wasm/economy_wasm.js";
 
@@ -46,9 +47,12 @@ test("показатели переведены в монеты и сходят�
   const simulation = new Simulation(config);
   const core = JSON.parse(simulation.statsJson());
   const start = readStats(simulation);
-  expect(start.money).toBe(core.money_supply / 100);
-  // Цена первого дня – из настроек: 250 минимальных единиц.
-  expect(start.goods[0]?.price).toBe(core.goods[0].price / 100);
+  expect(start.money).toBe(core.money_supply / MINOR_UNITS);
+  // У бота в среднем около 1000 монет, как и до перехода на мелкую единицу.
+  expect(start.money / 1000).toBeGreaterThan(950);
+  expect(start.money / 1000).toBeLessThan(1050);
+  // Цена первого дня – из настроек: 250 000 минимальных единиц.
+  expect(start.goods[0]?.price).toBe(core.goods[0].price / MINOR_UNITS);
   for (const groups of Object.values(start.traits)) {
     const bots = groups.reduce((sum, group) => sum + group.bots, 0);
     const money = groups.reduce((sum, group) => sum + group.money * group.bots, 0);
@@ -199,6 +203,10 @@ test("группы сводятся за последний год по свое
     phoneShare: 0.25,
     changesPer100: 12,
   });
+});
+
+test("у мелких цен видны первые цифры, а не ноль", () => {
+  expect([12.3456, 0.5, 0.0601, 0.000634].map(price)).toEqual(["12,35", "0,50", "0,06", "0,00063"]);
 });
 
 test("дата считается с первого дня первого года", () => {

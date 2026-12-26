@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::bots::Bots;
-use crate::goods::{to_qty, to_units};
+use crate::goods::{Qty, to_qty, to_units};
 use crate::market::{Purchase, Sales};
 use crate::rng::{Purpose, Rng};
 use crate::stats::MonthTotals;
@@ -25,6 +25,9 @@ pub struct World {
     /// Сегодняшние покупки. На завтра не влияют, поэтому в отпечаток не входят.
     #[serde(skip)]
     pub(crate) purchases: Vec<Purchase>,
+    /// Своё, взятое сегодня себе: покупатель и продавец – один бот, цена – та, по которой он это оценил.
+    #[serde(skip)]
+    pub(crate) own_uses: Vec<Purchase>,
     pub(crate) sales_today: [Sales; Good::COUNT],
     pub(crate) month: MonthTotals,
 }
@@ -85,6 +88,7 @@ impl World {
             market_price,
             market_quality: [1.0; Good::COUNT],
             purchases: Vec::new(),
+            own_uses: Vec::new(),
             sales_today: Default::default(),
             month: MonthTotals::default(),
         })
@@ -96,6 +100,7 @@ impl World {
         self.goods.start_day();
         self.start_month_if_needed();
         self.produce()?;
+        self.own_uses.clear();
         self.take_own_food()?;
         self.spread_news();
         self.consider_phones();
@@ -122,6 +127,15 @@ impl World {
         self.day
     }
 
+    /// Записывает взятое у себя: в деньгах и продажах его не видно.
+    pub(crate) fn note_own_use(&mut self, good: Good, bot: usize, qty: Qty, value: f64) {
+        if qty > 0 {
+            let (quality, fifth) = (self.goods.shop_quality(good, bot), self.month.fifth_of(bot));
+            let cost = value.ceil() as Money;
+            self.own_uses.push(Purchase { good, buyer: bot, seller: bot, qty, cost, quality, fifth });
+        }
+    }
+
     pub fn config(&self) -> &WorldConfig {
         &self.config
     }
@@ -138,6 +152,11 @@ impl World {
     /// Что сегодня купили у других ботов.
     pub fn purchases(&self) -> &[Purchase] {
         &self.purchases
+    }
+
+    /// Что сегодня взяли себе из своего товара. Денег за это никто не платил.
+    pub fn own_uses(&self) -> &[Purchase] {
+        &self.own_uses
     }
 
     pub fn bot(&self, bot: usize) -> BotView {

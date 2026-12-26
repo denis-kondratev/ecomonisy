@@ -103,10 +103,18 @@ impl World {
         earnings: &[Option<Earnings>; Good::COUNT],
     ) -> f64 {
         let good = self.bots.profession[bot];
-        if self.config.switches.cost_floor && !self.must_sell(good, bot) {
+        if self.config.switches.cost_floor {
+            let floor = if !self.must_sell(good, bot) {
+                self.unit_cost(bot, earnings)
+            } else if self.config.switches.need_floor && !self.lies_stale(good, bot) {
+                // Дешевле нет смысла: и распродав весь дневной выпуск, на еду не заработать.
+                self.daily_food_cost() / self.full_output(bot)
+            } else {
+                0.0
+            };
             // Если себестоимость выросла, цена догоняет её не быстрее обычного шага.
             let highest = self.price(good, bot) * (1.0 + self.config.pricing.max_step);
-            wished = wished.max(self.unit_cost(bot, earnings).min(highest));
+            wished = wished.max(floor.min(highest));
         }
         wished.clamp(MIN_PRICE, MAX_PRICE)
     }
@@ -204,6 +212,30 @@ mod tests {
         assert!(change(&world(0.0), None) > 1.0);
         assert!((change(&world(target), None) - 1.0).abs() < 0.001);
         assert!(change(&world(target * 2.0), None) < 1.0);
+    }
+
+    /// Нищий продаёт дешевле себестоимости, но не дешевле, чем нужно, чтобы дневной выпуск кормил его день.
+    /// Иначе цена, которую годами снижают без покупателей, доходит до минимальной единицы и там застревает.
+    #[test]
+    fn need_for_food_money_does_not_push_price_to_dust() {
+        let price = |rule: bool, wished: f64, stale: bool| {
+            let mut world = world(5.0);
+            (world.config.switches.cost_floor, world.config.switches.need_floor) = (true, rule);
+            let money = world.money(0);
+            world.ledger.transfer(world.bots.accounts[0], world.bots.accounts[1], money).unwrap();
+            let floor = world.daily_food_cost() / world.full_output(0);
+            world.bots.price[Good::Food as usize][0] = floor;
+            if stale {
+                world.bots.unsold_days[Good::Food as usize][0] = 10_000;
+            }
+            // Себестоимость заведомо выше: нищего она не держит.
+            let earnings = [Some(Earnings { income: 1e9, strength: 1.0 }); Good::COUNT];
+            world.allowed_price(0, floor * wished, &earnings) / floor
+        };
+        assert!((price(true, 0.5, false) - 1.0).abs() < 1e-9);
+        assert!((price(true, 1.5, false) - 1.5).abs() < 1e-9, "выше – как решил сам");
+        assert!((price(false, 0.5, false) - 0.5).abs() < 1e-9, "без правила дна нет");
+        assert!((price(true, 0.5, true) - 0.5).abs() < 1e-9, "залежалое по-прежнему распродают");
     }
 
     /// Иначе бот, который всё забирает себе, поднимал бы цену без единого покупателя.

@@ -13,7 +13,7 @@ import {
   type Trait,
   traineeCount,
 } from "./economy";
-import { compact, percent, smallPercent, twoDigits, whole } from "./format";
+import { compact, percent, price, priceAxis, smallPercent, twoDigits, whole } from "./format";
 import { MonthTable } from "./table";
 import { TraitComparison } from "./traits";
 
@@ -114,8 +114,8 @@ export class Dashboard {
                 value: ({ day, goods }) => (day === 0 ? null : (goods[i]?.[key] ?? null)),
               },
             ],
-            format: key === "price" ? twoDigits : whole,
-            axisFormat: compact,
+            format: key === "price" ? price : whole,
+            axisFormat: key === "price" ? priceAxis : compact,
             height: SMALL,
             minTop: 0,
           }),
@@ -136,8 +136,8 @@ export class Dashboard {
             asked("середина", color, i, "median"),
             asked("дешёвые", `${color}b0`, i, "low"),
           ],
-          format: twoDigits,
-          axisFormat: compact,
+          format: price,
+          axisFormat: priceAxis,
           height: SMALL,
           minTop: 0,
           fit: true,
@@ -171,8 +171,8 @@ export class Dashboard {
             value: qualityLine(good, ({ simple }) => simple[key]),
           },
         ],
-        format: twoDigits,
-        axisFormat: compact,
+        format: key === "price" ? price : twoDigits,
+        axisFormat: key === "price" ? priceAxis : compact,
         height: SMALL,
         minTop: key === "quality" ? 2 : 0,
       });

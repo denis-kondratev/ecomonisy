@@ -85,9 +85,35 @@ fn history_hash(config: WorldConfig, goods: &[Good], months: u32) -> String {
 /// Третий год нужен, чтобы захватить и появление новинок.
 const WITH_PHONES: u32 = 30;
 
+/// Прежняя минимальная единица, в 1000 раз крупнее нынешней: с ней считали миры до этапа 2в.1.
+fn with_old_money(mut config: WorldConfig) -> WorldConfig {
+    config.initial_money.mean /= 1000;
+    config.initial_money.deviation /= 1000;
+    let goods = &mut config.goods;
+    for good in [&mut goods.food, &mut goods.clothes, &mut goods.tools, &mut goods.shows, &mut goods.phones] {
+        good.initial_price /= 1000.0;
+    }
+    config
+}
+
+/// Мир этапа 2в, шесть лет. Файл снят с ядра этапа 2в и больше не обновляется.
+#[test]
+fn stage_two_c_world_is_unchanged() {
+    assert_eq!(history_hash(stage_two_c(), &Good::ALL, 72), include_str!("stage-2c.txt").trim());
+}
+
+/// Настройки этапа 2в: прежняя денежная единица, гардероб не обновляют, шаг пробы вдвое мельче.
+fn stage_two_c() -> WorldConfig {
+    let mut config = with_old_money(default_world().config().clone());
+    config.switches.renewal = false;
+    config.switches.need_floor = false;
+    config.quality.step = 0.25;
+    config
+}
+
 /// Настройки этапа 2б: без качества, концертов и исправления голода.
 fn stage_two_b() -> WorldConfig {
-    let mut config = default_world().config().clone();
+    let mut config = stage_two_c();
     config.switches.stale_review = false;
     config.switches.quality = false;
     config.switches.concerts = false;

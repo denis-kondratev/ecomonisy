@@ -1,6 +1,6 @@
 import { create } from "./dom";
 import { CLOTHES, GOODS, PHONES, SHOWS, type Stats, TRAINING, traineeCount } from "./economy";
-import { formatMonth, percent, smallPercent, twoDigits, whole } from "./format";
+import { formatMonth, percent, price, smallPercent, twoDigits, whole } from "./format";
 
 /** Телефонов в первые годы ещё нет, и ноль был бы неправдой. */
 const optional = (value: number | null | undefined, format: (value: number) => string) =>
@@ -10,13 +10,13 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
   { title: "Месяц", value: (stats) => formatMonth(stats.day) },
   ...GOODS.map(({ name }, i) => ({
     title: `${name}: цена`,
-    value: (stats: Stats) => optional(stats.goods[i]?.price, twoDigits),
+    value: (stats: Stats) => optional(stats.goods[i]?.price, price),
   })),
   ...GOODS.map(({ name }, i) => ({
     title: `${name}: цена у дешёвых и дорогих 10%`,
     value: (stats: Stats) => {
       const asked = stats.goods[i]?.asked;
-      return asked ? `${twoDigits(asked.low)} – ${twoDigits(asked.high)}` : "–";
+      return asked ? `${price(asked.low)} – ${price(asked.high)}` : "–";
     },
   })),
   ...GOODS.map(({ name }, i) => ({
