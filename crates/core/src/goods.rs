@@ -37,6 +37,11 @@ impl Good {
         }
     }
 
+    /// Бывает ли вещь простой и дорогой. У еды и инструментов качества нет.
+    pub fn has_quality(self) -> bool {
+        matches!(self, Self::Clothes | Self::Shows | Self::Phones)
+    }
+
     /// Услуга – это время продавца: впрок её не сделать, а непроданное к вечеру пропадает.
     pub fn is_service(self) -> bool {
         self == Self::Shows
@@ -112,11 +117,13 @@ pub struct Flows {
     pub worn: Qty,
     /// Пропало непроданным: пустые места в зале, недоделанный телефон ушедшего мастера.
     pub lost: Qty,
+    /// Выброшено ещё целым: телефон, который сменили на лучший.
+    pub discarded: Qty,
 }
 
 impl Flows {
     fn closing(&self) -> Qty {
-        self.opening + self.produced + self.foraged - self.consumed - self.worn - self.lost
+        self.opening + self.produced + self.foraged - self.consumed - self.worn - self.lost - self.discarded
     }
 }
 
@@ -127,6 +134,9 @@ struct Store {
     own: Vec<Qty>,
     /// Товар на продажу.
     shop: Vec<Qty>,
+    /// Среднее качество личных вещей и товара на продажу. Пока вещей нет – качество последних.
+    own_quality: Vec<f64>,
+    shop_quality: Vec<f64>,
     flows: Flows,
 }
 
@@ -143,6 +153,8 @@ impl Goods {
         let stores = initial.map(|qty| Store {
             own: vec![qty; population],
             shop: vec![0; population],
+            own_quality: vec![1.0; population],
+            shop_quality: vec![1.0; population],
             flows: Flows { opening: qty * population as Qty, ..Flows::default() },
         });
         Self { stores, installed: vec![0; population] }
@@ -154,6 +166,16 @@ impl Goods {
 
     pub fn shop(&self, good: Good, bot: usize) -> Qty {
         self.stores[good as usize].shop[bot]
+    }
+
+    /// Среднее качество личных вещей бота.
+    pub fn own_quality(&self, good: Good, bot: usize) -> f64 {
+        self.stores[good as usize].own_quality[bot]
+    }
+
+    /// Среднее качество товара на продажу.
+    pub fn shop_quality(&self, good: Good, bot: usize) -> f64 {
+        self.stores[good as usize].shop_quality[bot]
     }
 
     pub fn flows(&self, good: Good) -> &Flows {
@@ -168,10 +190,22 @@ impl Goods {
         }
     }
 
-    /// Выпуск поступает на продажу.
+    /// Выпуск простых вещей.
     pub fn produce(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), GoodsError> {
+        self.produce_quality(good, bot, qty, 1.0)
+    }
+
+    /// Выпуск поступает на продажу и смешивается с тем, что уже лежит: качество усредняется.
+    pub fn produce_quality(
+        &mut self,
+        good: Good,
+        bot: usize,
+        qty: Qty,
+        quality: f64,
+    ) -> Result<(), GoodsError> {
         self.check_supply(good, qty)?;
         let store = &mut self.stores[good as usize];
+        store.shop_quality[bot] = mixed(store.shop[bot], store.shop_quality[bot], qty, quality);
         store.shop[bot] += qty;
         store.flows.produced += qty;
         Ok(())
@@ -190,6 +224,8 @@ impl Goods {
     pub fn hand_over(&mut self, good: Good, from: usize, to: usize, qty: Qty) -> Result<(), GoodsError> {
         let store = &mut self.stores[good as usize];
         withdraw(&mut store.shop, good, from, qty)?;
+        let quality = store.shop_quality[from];
+        store.own_quality[to] = mixed(store.own[to], store.own_quality[to], qty, quality);
         store.own[to] += qty;
         Ok(())
     }
@@ -205,6 +241,14 @@ impl Goods {
         let store = &mut self.stores[good as usize];
         withdraw(&mut store.own, good, bot, qty)?;
         store.flows.worn += qty;
+        Ok(())
+    }
+
+    /// Целая вещь больше не нужна.
+    pub fn discard(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), GoodsError> {
+        let store = &mut self.stores[good as usize];
+        withdraw(&mut store.own, good, bot, qty)?;
+        store.flows.discarded += qty;
         Ok(())
     }
 
@@ -244,7 +288,7 @@ impl Goods {
         supply.checked_add(qty).map(|_| ()).ok_or(GoodsError::Overflow(good))
     }
 
-    /// Сверка: было + произведено + добыто - потрачено - износилось - пропало = стало.
+    /// Сверка: было + произведено + добыто - потрачено - износилось - пропало - выброшено = стало.
     pub fn verify(&self) -> Result<(), GoodsError> {
         for good in Good::ALL {
             let store = &self.stores[good as usize];
@@ -257,6 +301,15 @@ impl Goods {
         }
         Ok(())
     }
+}
+
+/// Среднее качество после того, как к `old` вещам добавили `new`.
+fn mixed(old: Qty, old_quality: f64, new: Qty, new_quality: f64) -> f64 {
+    if new == 0 {
+        return old_quality;
+    }
+    let (old, new) = (old as f64, new as f64);
+    (old * old_quality + new * new_quality) / (old + new)
 }
 
 fn check_qty(good: Good, qty: Qty) -> Result<(), GoodsError> {
@@ -312,6 +365,23 @@ mod tests {
         goods.verify().unwrap();
         assert_eq!(goods.flows(Good::Food).opening, 12_400);
         assert_eq!(goods.flows(Good::Food).produced, 0);
+    }
+
+    /// Качество следует за вещью: на складе и в гардеробе хранится среднее, покупка его не создаёт и не теряет.
+    #[test]
+    fn quality_follows_the_goods() {
+        let mut goods = two_bots();
+        goods.produce_quality(Good::Clothes, 0, 3 * UNIT, 2.0).unwrap();
+        goods.produce_quality(Good::Clothes, 0, UNIT, 6.0).unwrap();
+        assert_eq!(goods.shop_quality(Good::Clothes, 0), 3.0);
+        // В гардеробе уже две простые вещи.
+        goods.hand_over(Good::Clothes, 0, 1, 2 * UNIT).unwrap();
+        assert_eq!((goods.shop_quality(Good::Clothes, 0), goods.own_quality(Good::Clothes, 1)), (3.0, 2.0));
+        goods.discard(Good::Clothes, 1, 4 * UNIT).unwrap();
+        goods.hand_over(Good::Clothes, 0, 1, UNIT).unwrap();
+        assert_eq!(goods.own_quality(Good::Clothes, 1), 3.0, "от выброшенного ничего не осталось");
+        assert_eq!(goods.flows(Good::Clothes).discarded, 4 * UNIT);
+        goods.verify().unwrap();
     }
 
     #[test]

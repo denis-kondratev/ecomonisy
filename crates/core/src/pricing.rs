@@ -143,7 +143,9 @@ impl World {
             .filter(|&other| other != self.bots.profession[bot])
             .filter_map(|other| Some(self.expected_income(bot, other, earnings[other as usize]?)))
             .fold(0.0, f64::max);
-        (self.wear_cost(bot, 1.0) + labor) / self.full_output(bot)
+        // На полке может лежать товар другого качества, чем бот делает сейчас.
+        let on_shelf = self.goods.shop_quality(self.bots.profession[bot], bot) / self.bots.quality[bot];
+        (self.wear_cost(bot, 1.0) + labor) / self.full_output(bot) * on_shelf
     }
 
     /// Во сколько обходятся износ инструментов и починка машин за рабочий день.

@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::goods::{Qty, total_units};
-use crate::market::Sales;
+use crate::goods::{Qty, to_units, total_units};
+use crate::market::{Purchase, Sales};
 use crate::needs::Need;
 use crate::{DAYS_PER_MONTH, Good, Money, World};
 
@@ -25,6 +25,10 @@ pub struct Stats {
     pub hungry_share: f64,
     /// Еда от натурального хозяйства, в выпуск не входит.
     pub foraged_food: f64,
+    /// Какую долю всех денег тратят за день, в среднем за месяц.
+    pub turnover: f64,
+    /// Телефоны, которые за месяц сменили на лучшие, хотя они ещё работали.
+    pub phones_replaced: u32,
     /// Боты с работающим телефоном.
     pub phone_owners: u32,
     /// Боты, которые знают о телефоне.
@@ -60,6 +64,78 @@ pub struct GoodStats {
     pub reach: f64,
     /// Собранные машины у всех работников.
     pub machines: u32,
+    /// Что покупали за месяц. `None` – не покупали или у товара нет качества.
+    pub quality: Option<QualityStats>,
+}
+
+/// Качество проданных за месяц вещей.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct QualityStats {
+    pub mean: f64,
+    /// Самая простая и самая дорогая по качеству десятая часть.
+    pub simple: Tier,
+    pub fine: Tier,
+    /// Среднее качество у каждой пятой части ботов по деньгам, от бедных к богатым.
+    pub fifths: [Option<f64>; WEALTH_GROUPS],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Tier {
+    pub quality: f64,
+    pub price: f64,
+}
+
+/// На сколько равных частей делят ботов по деньгам.
+pub const WEALTH_GROUPS: usize = 5;
+
+/// Какая часть проданного считается самой простой и какая – самой дорогой.
+const EDGE_SHARE: f64 = 0.1;
+
+impl QualityStats {
+    /// `None` – ничего не купили.
+    pub fn of(purchases: &[Purchase]) -> Option<Self> {
+        let mut sorted: Vec<&Purchase> = purchases.iter().filter(|purchase| purchase.qty > 0).collect();
+        if sorted.is_empty() {
+            return None;
+        }
+        sorted.sort_by(|a, b| a.quality.total_cmp(&b.quality));
+        let average = |purchases: &mut dyn Iterator<Item = &&Purchase>| {
+            let (mut units, mut quality) = (0.0, 0.0);
+            for purchase in purchases {
+                units += to_units(purchase.qty);
+                quality += to_units(purchase.qty) * purchase.quality;
+            }
+            (units > 0.0).then(|| quality / units)
+        };
+        Some(Self {
+            mean: average(&mut sorted.iter())?,
+            simple: Tier::edge(sorted.iter().copied()),
+            fine: Tier::edge(sorted.iter().rev().copied()),
+            fifths: std::array::from_fn(|fifth| {
+                average(&mut sorted.iter().filter(|purchase| usize::from(purchase.fifth) == fifth))
+            }),
+        })
+    }
+}
+
+impl Tier {
+    /// Среднее по первым `EDGE_SHARE` штук. Покупка на границе входит частью.
+    fn edge<'a>(purchases: impl Iterator<Item = &'a Purchase> + Clone) -> Self {
+        let all: f64 = purchases.clone().map(|purchase| to_units(purchase.qty)).sum();
+        let wanted = all * EDGE_SHARE;
+        let (mut left, mut quality, mut cost) = (wanted, 0.0, 0.0);
+        for purchase in purchases {
+            let units = to_units(purchase.qty);
+            let taken = units.min(left);
+            quality += taken * purchase.quality;
+            cost += taken / units * purchase.cost as f64;
+            left -= taken;
+            if left <= 0.0 {
+                break;
+            }
+        }
+        Self { quality: quality / wanted, price: cost / wanted }
+    }
 }
 
 /// Разброс цен у продавцов одного товара.
@@ -108,6 +184,18 @@ pub(crate) struct MonthTotals {
     resolve: GroupTotals,
     ambition: GroupTotals,
     envy: GroupTotals,
+    phones_replaced: i128,
+    /// Пятая часть по деньгам на начало месяца, для каждого бота.
+    fifth: Vec<u8>,
+    /// Покупки вещей, у которых бывает качество. Их видно в `sales`, поэтому в отпечаток они не входят.
+    #[serde(skip)]
+    purchases: Vec<Purchase>,
+}
+
+impl MonthTotals {
+    pub fn fifth_of(&self, bot: usize) -> u8 {
+        self.fifth.get(bot).copied().unwrap_or(0)
+    }
 }
 
 /// То же по группам одной черты.
@@ -121,8 +209,19 @@ struct GroupTotals {
 impl World {
     pub(crate) fn start_month_if_needed(&mut self) {
         if self.day % DAYS_PER_MONTH == 1 {
-            self.month = MonthTotals::default();
+            self.month = MonthTotals { fifth: self.wealth_fifths(), ..MonthTotals::default() };
         }
+    }
+
+    fn wealth_fifths(&self) -> Vec<u8> {
+        let money = self.bot_money();
+        let mut order: Vec<usize> = (0..money.len()).collect();
+        order.sort_by_key(|&bot| money[bot]);
+        let mut fifths = vec![0; money.len()];
+        for (place, &bot) in order.iter().enumerate() {
+            fifths[bot] = (place * WEALTH_GROUPS / order.len()) as u8;
+        }
+        fifths
     }
 
     pub(crate) fn record_day(&mut self) {
@@ -132,6 +231,11 @@ impl World {
             self.month.output[i] += i128::from(self.goods.flows(good).produced);
             self.month.sales[i].qty += self.sales_today[i].qty;
             self.month.sales[i].revenue += self.sales_today[i].revenue;
+        }
+        self.month.phones_replaced += i128::from(self.goods.flows(Good::Phones).discarded);
+        if self.config.switches.quality {
+            let judged = self.purchases.iter().filter(|purchase| purchase.good.has_quality());
+            self.month.purchases.extend(judged);
         }
         self.month.foraged_food += i128::from(self.goods.flows(Good::Food).foraged);
         self.month.made.iter_mut().for_each(|made| made.resize(self.bots.len(), 0));
@@ -206,11 +310,18 @@ impl World {
                 main_makers: main_makers(&self.month.made[i]),
                 skill: self.mean_of_workers(good, &self.bots.skill[i]),
                 reach: self.mean_of_workers(good, &self.bots.reach),
+                quality: QualityStats::of(
+                    &self.month.purchases.iter().filter(|p| p.good == good).copied().collect::<Vec<_>>(),
+                ),
                 machines: self.workers_of(good).into_iter().map(|bot| self.machines(bot)).sum(),
             }
         });
+        let spent: i128 = self.month.sales.iter().map(|sales| sales.revenue).sum();
+        let money_days = self.ledger.issued() as f64 * f64::from(self.month.days);
         Stats {
             day: self.day,
+            turnover: if spent == 0 { 0.0 } else { spent as f64 / money_days },
+            phones_replaced: total_units(self.month.phones_replaced) as u32,
             money_supply: self.ledger.issued(),
             money_gini: gini(&money),
             top10_money_share: top_share(&money, 0.1),
@@ -315,6 +426,7 @@ pub fn gini(values: &[Money]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::goods::UNIT;
 
     #[test]
     fn gini_of_known_cases() {
@@ -444,5 +556,26 @@ mod tests {
             assert!((hungry / world.bots.len() as f64 - stats.hungry_share).abs() < 1e-9);
             assert_eq!(groups.iter().map(|group| group.phone_owners).sum::<u32>(), stats.phone_owners);
         }
+    }
+
+    #[test]
+    fn quality_stats_split_sales_by_edge_and_wealth() {
+        let sale = |units: i64, cost: Money, quality: f64, fifth: u8| Purchase {
+            good: Good::Phones,
+            buyer: 0,
+            seller: 1,
+            qty: units * UNIT,
+            cost,
+            quality,
+            fifth,
+        };
+        let stats =
+            QualityStats::of(&[sale(1, 900, 9.0, 4), sale(8, 1600, 2.0, 1), sale(1, 100, 1.0, 1)]).unwrap();
+        assert!((stats.mean - 2.6).abs() < 1e-12);
+        assert_eq!(stats.simple, Tier { quality: 1.0, price: 100.0 });
+        assert_eq!(stats.fine, Tier { quality: 9.0, price: 900.0 });
+        assert_eq!(stats.fifths[1], Some(17.0 / 9.0));
+        assert_eq!([stats.fifths[0], stats.fifths[4]], [None, Some(9.0)]);
+        assert_eq!(QualityStats::of(&[]), None);
     }
 }

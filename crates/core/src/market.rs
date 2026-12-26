@@ -1,5 +1,6 @@
 //! Рынок: покупатель видит несколько случайных продавцов и берёт самое дешёвое (раздел 6 описания).
 
+use crate::choice::Shopper;
 use crate::goods::{Qty, UNIT, to_units, total_units};
 use crate::growth::Crowd;
 use crate::rng::{Purpose, Rng};
@@ -27,11 +28,33 @@ pub(crate) struct Fair {
     crowds: [Crowd; Good::COUNT],
     /// Предложения для текущего покупателя, от дешёвых к дорогим.
     offers: [Vec<usize>; Good::COUNT],
+    /// Артисты, которые собирают концерты, и сколько дней до следующего. 0 – сегодня.
+    pub concerts: Vec<(usize, u32)>,
+}
+
+impl Fair {
+    pub fn offers_mut(&mut self, good: Good) -> &mut Vec<usize> {
+        &mut self.offers[good as usize]
+    }
+}
+
+/// Одна покупка у другого бота.
+#[derive(Clone, Copy, Debug)]
+pub struct Purchase {
+    pub good: Good,
+    pub buyer: usize,
+    pub seller: usize,
+    pub qty: Qty,
+    pub cost: Money,
+    pub quality: f64,
+    /// Пятая часть ботов по деньгам на начало месяца, к которой относится покупатель: 0 – беднейшие.
+    pub fifth: u8,
 }
 
 impl World {
     pub(crate) fn trade(&mut self) -> Result<(), SimError> {
         self.sales_today = Default::default();
+        self.purchases.clear();
         self.bots.sold_today.iter_mut().for_each(|sold| sold.fill(false));
         let mut fair = self.open_fair();
         for buyer in self.buyer_order() {
@@ -41,16 +64,37 @@ impl World {
         for good in Good::ALL {
             if let Some(price) = self.sales_today[good as usize].average_price() {
                 self.market_price[good as usize] = price;
+                self.market_quality[good as usize] = self.sold_quality(good);
             }
         }
         Ok(())
+    }
+
+    /// Среднее качество проданного сегодня.
+    fn sold_quality(&self, good: Good) -> f64 {
+        if !self.is_judged_by_quality(good) {
+            return 1.0;
+        }
+        let sold = self.purchases.iter().filter(|purchase| purchase.good == good);
+        let (qty, quality) = sold.fold((0.0, 0.0), |(qty, quality), purchase| {
+            let units = to_units(purchase.qty);
+            (qty + units, quality + units * purchase.quality)
+        });
+        quality / qty
     }
 
     pub(crate) fn open_fair(&self) -> Fair {
         let sellers = |good| (0..self.bots.len()).filter(|&bot| self.has_goods(good, bot)).collect();
         let sellers: [Vec<usize>; Good::COUNT] = Good::ALL.map(sellers);
         let crowds = Good::ALL.map(|good| self.crowd(&sellers[good as usize]));
-        Fair { sellers, crowds, offers: Default::default() }
+        let concerts = if self.config.switches.concerts {
+            let artists = self.workers_of(Good::Shows).into_iter();
+            let rare = artists.filter(|&artist| self.bots.show_every[artist] > 1);
+            rare.map(|artist| (artist, self.days_to_show(artist))).collect()
+        } else {
+            Vec::new()
+        };
+        Fair { sellers, crowds, offers: Default::default(), concerts }
     }
 
     /// Каждый день новый порядок, иначе у первых по списку было бы постоянное преимущество.
@@ -109,6 +153,7 @@ impl World {
     }
 
     /// Покупает у самых дешёвых, пока хватает бюджета и товара. Возвращает потраченную сумму.
+    /// Там, где важно качество, первыми идут самые выгодные, и берут столько, сколько стоит своих денег.
     pub(crate) fn buy(
         &mut self,
         good: Good,
@@ -116,19 +161,31 @@ impl World {
         mut wanted: Qty,
         budget: Money,
         fair: &Fair,
+        shopper: Option<&Shopper>,
     ) -> Result<Money, SimError> {
         let mut left = budget;
         for &seller in &fair.offers[good as usize] {
             let price = self.price(good, seller);
             let affordable = (left as f64 * UNIT as f64 / price) as Qty;
+            let quality = self.goods.shop_quality(good, seller);
+            if let Some(shopper) = shopper {
+                wanted = wanted.min(self.worth_taking(good, shopper, quality, price));
+            }
             let qty = self.whole_lots(good, wanted.min(affordable).min(self.goods.shop(good, seller)));
             if qty == 0 {
+                if shopper.is_some() && wanted > 0 {
+                    // Лучшее не по карману, но следующее может подойти.
+                    continue;
+                }
                 break;
             }
             // Округляем вверх, чтобы малая покупка не стала бесплатной.
             let cost = ((price * to_units(qty)).ceil() as Money).min(left);
             self.ledger.transfer(self.bots.accounts[buyer], self.bots.accounts[seller], cost)?;
+            self.discard_old_phone(good, buyer)?;
             self.goods.hand_over(good, seller, buyer, qty)?;
+            let fifth = self.month.fifth_of(buyer);
+            self.purchases.push(Purchase { good, buyer, seller, qty, cost, quality, fifth });
             let sales = &mut self.sales_today[good as usize];
             sales.qty += i128::from(qty);
             sales.revenue += i128::from(cost);

@@ -3,6 +3,7 @@
 mod bots;
 mod budget;
 mod career;
+mod choice;
 pub mod config;
 pub mod error;
 mod goals;
@@ -19,13 +20,15 @@ pub mod rng;
 mod search;
 mod social;
 pub mod stats;
+mod work_trial;
 pub mod world;
 
 pub use config::{ConfigError, WorldConfig};
 pub use error::SimError;
 pub use goods::{Good, Goods, GoodsError, Qty};
 pub use ledger::{AccountId, Ledger, LedgerError, Money};
+pub use market::Purchase;
 pub use pricing::MIN_PRICE;
 pub use social::live_nearby;
-pub use stats::{GoodStats, PriceSpread, Stats, TRAIT_GROUPS, TraitStats};
+pub use stats::{GoodStats, PriceSpread, QualityStats, Stats, TRAIT_GROUPS, Tier, TraitStats, WEALTH_GROUPS};
 pub use world::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, World};

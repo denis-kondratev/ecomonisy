@@ -89,6 +89,8 @@ const WITH_PHONES: u32 = 30;
 fn stage_two_b() -> WorldConfig {
     let mut config = default_world().config().clone();
     config.switches.stale_review = false;
+    config.switches.quality = false;
+    config.switches.concerts = false;
     config
 }
 
