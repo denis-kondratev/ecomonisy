@@ -1420,6 +1420,16 @@ def command_home(args, config):
         print(f"\n{year}-й год.")
         table(["Товар", title("home.neither"), title("home.no_furniture"), title("base")], rows)
 
+    worth, wear = config["housing"]["worth"], config["housing"]["yearly_wear"]
+    print("\n## Почему строителям платят больше, чем стоит ремонт\n\nБот строит до размера `worth * деньги / цена`. В расчёте дом догоняет падение цены: `worth * (износ + падение цены)`. % всех денег за день.")
+    rows = []
+    for year in (3, 5, 10, 15, 20, 25, 30):
+        price = [mean(yearly(long_monthly["base"], "housing_price", y)) for y in (year - 1, year)]
+        fall = math.log(price[0] / price[1])
+        paid = mean(spending(long["base"], "bought", everyone, "housing", year))
+        rows.append([str(year), f"{fall * 100:.1f}", *(f"{worth * share / YEAR * 100:.3f}" for share in (wear, wear + fall)), f"{paid:.3f}"])
+    table(["Год", "Падение цены за год, %", "Только ремонт", "Расчёт", "На деле"], rows)
+
     print("\n## На что тратит богатейшая десятая часть и что её держит\n\nТраты – % всех денег за день. «Своё» взято у себя без оплаты.")
     shown = {
         "Денег, % всех": (("money",), 1, 100),
