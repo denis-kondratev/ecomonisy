@@ -642,10 +642,18 @@ fn check<T: Copy + PartialOrd + fmt::Display>(
     }
 }
 
-/// Настройки по умолчанию для тестов ядра.
+/// Настройки по умолчанию для тестов ядра. Деньги – в прежних единицах, по 100 на монету: на старте у бота
+/// в среднем 100 000, а еда стоит 250. Так суммы в тестах короче, а правила от размера единицы не зависят.
 #[cfg(test)]
 pub(crate) fn default_config() -> WorldConfig {
-    WorldConfig::from_toml(include_str!("../../../configs/default.toml")).unwrap()
+    let mut config = WorldConfig::from_toml(include_str!("../../../configs/default.toml")).unwrap();
+    config.initial_money.mean /= 1000;
+    config.initial_money.deviation /= 1000;
+    let goods = &mut config.goods;
+    for good in [&mut goods.food, &mut goods.clothes, &mut goods.tools, &mut goods.shows, &mut goods.phones] {
+        good.initial_price /= 1000.0;
+    }
+    config
 }
 
 /// То же, но с работниками во всех профессиях с первого дня.

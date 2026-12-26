@@ -23,5 +23,9 @@ export const twoDigits = formatter({ minimumFractionDigits: 2, maximumFractionDi
 export const percent = formatter({ style: "percent", maximumFractionDigits: 1 });
 /** Для осей: 30 000 → «30 тыс.». */
 export const compact = formatter({ notation: "compact", maximumFractionDigits: 1 });
+const small = formatter({ maximumSignificantDigits: 2 });
+/** Цены падают в тысячи раз: у мелких важны первые цифры, а не сотые доли монеты. */
+export const price = (value: number) => (Math.abs(value) < 0.1 ? small(value) : twoDigits(value));
+export const priceAxis = (value: number) => (Math.abs(value) < 1 ? small(value) : compact(value));
 /** Для малых долей: 0,12% от 0,06% надо отличать. */
 export const smallPercent = formatter({ style: "percent", maximumFractionDigits: 2 });

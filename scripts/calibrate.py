@@ -131,8 +131,10 @@ QUALITY_WORLDS = {
     "quality.no_stale_review": ("без правки голода", {"switches.stale_review": False}),
     "quality.plain": ("без качества, концертов и развития", {**NO_QUALITY, **NO_CONCERTS, **GROWTH_WORLDS["growth.none"][1]}),
 }
+# Минимальных единиц в монете, как `COIN` в ядре.
+COIN = 100_000
 # Меньше 9 монет – меньше пары дней еды.
-POOR = 900
+POOR = 9 * COIN
 # Квантиль Стьюдента 0,975 для 19 степеней свободы.
 T95 = 2.093
 
@@ -633,7 +635,7 @@ def command_trends(args, config):
 
     world = {
         "Телефонов продано в месяц": (column("phones_sales"), 1, 1),
-        "Цена телефона, монет": (column("phones_price"), 0, 0.01),
+        "Цена телефона, монет": (column("phones_price"), 0, 1 / COIN),
         "Работают мастерами": (column("phones_workers"), 1, 1),
         "Голодных, %": (column("hungry_share"), 2, 100),
         "Джини": (column("money_gini"), 3, 1),
@@ -649,8 +651,8 @@ def command_trends(args, config):
 
     print("\n## Кто выигрывает от зависти, 3–10-й годы\n\nМир с завистью минус такой же мир без неё, по группам завистливости.")
     groups = {
-        "Деньги, монет": ("money", 0, 0.01),
-        "Доход в день, монет": ("income", 2, 0.01),
+        "Деньги, монет": ("money", 0, 1 / COIN),
+        "Доход в день, монет": ("income", 2, 1 / COIN),
         "Голодных, %": ("hungry_share", 2, 100),
         "Едой и одеждой, %": ("satisfaction", 2, 100),
         "Удовольствиями, %": ("pleasure", 2, 100),
@@ -667,8 +669,8 @@ def command_trends(args, config):
     print("\n## Артисты: мир с телефонами минус мир без них")
     shows = {
         "Билетов в месяц": (column("shows_sales"), 0, 1),
-        "Цена билета, монет": (column("shows_price"), 3, 0.01),
-        "Выручка артистов в месяц, монет": (lambda r: r["shows_sales"] * r["shows_price"], 0, 0.01),
+        "Цена билета, монет": (column("shows_price"), 3, 1 / COIN),
+        "Выручка артистов в месяц, монет": (lambda r: r["shows_sales"] * r["shows_price"], 0, 1 / COIN),
         "Артистов": (column("shows_workers"), 1, 1),
     }
     for text, start, end in (("первая волна, 3–4-й годы", appeared, appeared + 2 * YEAR), ("5–10-й годы", appeared + 2 * YEAR, math.inf)):
@@ -697,7 +699,7 @@ def command_trends(args, config):
 
     print("\n## Гардероб и обычные продажи, 3–10-й годы")
     names = ["base", "trend.wardrobe50", "trend.usual85", "trend.both"]
-    prices = {f"Цена: {g}": (column(f"{g}_price"), 2, 0.01) for g in GOODS}
+    prices = {f"Цена: {g}": (column(f"{g}_price"), 2, 1 / COIN) for g in GOODS}
     table(["", *map(title, names)], compared(names, {**world, **prices}, appeared + 30))
     print("\nНе выполнены: " + "; ".join(f"{title(name)} – {failed(texts[name]) or 'нет'}" for name in names))
     # Главный вывод калибровки этапа 1 про usual_sales: чем он выше, тем больше выпуск и ровнее деньги.
@@ -752,7 +754,7 @@ def command_rework(args, config):
             rows.append([f"{title(name)}: {text}", *(f"{count(day):.0f}" for day in days)])
     table(["Месяц волны", *(str(3 * i) for i in range(1, 13))], rows)
 
-    print(f"\n## Нищие: денег меньше {POOR // 100} монет, ботов на мир в конце года")
+    print(f"\n## Нищие: денег меньше {POOR // COIN} монет, ботов на мир в конце года")
     worlds = ("rework.before", "rework.no_news", "base", "rework.leave")
     poor = {}
     for name in worlds:
@@ -906,7 +908,7 @@ def command_growth(args, config):
         "Амбициозность": (column("ambition"), 3),
         "Решимость": (column("resolve"), 3),
         "Талант": (column("talent"), 3),
-        "Деньги на старте, монет": (lambda r: r["start_money"] / 100, 0),
+        "Деньги на старте, монет": (lambda r: r["start_money"] / COIN, 0),
         "Опыт": (column("skill"), 2),
         "Машин": (column("machines"), 2),
         "Смен профессии": (column("career_changes"), 2),
@@ -947,7 +949,7 @@ def command_growth(args, config):
     for text, key, digits in (("Деньги", "money", 0), ("Доход в день", "income", 2)):
         for a, b in ((5, 1), (4, 2)):
             gap = lambda name: [
-                mean([r[f"ambition{a}_{key}"] - r[f"ambition{b}_{key}"] for r in rows if r["day"] > 2 * YEAR]) / 100
+                mean([r[f"ambition{a}_{key}"] - r[f"ambition{b}_{key}"] for r in rows if r["day"] > 2 * YEAR]) / COIN
                 for rows in monthly[name].values()
             ]
             old, new = gap("growth.none"), gap("base")
@@ -1042,8 +1044,8 @@ def command_quality(args, config):
             if len(of_year("base", f"{good}_quality", year)) < SEEDS:
                 continue
             cells = [mean(of_year("base", f"{good}_{key}", year)) for key in ("quality", "low_quality", "high_quality", "low_price", "high_price")]
-            rows.append([str(year), russian[good], *(f"{v:.2f}" for v in cells[:3]), *(f"{v:.0f}" for v in cells[3:])])
-    table(["Год", "Товар", "Среднее", "Простые", "Лучшие", "Цена простых", "Цена лучших"], rows)
+            rows.append([str(year), russian[good], *(f"{v:.2f}" for v in cells[:3]), *(f"{v / COIN:.2f}" for v in cells[3:])])
+    table(["Год", "Товар", "Среднее", "Простые", "Лучшие", "Цена простых, монет", "Цена лучших, монет"], rows)
 
     print("\n## Сколько мастеров продают 80%: всё / простое (качество до 2) / дорогое (от 4), и доля дорогого, %")
     rows = []
@@ -1064,7 +1066,7 @@ def command_quality(args, config):
 
     print("\n## Что покупает каждая пятая часть ботов по деньгам, 10-й год")
     for key, words, digits in (("quality", "Среднее качество", 2), ("price", "Средняя цена, монет", 2)):
-        rows = [[russian[g], *(show(of_year("base", f"{g}_{key}_fifth{i}", 10), digits, 0.01 if key == "price" else 1) for i in GROUPS)] for g in fine_goods]
+        rows = [[russian[g], *(show(of_year("base", f"{g}_{key}_fifth{i}", 10), digits, 1 / COIN if key == "price" else 1) for i in GROUPS)] for g in fine_goods]
         print(f"\n{words}.")
         table(["", "Беднейшие", "2", "3", "4", "Богатейшие"], rows)
     rows = []
@@ -1117,7 +1119,7 @@ def command_quality(args, config):
         for low, high in ((1, 1.01), (1.01, 2), (2, 4), (4, 11)):
             group = [r for w in bots["base"].values() for r in w[10] if r["profession"] == good and low <= r["quality"] < high]
             if group:
-                rows.append([russian[good], f"{low}–{min(high, 10)}", f"{len(group) / SEEDS:.1f}", *(f"{mean([r[k] for r in group]) / s:.{d}f}" for k, s, d in (("income", 100, 1), ("skill", 1, 2), ("machines", 1, 1), ("reach", 1, 0)))])
+                rows.append([russian[good], f"{low}–{min(high, 10)}", f"{len(group) / SEEDS:.1f}", *(f"{mean([r[k] for r in group]) / s:.{d}f}" for k, s, d in (("income", COIN, 1), ("skill", 1, 2), ("machines", 1, 1), ("reach", 1, 0)))])
     table(["Товар", "Качество", "Ботов на мир", "Доход, монет в день", "Опыт", "Машин", "Охват"], rows)
 
     is_poor = {}

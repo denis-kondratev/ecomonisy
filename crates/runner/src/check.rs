@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats, WEALTH_GROUPS};
+use economy_core::{COIN, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats, WEALTH_GROUPS};
 
 use crate::growth::{base_prices, output_value};
 use crate::quality::QualityYear;
@@ -21,8 +21,6 @@ const MAX_HUNGRY_SHARE: f64 = 0.05;
 const MAX_DURATION: Duration = Duration::from_secs(5);
 const MIN_DRIFT: f64 = 0.70;
 const MAX_DRIFT: f64 = 1.40;
-/// В монете 100 минимальных единиц.
-const COIN: f64 = 100.0;
 const LARGE_HALL: f64 = 500.0;
 const MIN_LARGE_HALL_WORLDS: f64 = 0.5;
 const MIN_QUALITY_RATIO: f64 = 1.5;
@@ -188,7 +186,7 @@ pub fn evaluate_trend(results: &[Result<Run, String>], calm: &[Result<Trend, Str
 
 /// Критерии развития. `plain` – те же миры без опыта, машин и охвата.
 pub fn evaluate_growth(results: &[Result<Run, String>], plain: &[Result<Run, String>]) -> Vec<Criterion> {
-    let gaps = results.iter().map(|run| Some(run.as_ref().ok()?.skill_gap? / COIN));
+    let gaps = results.iter().map(|run| Some(run.as_ref().ok()?.skill_gap? / COIN as f64));
     let gap = Interval::of(gaps.collect());
     let extra = Interval::of(output_gains(results, plain));
     let halls: Option<Vec<f64>> = results.iter().map(|run| Some(last_hall(run.as_ref().ok()?))).collect();

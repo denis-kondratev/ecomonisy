@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 /// Сумма в минимальных единицах валюты.
 pub type Money = i64;
 
+/// Минимальных единиц в одной монете. Ядро считает только в единицах, монеты нужны тем, кто показывает суммы.
+/// Единица нарочно мелкая: за 30 лет цены падают в тысячи раз и не должны упереться в округление.
+pub const COIN: Money = 100_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountId(pub u32);
 

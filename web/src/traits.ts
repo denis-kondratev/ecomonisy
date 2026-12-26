@@ -1,6 +1,6 @@
 import { create, section } from "./dom";
 import { type GroupSummary, type Stats, summarizeGroups, TRAITS, type Trait } from "./economy";
-import { oneDigit, percent, twoDigits, whole } from "./format";
+import { oneDigit, percent, price, whole } from "./format";
 
 const METRICS: {
   title: string;
@@ -10,7 +10,7 @@ const METRICS: {
   {
     title: "Доход в день, монет (в среднем за последний год)",
     value: (group) => group.income,
-    format: twoDigits,
+    format: price,
   },
   { title: "Денег у бота сейчас, монет", value: (group) => group.money, format: whole },
   {

@@ -2,7 +2,8 @@ import type { Simulation } from "./wasm/economy_wasm.js";
 
 export const DAYS_PER_MONTH = 30;
 export const MONTHS_PER_YEAR = 12;
-const MINOR_UNITS = 100;
+/** Минимальных единиц в монете, как `COIN` в ядре. */
+export const MINOR_UNITS = 100_000;
 
 /** Порядок совпадает с `Good::ALL` в ядре. */
 export const GOODS = [
