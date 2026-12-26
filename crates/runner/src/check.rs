@@ -721,6 +721,7 @@ mod tests {
             lowest_price: [50.0; Good::COUNT],
             care_years: Vec::new(),
             crowding: None,
+            idle_years: Vec::new(),
             wealth_years: Vec::new(),
             rich_sellers: Vec::new(),
             fingerprint: 0,

@@ -113,6 +113,32 @@ const BEFORE_HOMES: [Good; 5] = [Good::Food, Good::Clothes, Good::Tools, Good::S
 const WITH_HOMES: [Good; 7] =
     [Good::Food, Good::Clothes, Good::Tools, Good::Shows, Good::Phones, Good::Housing, Good::Furniture];
 
+/// Все товары этапа 2д.2.
+const WITH_CARE: [Good; 9] = [
+    Good::Food,
+    Good::Clothes,
+    Good::Tools,
+    Good::Shows,
+    Good::Phones,
+    Good::Housing,
+    Good::Furniture,
+    Good::Medicine,
+    Good::Lessons,
+];
+
+/// Мир этапа 2д.2, шесть лет. Файл снят с ядра этапа 2д.2 и больше не обновляется.
+#[test]
+fn stage_two_d_two_world_is_unchanged() {
+    assert_eq!(history_hash(stage_two_d_two(), &WITH_CARE, 72), include_str!("stage-2d2.txt").trim());
+}
+
+/// Настройки этапа 2д.2.
+fn stage_two_d_two() -> WorldConfig {
+    let mut config = default_world().config().clone();
+    config.furniture.plenty_power = 1.0;
+    config
+}
+
 /// Мир этапа 2д.1, шесть лет. Файл снят с ядра этапа 2д.1 и больше не обновляется.
 #[test]
 fn stage_two_d_one_world_is_unchanged() {
@@ -121,7 +147,7 @@ fn stage_two_d_one_world_is_unchanged() {
 
 /// Настройки этапа 2д.1.
 fn stage_two_d_one() -> WorldConfig {
-    let mut config = default_world().config().clone();
+    let mut config = stage_two_d_two();
     let switches = &mut config.switches;
     (switches.furniture_plenty, switches.medicine, switches.lessons) = (false, false, false);
     (switches.reserve, switches.ceiling) = (false, false);

@@ -533,6 +533,8 @@ pub struct Furniture {
     pub lifetime: f64,
     /// Какую долю всех своих денег бот отдаст за простую вещь, если дом пуст.
     pub worth: f64,
+    /// Сверх обычного дома ценность умножается на `(places / число вещей) ^ plenty_power`.
+    pub plenty_power: f64,
 }
 
 /// Болезнь и врач.
@@ -778,6 +780,7 @@ impl WorldConfig {
         check("furniture.places", furniture.places, 1.0, MAX_UNITS)?;
         check("furniture.lifetime", furniture.lifetime, 1.0, MAX_DAYS)?;
         check("furniture.worth", furniture.worth, 0.0, 1000.0)?;
+        check("furniture.plenty_power", furniture.plenty_power, 1.0, 10.0)?;
         let medicine = &self.medicine;
         check("medicine.illnesses_per_year", medicine.illnesses_per_year, 0.0, 360.0)?;
         check("medicine.illness_days", medicine.illness_days, 1.0, MAX_DAYS)?;

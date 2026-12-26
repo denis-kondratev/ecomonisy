@@ -158,7 +158,9 @@ pub fn write_quality_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -
     writer.write_record(["seed", "year", "name", "value"])?;
     for run in runs {
         for (year, (measures, care)) in (1..).zip(run.quality_years.iter().zip(&run.care_years)) {
-            for (name, value) in measures.named().into_iter().chain(care.named()) {
+            let idle = run.idle_years.iter().filter(|(other, _)| *other == year);
+            let idle = idle.flat_map(|(_, rows)| rows.iter().cloned());
+            for (name, value) in measures.named().into_iter().chain(care.named()).chain(idle) {
                 writer.write_record([
                     run.seed.to_string(),
                     u32::to_string(&year),

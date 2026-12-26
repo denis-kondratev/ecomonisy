@@ -215,12 +215,14 @@ mod tests {
     #[test]
     fn furniture_beyond_a_usual_house_is_wanted_less_and_less() {
         let money = 100_000_000;
-        let bought = |rule: bool, home: i64| {
+        let bought_with = |power: f64, rule: bool, home: i64| {
             let mut world = yard(Good::Furniture, money, home);
             world.config.switches.furniture_plenty = rule;
+            world.config.furniture.plenty_power = power;
             world.config.market.daily_share = 1.0;
             visit(&mut world, Good::Furniture) / UNIT
         };
+        let bought = |rule: bool, home: i64| bought_with(1.0, rule, home);
         assert_eq!(bought(true, 360), bought(false, 360));
         let places = 10_000.0;
         // Первая вещь в пустом доме стоит для бота 16% денег, без насыщения он занял бы почти все места.
@@ -228,6 +230,13 @@ mod tests {
         assert_eq!(bought(false, 360_000), (places * (1.0 - PRICE / empty)).ceil() as i64);
         let expected = 10.0 * empty / (PRICE + empty * 10.0 / places);
         assert_eq!(bought(true, 360_000), expected.ceil() as i64);
+        // Чем выше степень, тем раньше остановка: последняя купленная вещь ещё стоит своей цены, следующая – уже нет.
+        for power in [2.0, 3.0] {
+            let count = bought_with(power, true, 360_000) as f64;
+            let worth = |n: f64| empty * (1.0 - n / places) * crate::math::pow(10.0 / n, power);
+            assert!(worth(count - 1.0) > PRICE && worth(count) <= PRICE * 1.001, "{power}: {count}");
+        }
+        assert_eq!(bought_with(2.0, true, 360), bought(true, 360), "в обычном доме степень ничего не меняет");
     }
 
     /// Замена старого на лучшее в большом доме стоит меньше во столько же раз.

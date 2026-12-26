@@ -3,6 +3,7 @@
 mod care;
 mod check;
 mod growth;
+mod idle;
 mod quality;
 mod table;
 mod trend;
@@ -17,6 +18,7 @@ use care::{CareDiary, CareYear};
 use clap::Parser;
 use economy_core::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Hold, Money, Stats, World, WorldConfig};
 use growth::SkillDiary;
+use idle::IdleDiary;
 use quality::{QualityDiary, QualityYear};
 use rayon::prelude::*;
 use trend::{Trend, TrendDiary};
@@ -81,6 +83,8 @@ pub struct Run {
     pub lowest_price: [f64; Good::COUNT],
     /// Болезни, опыт и уровень жизни по годам.
     pub care_years: Vec<CareYear>,
+    /// Почему замирают деньги: год и показатели, если их просили.
+    pub idle_years: Vec<(u32, Vec<(String, f64)>)>,
     /// Самая большая доля ботов в одной профессии после 5-го года, какая это профессия и в какой день.
     pub crowding: Option<(f64, Good, u32)>,
     /// Доходы и траты богатейшей десятой части и остальных по годам, если их просили.
@@ -95,8 +99,8 @@ pub struct Run {
 struct Details {
     bots: bool,
     wealth: bool,
-    /// Почему у бота нет телефона.
-    phones: bool,
+    /// Почему у бота нет телефона и что останавливает траты.
+    reasons: bool,
 }
 
 /// Бот в конце года.
@@ -250,7 +254,7 @@ fn main() -> Result<ExitCode, AnyError> {
     let details = Details {
         bots: args.bots_csv.is_some(),
         wealth: args.wealth_csv.is_some(),
-        phones: args.quality_csv.is_some(),
+        reasons: args.quality_csv.is_some(),
     };
     let started = Instant::now();
     let results: Vec<Result<Run, String>> = (config.seed..end)
@@ -378,8 +382,9 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
     let mut wealth = details.wealth.then(|| WealthDiary::new(&world));
     let mut trend = TrendDiary::new(&world);
     let mut skill = SkillDiary::new(days);
-    let mut quality = QualityDiary::new(details.phones);
+    let mut quality = QualityDiary::new(details.reasons);
     let mut care = CareDiary::default();
+    let mut idle = details.reasons.then(IdleDiary::default);
     let mut lowest_price = [f64::INFINITY; Good::COUNT];
     for _ in 0..days {
         world.step().map_err(|e| format!("seed {seed}, день {}: {e}", world.day()))?;
@@ -387,6 +392,9 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
         trend.record(&world);
         quality.record(&world);
         care.record(&world);
+        if let Some(idle) = &mut idle {
+            idle.record(&world);
+        }
         for good in Good::ALL {
             let lowest = &mut lowest_price[good as usize];
             *lowest = lowest.min(world.market_price(good));
@@ -417,6 +425,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
         lowest_price,
         care_years,
         crowding,
+        idle_years: idle.map_or(Vec::new(), IdleDiary::finish),
         wealth_years,
         rich_sellers,
         fingerprint: world.fingerprint(),

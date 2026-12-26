@@ -6,9 +6,13 @@
 
 use crate::goods::{Qty, UNIT, to_qty, to_units};
 use crate::market::Fair;
+use crate::math::pow;
 use crate::needs::Need;
 use crate::rng::{Purpose, Rng};
 use crate::{Good, SimError, World};
+
+/// С какой точностью ищется число вещей, которое стоит держать.
+const COUNT_PRECISION: f64 = 1e-3;
 
 /// На что бот смотрит у прилавка.
 #[derive(Clone, Copy, Debug)]
@@ -111,7 +115,7 @@ impl World {
     }
 
     /// Во сколько раз следующая вещь нужна меньше, если их уже больше, чем мест в обычном доме (`furniture_plenty`).
-    /// Та же мерка, что у дома: вдвое больше вещей – вдвое меньше нужна прибавка.
+    /// При степени 1 мерка та же, что у дома: вдвое больше вещей – вдвое меньше нужна прибавка.
     fn scarcity(&self, good: Good, bot: usize) -> f64 {
         self.scarcity_at(good, to_units(self.goods.own(good, bot)))
     }
@@ -122,18 +126,44 @@ impl World {
         if good != Good::Furniture || !self.config.switches.furniture_plenty || count <= enough {
             return 1.0;
         }
-        enough / count
+        self.plenty(enough / count)
+    }
+
+    fn plenty(&self, share: f64) -> f64 {
+        let power = self.config.furniture.plenty_power;
+        // Обычно это 1 или 2, а степень считать долго.
+        if power == 1.0 {
+            share
+        } else if power == 2.0 {
+            share * share
+        } else {
+            pow(share, power)
+        }
     }
 
     /// Сколько всего вещей стоит держать по такой цене. Без насыщения следующая, `n`-я, стоила бы для бота
-    /// `empty * (1 - n / places) + better`, а сверх обычного дома это ещё умножается на `enough / n`.
+    /// `empty * (1 - n / places) + better`, а сверх обычного дома это ещё умножается на `(enough / n) ^ plenty_power`.
     fn worthwhile_count(&self, places: f64, empty: f64, better: f64, price: f64) -> f64 {
         let enough = self.config.furniture.places;
         let plain = places * (1.0 - (price - better) / empty);
         if plain <= enough {
             return plain;
         }
-        (enough * (empty + better) / (price + empty * enough / places)).max(enough)
+        if self.config.furniture.plenty_power == 1.0 {
+            return (enough * (empty + better) / (price + empty * enough / places)).max(enough);
+        }
+        let is_worth =
+            |count: f64| (empty * (1.0 - count / places) + better) * self.plenty(enough / count) > price;
+        let (mut low, mut high) = (enough, plain.min(places));
+        if is_worth(high) {
+            return high;
+        }
+        // Ценность убывает с каждой вещью, поэтому место, где она сравняется с ценой, ищем делением пополам.
+        while high - low > COUNT_PRECISION {
+            let count = (low + high) / 2.0;
+            if is_worth(count) { low = count } else { high = count }
+        }
+        low
     }
 
     /// Сколько стоит для бота замена одной вещи гардероба или мебели на лучшую. `None` – она не лучше
