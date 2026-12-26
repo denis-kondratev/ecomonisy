@@ -35,6 +35,29 @@ pub struct World {
     /// Инструменты бота и во сколько раз они увеличивают выпуск. Только чтобы не считать степень заново.
     #[serde(skip)]
     pub(crate) known_capital: Vec<Cell<(Qty, f64)>>,
+    /// Та же степень по числу инструментов: у разных ботов и в разные дни оно часто совпадает. `NaN` – ещё не считали.
+    #[serde(skip)]
+    pub(crate) capital_table: Vec<Cell<f64>>,
+    /// То же для степени от доли рабочего дня.
+    #[serde(skip)]
+    pub(crate) known_labor: Vec<Cell<(f64, f64)>>,
+    /// Настройки, для которых посчитаны эти степени.
+    #[serde(skip)]
+    known_for: [f64; 3],
+}
+
+/// До 64 инструментов у бота, счёт – в тысячных.
+const CAPITAL_TABLE: usize = 1 << 16;
+
+/// Болезнь за день, в долях полной тяжести.
+#[derive(Clone, Copy, Debug)]
+pub struct Recovery {
+    /// Осталось к вечеру.
+    pub illness: f64,
+    /// Снял врач.
+    pub cured: f64,
+    /// Прошло само.
+    pub rested: f64,
 }
 
 /// Что видно об одном боте снаружи.
@@ -44,6 +67,7 @@ pub struct BotView {
     pub resolve: f64,
     pub ambition: f64,
     pub envy: f64,
+    pub frugality: f64,
     pub money: Money,
     pub income_today: f64,
     /// Средний дневной доход за последнее время, по которому бот судит о своём деле.
@@ -68,6 +92,17 @@ pub struct BotView {
     pub home: f64,
     pub furniture: f64,
     pub furniture_quality: f64,
+    /// Личный потолок, уровень жизни сейчас и желаемый уровень на сегодня.
+    pub ceiling: f64,
+    pub level: f64,
+    pub desired_level: f64,
+    /// Насколько закрыт запас денег, от 0 до 1, и сколько бот обычно тратит за день на необходимое.
+    pub reserve_closed: f64,
+    pub essential_spending: f64,
+    /// Тяжесть болезни от 0 до 1. Сколько её сегодня снял врач и сколько прошло само.
+    pub illness: f64,
+    pub cured_today: f64,
+    pub rested_today: f64,
 }
 
 impl World {
@@ -105,6 +140,9 @@ impl World {
             sales_today: Default::default(),
             month: MonthTotals::default(),
             known_capital: Vec::new(),
+            capital_table: Vec::new(),
+            known_labor: Vec::new(),
+            known_for: [f64::NAN; 3],
         })
     }
 
@@ -112,23 +150,35 @@ impl World {
     pub fn step(&mut self) -> Result<(), SimError> {
         self.day += 1;
         self.goods.start_day();
-        self.known_capital.clear();
-        self.known_capital.resize(self.bots.len(), Cell::new((-1, 0.0)));
+        // Прошлые ответы верны, пока не изменились сами настройки: степени от них зависят.
+        let powers = (self.config.production.capital_exponent, self.config.production.bare_hands);
+        let powers = [powers.0, powers.1, self.config.production.labor_exponent];
+        if self.known_for != powers {
+            self.known_for = powers;
+            self.known_capital = vec![Cell::new((-1, 0.0)); self.bots.len()];
+            self.capital_table = vec![Cell::new(f64::NAN); CAPITAL_TABLE];
+            self.known_labor = vec![Cell::new((1.0, 1.0)); self.bots.len()];
+        }
         self.start_month_if_needed();
+        self.review_desires();
+        self.fall_ill();
         self.produce()?;
         self.own_uses.clear();
         self.take_own_food()?;
         self.spread_news();
         self.consider_phones();
         self.trade()?;
-        self.finish_building()?;
+        self.finish_hired_work()?;
         self.consume()?;
+        self.recover()?;
+        self.note_essential_spending();
         self.update_incomes();
         let earnings = self.earnings();
         self.update_prices(&earnings)?;
         self.review_work();
         self.close_services()?;
         self.practise();
+        self.learn()?;
         self.spread_fame();
         self.continue_training();
         self.reconsider_professions(&earnings)?;
@@ -184,6 +234,12 @@ impl World {
             resolve: bots.resolve[bot],
             ambition: bots.ambition[bot],
             envy: bots.envy[bot],
+            frugality: bots.frugality[bot],
+            ceiling: bots.ceiling[bot],
+            level: self.level(bot),
+            desired_level: bots.desired_level[bot],
+            reserve_closed: self.reserve_closed(bot),
+            essential_spending: bots.essential_spending[bot],
             money: self.money(bot),
             income_today: bots.income_today[bot],
             income: bots.income[bot],
@@ -204,6 +260,9 @@ impl World {
             home: self.home_size(bot),
             furniture: to_units(furniture),
             furniture_quality: if furniture > 0 { self.goods.own_quality(Good::Furniture, bot) } else { 0.0 },
+            illness: bots.illness[bot],
+            cured_today: bots.cured_today[bot],
+            rested_today: bots.rested_today[bot],
         }
     }
 
@@ -228,6 +287,9 @@ impl World {
             Good::Phones => self.config.switches.phones && self.day >= self.config.phones.available_from,
             Good::Housing => self.config.switches.housing,
             Good::Furniture => self.config.switches.housing && self.config.switches.furniture,
+            Good::Medicine => self.config.switches.medicine,
+            // Без опыта учить нечему.
+            Good::Lessons => self.config.switches.lessons && self.config.switches.skill,
         }
     }
 
@@ -242,6 +304,20 @@ impl World {
 
     pub fn bot_money(&self) -> Vec<Money> {
         (0..self.bots.len()).map(|bot| self.money(bot)).collect()
+    }
+
+    /// Что стало сегодня с болезнью бота.
+    pub fn recovery(&self, bot: usize) -> Recovery {
+        Recovery {
+            illness: self.bots.illness[bot],
+            cured: self.bots.cured_today[bot],
+            rested: self.bots.rested_today[bot],
+        }
+    }
+
+    /// Пятая часть ботов по деньгам на начало месяца, к которой относится бот: 0 – беднейшие.
+    pub fn wealth_fifth(&self, bot: usize) -> usize {
+        usize::from(self.month.fifth_of(bot))
     }
 
     /// Отпечаток полного состояния (FNV-1a): совпал – миры одинаковы.

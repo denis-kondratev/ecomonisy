@@ -14,6 +14,8 @@ export const GOODS = [
   { name: "Телефоны", worker: "Мастера по телефонам", color: "#d9a514" },
   { name: "Дом", worker: "Строители", color: "#9887ef" },
   { name: "Мебель", worker: "Столяры", color: "#86b83c" },
+  { name: "Лечение", worker: "Врачи", color: "#c02942" },
+  { name: "Уроки", worker: "Учителя", color: "#9fe6f5" },
 ] as const;
 
 /** Номера в `GOODS`. */
@@ -21,6 +23,9 @@ export const CLOTHES = 1;
 export const SHOWS = 3;
 export const PHONES = 4;
 export const FURNITURE = 6;
+
+/** Самый высокий личный потолок, как `TOP_LEVEL` в ядре. */
+const TOP_LEVEL = 12;
 
 export const TRAINING = { name: "Учатся", color: "#8b939e" } as const;
 
@@ -50,6 +55,20 @@ export const TRAITS = {
       "Завистливые",
       "Очень завистливые",
     ],
+  },
+  frugality: {
+    name: "Бережливость",
+    hint:
+      "Бережливость – насколько бот сдерживает желания, пока не накопил запас: денег на полгода еды, " +
+      "одежды, жилья и врача. Когда запас есть, бережливый живёт как все.",
+    groups: ["Очень расточительные", "Расточительные", "Средние", "Бережливые", "Очень бережливые"],
+  },
+  ceiling: {
+    name: "Личный потолок",
+    hint:
+      "Личный потолок – до какой по счёту потребности боту всё это нужно. Кому-то хватает еды, одежды и " +
+      "дома, а кому-то нужен ещё и статус. Выше потолка бот ничего не хочет, даже если богат.",
+    groups: ["Очень низкий", "Низкий", "Средний", "Высокий", "Очень высокий"],
   },
 } as const;
 
@@ -106,6 +125,17 @@ export interface HomeStats {
   furniture: number;
 }
 
+/** Среднее на бота. */
+export interface LifeStats {
+  /** Сколько потребностей закрыто и сколько хочется закрыть. */
+  level: number;
+  desired: number;
+  /** Насколько закрыт запас денег, от 0 до 1. */
+  reserve: number;
+  /** Тяжесть болезней, от 0 до 1. */
+  illness: number;
+}
+
 /** Один бот. */
 export interface Bot {
   /** Номер в `GOODS`. */
@@ -126,6 +156,14 @@ export interface Bot {
   furniture: number;
   /** `null` – мебели нет. */
   furnitureQuality: number | null;
+  /** Тяжесть болезни, от 0 до 1. */
+  illness: number;
+  /** На сколько месяцев обычной жизни хватит денег. `null` – бот пока ничего не тратил. */
+  reserveMonths: number | null;
+  /** Сколько потребностей закрыто, сколько нужно самому боту и сколько хочется, глядя на знакомых. */
+  level: number;
+  ceiling: number;
+  desired: number;
   /** Черты характера, от 0 до 1. */
   traits: Record<Trait, number>;
 }
@@ -138,6 +176,8 @@ export interface TraitStats {
   income: number;
   /** От 0 до 1. */
   satisfaction: number;
+  /** Сколько потребностей закрыто. */
+  level: number;
   /** Ботов с работающим телефоном. */
   phoneOwners: number;
   /** Переходов всей группы за месяц. */
@@ -165,6 +205,8 @@ export interface Stats {
   largestAudience: number;
   /** Пять равных частей ботов по деньгам, от бедных к богатым. `null` – домов в этом мире нет. */
   homes: HomeStats[] | null;
+  /** Те же пять частей. */
+  life: LifeStats[];
   goods: GoodStats[];
   traits: Record<Trait, TraitStats[]>;
 }
@@ -174,6 +216,7 @@ interface CoreTraitStats {
   money: number;
   income: number;
   satisfaction: number;
+  level: number;
   phone_owners: number;
   career_changes: number;
 }
@@ -192,6 +235,7 @@ interface CoreStats {
   largest_hall: number;
   largest_audience: number;
   homes: HomeStats[] | null;
+  life: LifeStats[];
   goods: {
     price: number | null;
     asked: PriceSpread | null;
@@ -206,6 +250,8 @@ interface CoreStats {
   resolve_groups: CoreTraitStats[];
   ambition_groups: CoreTraitStats[];
   envy_groups: CoreTraitStats[];
+  frugality_groups: CoreTraitStats[];
+  ceiling_groups: CoreTraitStats[];
 }
 
 const readGroup = (group: CoreTraitStats): TraitStats => ({
@@ -213,6 +259,7 @@ const readGroup = (group: CoreTraitStats): TraitStats => ({
   money: group.money / MINOR_UNITS,
   income: group.income / MINOR_UNITS,
   satisfaction: group.satisfaction,
+  level: group.level,
   phoneOwners: group.phone_owners,
   careerChanges: group.career_changes,
 });
@@ -248,6 +295,7 @@ export function readStats(simulation: Simulation): Stats {
     largestHall: core.largest_hall,
     largestAudience: core.largest_audience,
     homes: core.homes,
+    life: core.life,
     goods: core.goods.map((good) => ({
       price: good.price === null ? null : good.price / MINOR_UNITS,
       asked: good.asked && readSpread(good.asked),
@@ -263,6 +311,8 @@ export function readStats(simulation: Simulation): Stats {
       resolve: core.resolve_groups.map(readGroup),
       ambition: core.ambition_groups.map(readGroup),
       envy: core.envy_groups.map(readGroup),
+      frugality: core.frugality_groups.map(readGroup),
+      ceiling: core.ceiling_groups.map(readGroup),
     },
   };
 }
@@ -277,9 +327,15 @@ interface CoreBot {
   phone_quality: number;
   furniture: number;
   furniture_quality: number;
+  illness: number;
+  essential_spending: number;
+  level: number;
+  ceiling: number;
+  desired_level: number;
   resolve: number;
   ambition: number;
   envy: number;
+  frugality: number;
 }
 
 export function readBot(simulation: Simulation, bot: number): Bot {
@@ -296,7 +352,19 @@ export function readBot(simulation: Simulation, bot: number): Bot {
     home: (simulation.botHomes()[bot] ?? 0) / 100,
     furniture: core.furniture,
     furnitureQuality: core.furniture > 0 ? core.furniture_quality : null,
-    traits: { resolve: core.resolve, ambition: core.ambition, envy: core.envy },
+    illness: core.illness,
+    reserveMonths:
+      core.essential_spending > 0 ? core.money / core.essential_spending / DAYS_PER_MONTH : null,
+    level: core.level,
+    ceiling: core.ceiling,
+    desired: core.desired_level,
+    traits: {
+      resolve: core.resolve,
+      ambition: core.ambition,
+      envy: core.envy,
+      frugality: core.frugality,
+      ceiling: (core.ceiling - 1) / (TOP_LEVEL - 1),
+    },
   };
 }
 
@@ -332,6 +400,8 @@ export interface GroupSummary {
   money: number;
   /** Средняя удовлетворённость за последний год, от 0 до 1. */
   satisfaction: number;
+  /** Среднее число закрытых потребностей на конец последнего месяца. */
+  level: number;
   /** Доля группы с работающим телефоном на конец последнего месяца. */
   phoneShare: number;
   /** Переходов на 100 ботов с начала мира. */
@@ -350,6 +420,7 @@ export function summarizeGroups(months: Stats[], trait: Trait): GroupSummary[] {
       income: sum(lastYear, "income") / lastYear.length,
       money: sum(lastYear.slice(-1), "money"),
       satisfaction: sum(lastYear, "satisfaction") / lastYear.length,
+      level: sum(lastYear.slice(-1), "level"),
       phoneShare: sum(lastYear.slice(-1), "phoneOwners") / Math.max(bots, 1),
       changesPer100: (sum(months, "careerChanges") / Math.max(bots, 1)) * 100,
     };

@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::level::{LOWEST_CEILING, TOP_LEVEL};
 use crate::needs::Need;
 use crate::{Good, Money};
 
@@ -32,6 +33,10 @@ pub struct WorldConfig {
     pub concerts: Concerts,
     pub housing: Housing,
     pub furniture: Furniture,
+    pub medicine: Medicine,
+    pub lessons: Lessons,
+    pub reserve: Reserve,
+    pub ceiling: Ceiling,
 }
 
 /// Механики, которые можно отключить, чтобы проверить их вклад.
@@ -82,6 +87,16 @@ pub struct Switches {
     pub housing: bool,
     /// Мебель и профессия столяра. Без домов её негде держать.
     pub furniture: bool,
+    /// Сверх мест обычного дома каждая следующая вещь нужна меньше, даже если дом большой.
+    pub furniture_plenty: bool,
+    /// Болезни и профессия врача.
+    pub medicine: bool,
+    /// Уроки и профессия учителя. Без опыта (`skill`) учить нечему.
+    pub lessons: bool,
+    /// Запас денег: пока его нет, бережливый сдерживает желания выше него.
+    pub reserve: bool,
+    /// Личный потолок: выше него бот ничего не хочет.
+    pub ceiling: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -110,7 +125,7 @@ impl InitialGoods {
             Good::Food => self.food,
             Good::Clothes => self.clothes,
             Good::Tools => self.tools,
-            Good::Shows | Good::Phones => 0.0,
+            Good::Shows | Good::Phones | Good::Medicine | Good::Lessons => 0.0,
             Good::Housing => self.housing,
             Good::Furniture => self.furniture,
         }
@@ -154,6 +169,8 @@ pub struct PerGood<T> {
     pub phones: T,
     pub housing: T,
     pub furniture: T,
+    pub medicine: T,
+    pub lessons: T,
 }
 
 impl<T> PerGood<T> {
@@ -166,6 +183,8 @@ impl<T> PerGood<T> {
             Good::Phones => &self.phones,
             Good::Housing => &self.housing,
             Good::Furniture => &self.furniture,
+            Good::Medicine => &self.medicine,
+            Good::Lessons => &self.lessons,
         }
     }
 }
@@ -235,28 +254,35 @@ pub struct Needs {
     pub food: NeedConfig,
     pub clothes: NeedConfig,
     pub housing: Taste,
+    pub health: Taste,
     pub connection: NeedConfig,
     pub comfort: NeedConfig,
     pub pleasure: NeedConfig,
+    pub development: NeedConfig,
     pub status: NeedConfig,
 }
 
 impl Needs {
-    /// `None` – жильё: оно закрыто настолько, насколько велик дом, и само по себе не убывает.
+    /// `None` – потребность закрыта настолько, насколько велик дом или насколько бот здоров, и сама не убывает.
     fn get(&self, need: Need) -> Option<&NeedConfig> {
         match need {
             Need::Food => Some(&self.food),
             Need::Clothes => Some(&self.clothes),
-            Need::Housing => None,
+            Need::Housing | Need::Health => None,
             Need::Connection => Some(&self.connection),
             Need::Comfort => Some(&self.comfort),
             Need::Pleasure => Some(&self.pleasure),
+            Need::Development => Some(&self.development),
             Need::Status => Some(&self.status),
         }
     }
 
     pub(crate) fn preference(&self, need: Need) -> f64 {
-        self.get(need).map_or(self.housing.preference, |need| need.preference)
+        match need {
+            Need::Housing => self.housing.preference,
+            Need::Health => self.health.preference,
+            _ => self.get(need).map_or(0.0, |need| need.preference),
+        }
     }
 
     pub(crate) fn decay(&self, need: Need) -> f64 {
@@ -509,6 +535,53 @@ pub struct Furniture {
     pub worth: f64,
 }
 
+/// Болезнь и врач.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Medicine {
+    /// Сколько раз в год заболел бы бот, который быстро выздоравливает: больной ещё раз не заболеет.
+    pub illnesses_per_year: f64,
+    /// За столько дней болезнь проходит сама.
+    pub illness_days: f64,
+    /// Какую долю выпуска отнимает болезнь в полную силу.
+    pub lost_output: f64,
+    /// Сколько тяжести снимает день работы врача.
+    pub cured_per_day: f64,
+    /// Какую долю всех своих денег бот отдаст за день врача ради самого здоровья, когда болезнь в полную силу.
+    pub worth: f64,
+}
+
+/// Уроки и учитель.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lessons {
+    /// Скольким дням собственной работы равен урок.
+    pub work_days: f64,
+    /// За сколько дней урок должен вернуть свою цену доходом.
+    pub payback_days: f64,
+    /// Какую долю всех своих денег бот отдаст за урок ради интереса, когда развиваться хочется в полную силу.
+    pub worth: f64,
+}
+
+/// Запас денег и бережливость (от 0 до 1, колоколообразное распределение).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reserve {
+    /// На сколько месяцев обычных трат на необходимое должно хватать денег.
+    pub months: f64,
+    /// Средняя бережливость и её разброс.
+    pub frugality: f64,
+    pub deviation: f64,
+}
+
+/// Личный потолок (от 1 до 12, колоколообразное распределение).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ceiling {
+    pub mean: f64,
+    pub deviation: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError(String);
 
@@ -560,8 +633,8 @@ impl WorldConfig {
             if matches!(good, Good::Shows | Good::Phones | Good::Furniture) && !config.whole_units {
                 return Err(ConfigError(format!("goods.{key}.whole_units: на части не делится")));
             }
-            if good == Good::Housing && config.whole_units {
-                return Err(ConfigError(format!("goods.{key}.whole_units: дом строят любыми долями")));
+            if good.is_hired() && config.whole_units {
+                return Err(ConfigError(format!("goods.{key}.whole_units: нанимают на любую часть дня")));
             }
             if !config.inputs.is_empty() {
                 return Err(ConfigError(format!(
@@ -600,6 +673,7 @@ impl WorldConfig {
             ("connection", &needs.connection),
             ("comfort", &needs.comfort),
             ("pleasure", &needs.pleasure),
+            ("development", &needs.development),
             ("status", &needs.status),
         ] {
             check(&format!("needs.{name}.preference"), need.preference, 0.0, 100.0)?;
@@ -608,6 +682,7 @@ impl WorldConfig {
         }
 
         check("needs.housing.preference", needs.housing.preference, 0.0, 100.0)?;
+        check("needs.health.preference", needs.health.preference, 0.0, 100.0)?;
 
         check("social.near", self.social.near, 0, 1000)?;
         check("social.far", self.social.far, 0, 1000)?;
@@ -703,6 +778,22 @@ impl WorldConfig {
         check("furniture.places", furniture.places, 1.0, MAX_UNITS)?;
         check("furniture.lifetime", furniture.lifetime, 1.0, MAX_DAYS)?;
         check("furniture.worth", furniture.worth, 0.0, 1000.0)?;
+        let medicine = &self.medicine;
+        check("medicine.illnesses_per_year", medicine.illnesses_per_year, 0.0, 360.0)?;
+        check("medicine.illness_days", medicine.illness_days, 1.0, MAX_DAYS)?;
+        check("medicine.lost_output", medicine.lost_output, 0.0, 1.0)?;
+        check("medicine.cured_per_day", medicine.cured_per_day, TINY, 1.0)?;
+        check("medicine.worth", medicine.worth, 0.0, 1000.0)?;
+        let lessons = &self.lessons;
+        check("lessons.work_days", lessons.work_days, 0.0, skill.learning_days)?;
+        check("lessons.payback_days", lessons.payback_days, 0.0, MAX_DAYS)?;
+        check("lessons.worth", lessons.worth, 0.0, 1000.0)?;
+        let reserve = &self.reserve;
+        check("reserve.months", reserve.months, 0.0, MAX_DAYS / 30.0)?;
+        check("reserve.frugality", reserve.frugality, 0.0, 1.0)?;
+        check("reserve.deviation", reserve.deviation, 0.0, 1.0)?;
+        check("ceiling.mean", self.ceiling.mean, LOWEST_CEILING, TOP_LEVEL)?;
+        check("ceiling.deviation", self.ceiling.deviation, 0.0, TOP_LEVEL)?;
         if self.switches.furniture && !self.switches.housing {
             return Err(ConfigError(
                 "switches.furniture: без домов (switches.housing) мебель негде держать".into(),
@@ -742,6 +833,8 @@ pub(crate) fn default_config() -> WorldConfig {
         &mut goods.phones,
         &mut goods.housing,
         &mut goods.furniture,
+        &mut goods.medicine,
+        &mut goods.lessons,
     ] {
         good.initial_price /= 1000.0;
     }

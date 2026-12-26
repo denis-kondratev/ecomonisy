@@ -25,7 +25,7 @@ impl World {
     }
 
     /// Во сколько раз опыт ускоряет работу: от 1 у новичка до `top_skill`.
-    fn skill_factor(&self, profession: Good, bot: usize) -> f64 {
+    pub(crate) fn skill_factor(&self, profession: Good, bot: usize) -> f64 {
         if !self.config.switches.skill {
             return 1.0;
         }
@@ -98,6 +98,9 @@ impl World {
     }
 
     fn machine_factor(&self, bot: usize) -> f64 {
+        if self.goods.installed(bot) == 0 {
+            return 1.0;
+        }
         (0..self.working_machines(bot)).fold(1.0, |factor, _| factor * self.config.machines.gain)
     }
 
@@ -266,8 +269,14 @@ impl Crowd {
 
     /// Номер того, на кого приходится `ticket` из `0..total`.
     pub fn pick(&self, ticket: u64) -> usize {
-        let hint = self.hints[(ticket >> self.shift) as usize] as usize;
-        hint + self.ends[hint..].iter().take_while(|&&end| end <= ticket).count()
+        let mut place = self.hints[(ticket >> self.shift) as usize] as usize;
+        // Чаще всего продавец стоит у самой подсказки. Первые шаги делаем без ветвлений: угадать их нельзя.
+        place += usize::from(self.ends[place] <= ticket);
+        place += usize::from(self.ends[place] <= ticket);
+        while self.ends[place] <= ticket {
+            place += 1;
+        }
+        place
     }
 
     pub fn remove(&mut self, index: usize) {

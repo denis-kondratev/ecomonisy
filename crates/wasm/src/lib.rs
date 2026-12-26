@@ -84,6 +84,12 @@ impl Simulation {
         (0..self.world.bot_professions().len()).map(percent).collect()
     }
 
+    /// Уровень жизни каждого бота: сколько потребностей у него закрыто.
+    #[wasm_bindgen(js_name = botLevels)]
+    pub fn bot_levels(&self) -> Vec<f32> {
+        (0..self.world.bot_professions().len()).map(|bot| self.world.bot(bot).level as f32).collect()
+    }
+
     /// Всё, что видно об одном боте (`BotView`), в JSON. Деньги – в минимальных единицах.
     #[wasm_bindgen(js_name = botJson)]
     pub fn bot_json(&self, bot: usize) -> Result<String, JsError> {

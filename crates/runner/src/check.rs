@@ -1,11 +1,13 @@
 //! Критерии готовности: 1–7 из `docs/plans/stage-1.md`, 8–10 из `docs/plans/stage-2a.md`,
 //! 11–13 из `docs/plans/stage-2b.md`, 14–16 из `docs/plans/stage-2c.md`,
-//! 17–18 из `docs/plans/stage-2c1.md`, 19–20 из `docs/plans/stage-2d1.md`. Пороги меняются только вместе с планом.
+//! 17–18 из `docs/plans/stage-2c1.md`, 19–20 из `docs/plans/stage-2d1.md`, 21–24 и новый способ мерить 14 из
+//! `docs/plans/stage-2d2.md`. Пороги меняются только вместе с планом.
 
 use std::time::Duration;
 
 use economy_core::{COIN, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats, WEALTH_GROUPS};
 
+use crate::care::CareYear;
 use crate::growth::{base_prices, output_value};
 use crate::quality::QualityYear;
 use crate::trend::{Leaders, Spread, Trend};
@@ -30,6 +32,9 @@ const MIN_QUALITY_RATIO: f64 = 1.5;
 const MIN_TURNOVER: f64 = 0.25;
 /// В долях обычного дома.
 const MIN_POOR_HOME: f64 = 0.5;
+const MIN_LEVEL_GAP: f64 = 3.0;
+const MIN_CURED_SHARE: f64 = 0.5;
+const MAX_CROWDING: f64 = 0.5;
 /// Малые покупки округляются вверх, поэтому у самой границы средняя цена бывает чуть выше неё.
 const AT_FLOOR: f64 = 2.0 * MIN_PRICE;
 
@@ -233,8 +238,8 @@ pub fn evaluate_growth(results: &[Result<Run, String>], plain: &[Result<Run, Str
 pub fn evaluate_quality(results: &[Result<Run, String>], simple: &[Result<Run, String>]) -> Vec<Criterion> {
     let phones = |year: &QualityYear| year.of(Good::Phones).cloned();
     let gap = Interval::of(last_years(results, |year| {
-        let bought = phones(year)?;
-        Some(bought.fifth_quality[WEALTH_GROUPS - 1]? - bought.fifth_quality[0]?)
+        let owned = year.phones?;
+        Some(owned[WEALTH_GROUPS - 1].owned_quality()? - owned[0].owned_quality()?)
     }));
     let turnover = Interval::of(turnover_gains(results, simple));
     let ratio = Interval::of(last_years(results, |year| {
@@ -243,7 +248,7 @@ pub fn evaluate_quality(results: &[Result<Run, String>], simple: &[Result<Run, S
     }));
     vec![
         Criterion {
-            name: "Богатые и бедные покупают разное: качество телефонов у богатой пятой части минус у бедной",
+            name: "У богатых и бедных разное: качество телефонов в конце последнего года, богатая пятая часть минус бедная",
             threshold: "интервал выше нуля".into(),
             measured: show(gap, 2),
             passed: is_positive(gap),
@@ -318,6 +323,84 @@ pub fn evaluate_home(results: &[Result<Run, String>], homeless: &[Result<Run, St
     ]
 }
 
+/// Критерии заботы о себе. `unschooled` – те же миры без уроков, `long` – те же миры за 30 лет.
+pub fn evaluate_care(
+    results: &[Result<Run, String>],
+    unschooled: &[Result<Run, String>],
+    long: &[Result<Run, String>],
+) -> Vec<Criterion> {
+    let last = |runs: &[Result<Run, String>], value: fn(&CareYear) -> Option<f64>| -> Option<Vec<f64>> {
+        runs.iter().map(|run| value(run.as_ref().ok()?.care_years.last()?)).collect()
+    };
+    let levels = Interval::of(last(results, |year| Some(year.highest_level - year.lowest_level)));
+    let cured = Interval::of(last(results, |year| year.fifths[0].cured_share()));
+    let skill = |runs| last(runs, |year| Some(year.skill));
+    let gains = skill(results).zip(skill(unschooled)).map(|(with, without)| {
+        with.into_iter().zip(without).map(|(with, without)| with - without).collect::<Vec<_>>()
+    });
+    let gain = Interval::of(gains);
+    let crowding: Option<Vec<_>> = long
+        .iter()
+        .map(|run| {
+            let run = run.as_ref().ok()?;
+            run.crowding.map(|(share, good, day)| (share, good, day, run.seed))
+        })
+        .collect();
+    let crowding = crowding.and_then(|worlds| worlds.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)));
+    vec![
+        Criterion {
+            name: "Останавливаются на разных уровнях: уровень жизни верхней десятой части ботов минус нижней",
+            threshold: format!("среднее ≥ {MIN_LEVEL_GAP}"),
+            measured: show(levels, 2),
+            passed: levels.is_some_and(|gap| gap.mean >= MIN_LEVEL_GAP),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Бедных лечат: какую часть болезней бедной пятой части сняли врачи за последний год",
+            threshold: format!("среднее ≥ {MIN_CURED_SHARE}"),
+            measured: show(cured, 3),
+            passed: cured.is_some_and(|share| share.mean >= MIN_CURED_SHARE),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Уроки ускоряют опыт: средний опыт в своём деле минус то же в мире без уроков",
+            threshold: "интервал выше нуля".into(),
+            measured: show(gain, 3),
+            passed: is_positive(gain),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Полмира не делает одно и то же: за 30 лет самая большая доля в одной профессии после 5-го года",
+            threshold: format!("≤ {:.0}%", MAX_CROWDING * 100.0),
+            measured: crowding.map_or(NO_DATA.into(), |(share, good, day, seed)| {
+                let year = (day - 1) / DAYS_PER_YEAR + 1;
+                format!("{:.1}% ({}, год {year}, seed {seed})", share * 100.0, good.key())
+            }),
+            passed: crowding.is_some_and(|(share, ..)| share <= MAX_CROWDING),
+            for_reference: false,
+        },
+    ]
+}
+
+/// Что стоит за критериями 21–24.
+pub fn care_details(results: &[Result<Run, String>], long: &[Result<Run, String>]) -> Vec<String> {
+    let last = |value: fn(&CareYear) -> Option<f64>, digits: usize| {
+        let values = results.iter().map(|run| value(run.as_ref().ok()?.care_years.last()?));
+        show(Interval::of(values.collect()), digits)
+    };
+    let crowded = long.iter().flatten().filter_map(|run| run.crowding);
+    let crowded = crowded.filter(|&(share, ..)| share > MAX_CROWDING).count();
+    vec![
+        format!("средний уровень жизни в конце последнего года: {}", last(|year| Some(year.level), 2)),
+        format!("доля ботов, у которых есть всё, чего они хотят: {}", last(|year| Some(year.content), 3)),
+        format!(
+            "какую часть болезней богатой пятой части сняли врачи: {}",
+            last(|year| year.fifths[WEALTH_GROUPS - 1].cured_share(), 3)
+        ),
+        format!("миров, где за 30 лет больше половины ботов оказались в одной профессии: {crowded}"),
+    ]
+}
+
 fn last_year_hungry(run: &Run) -> f64 {
     let months = (DAYS_PER_YEAR / DAYS_PER_MONTH) as usize;
     mean(run.history.iter().rev().take(months).map(|stats| stats.hungry_share))
@@ -345,16 +428,21 @@ pub fn quality_details(results: &[Result<Run, String>], simple: &[Result<Run, St
     let without_poor = worlds.filter(|run| {
         run.quality_years.last().and_then(|year| year.of(Good::Phones)?.fifth_quality[0]).is_none()
     });
-    // Без бедных покупателей сравнивать нечего, и критерий не измерен. Здесь – только миры, где они были.
+    let bought_gap = Interval::of(last_years(results, |year| {
+        let bought = year.of(Good::Phones)?;
+        Some(bought.fifth_quality[WEALTH_GROUPS - 1]? - bought.fifth_quality[0]?)
+    }));
+    // Без бедных покупателей сравнивать нечего. Здесь – только миры, где они были.
     let pairs = results.iter().flatten().filter_map(|run| {
         let bought = run.quality_years.last()?.of(Good::Phones)?;
         Some(bought.fifth_quality[WEALTH_GROUPS - 1]? - bought.fifth_quality[0]?)
     });
     vec![
         format!(
-            "качество телефонов, богатая пятая часть минус бедная, где покупали обе: {}",
-            show(Interval::of(Some(pairs.collect())), 2)
+            "прежний способ для 14, качество купленных за год телефонов, богатая пятая часть минус бедная: {}",
+            show(bought_gap, 2)
         ),
+        format!("то же, только миры, где покупали обе: {}", show(Interval::of(Some(pairs.collect())), 2)),
         format!("тратят за день, % всех денег: {}, без качества: {}", turnover(results), turnover(simple)),
         format!(
             "качество телефонов у бедной пятой части: {}, у богатой: {}",
@@ -512,7 +600,7 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
 
 pub fn print(criteria: &[Criterion]) {
     println!(
-        "\nКритерии готовности этапа 2д.1. 1–7 и 17 – худшее значение по всем seed, 8–16 и 18–20 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
+        "\nКритерии готовности этапа 2д.2. 1–7, 17 и 24 – худшее значение по всем seed, 8–16 и 18–23 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
     );
     for (number, criterion) in (1..).zip(criteria) {
         println!(
@@ -609,7 +697,8 @@ fn mean(values: impl Iterator<Item = f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::quality::Home;
+    use crate::care::CareGroup;
+    use crate::quality::{Home, PhoneGroup};
 
     /// Три ровных года, в которых все критерии выполнены.
     fn good_run() -> Run {
@@ -630,6 +719,8 @@ mod tests {
             skill_gap: Some(500.0),
             quality_years: Vec::new(),
             lowest_price: [50.0; Good::COUNT],
+            care_years: Vec::new(),
+            crowding: None,
             wealth_years: Vec::new(),
             rich_sellers: Vec::new(),
             fingerprint: 0,
@@ -818,13 +909,15 @@ mod tests {
         assert!(evaluate_growth(&broken, &plain).iter().all(|criterion| !criterion.passed));
     }
 
-    /// Мир, где в последний год бедные купили телефоны качества `poor`, богатые – `rich`, а крайние десятые
+    /// Мир, где в последний год у бедных телефоны качества `poor`, у богатых – `rich`, а крайние десятые
     /// части отличаются в `ratio` раз.
     fn market(poor: Option<f64>, rich: f64, ratio: f64, turnover: f64) -> Result<Run, String> {
         let mut year = QualityYear { turnover, ..QualityYear::default() };
         let phones = year.goods.entry("phones").or_default();
-        (phones.fifth_quality[0], phones.fifth_quality[WEALTH_GROUPS - 1]) = (poor, Some(rich));
         (phones.simple.quality, phones.fine.quality) = (1.0, ratio);
+        let mut owned = [PhoneGroup::default(); WEALTH_GROUPS];
+        (owned[0], owned[WEALTH_GROUPS - 1]) = (PhoneGroup::owning(poor), PhoneGroup::owning(Some(rich)));
+        year.phones = Some(owned);
         Ok(Run { quality_years: vec![year], ..good_run() })
     }
 
@@ -845,7 +938,7 @@ mod tests {
         assert_eq!(
             verdicts(None, 3.0, 1.5, 0.03),
             [false, true, true],
-            "бедные ничего не купили – не измерить"
+            "у бедных телефонов нет – не измерить"
         );
     }
 
@@ -859,8 +952,9 @@ mod tests {
         criteria.extend(evaluate_quality(&worlds, &worlds));
         criteria.extend(evaluate_money(&worlds, &worlds));
         criteria.extend(evaluate_home(&worlds, &worlds));
+        criteria.extend(evaluate_care(&worlds, &worlds, &worlds));
         let marks: Vec<bool> = criteria.iter().map(|criterion| criterion.for_reference).collect();
-        assert_eq!(marks, (1..=20).map(|number| number == 10).collect::<Vec<_>>());
+        assert_eq!(marks, (1..=24).map(|number| number == 10).collect::<Vec<_>>());
     }
 
     /// Дно ищем по всем мирам, голод – в среднем, а сорванный прогон или год без замера – не успех.
@@ -905,6 +999,32 @@ mod tests {
         assert_eq!(passed(Some(0.49), 0.0002), [false, true]);
         assert_eq!(passed(Some(0.5), -0.0002), [true, false]);
         assert_eq!(passed(None, 0.0002), [false, true]);
+    }
+
+    #[test]
+    fn care_criteria_judge_each_measure_alone() {
+        let world = |gap: f64, cured: f64, skill: f64, crowding: f64| {
+            let poor = CareGroup { cured, rested: 1.0 - cured, ..CareGroup::default() };
+            let mut year = CareYear { highest_level: 5.0 + gap, lowest_level: 5.0, ..CareYear::default() };
+            (year.fifths[0], year.skill) = (poor, skill);
+            Ok(Run { care_years: vec![year], crowding: Some((crowding, Good::Tools, 2000)), ..good_run() })
+        };
+        let passed = |gap: f64, cured: f64, gain: f64, crowding: f64| {
+            let small = |i: u32| f64::from(i) * 0.001;
+            let base = |i: u32| 0.3 + f64::from(i) * 0.1;
+            let worlds: Vec<_> =
+                (0..5).map(|i| world(gap, cured, base(i) + gain + small(i), crowding)).collect();
+            let unschooled: Vec<_> = (0..5).map(|i| world(gap, cured, base(i), 0.0)).collect();
+            evaluate_care(&worlds, &unschooled, &worlds).iter().map(|c| c.passed).collect::<Vec<_>>()
+        };
+        assert_eq!(passed(3.0, 0.5, 0.05, 0.5), [true; 4]);
+        assert_eq!(passed(2.9, 0.5, 0.05, 0.5), [false, true, true, true]);
+        assert_eq!(passed(3.0, 0.49, 0.05, 0.5), [true, false, true, true]);
+        assert_eq!(passed(3.0, 0.5, -0.05, 0.5), [true, true, false, true]);
+        assert_eq!(passed(3.0, 0.5, 0.05, 0.501), [true, true, true, false]);
+        // Прогон короче пяти лет или сорванный критерий 24 не меряет.
+        let short = [Ok(good_run()), Err("сбой".to_string())];
+        assert!(evaluate_care(&short, &short, &short).iter().all(|criterion| !criterion.passed));
     }
 
     #[test]

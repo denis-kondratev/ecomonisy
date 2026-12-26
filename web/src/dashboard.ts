@@ -5,6 +5,7 @@ import {
   FURNITURE,
   GOODS,
   type HomeStats,
+  type LifeStats,
   PHONES,
   type PriceSpread,
   type QualityStats,
@@ -92,6 +93,13 @@ export class Dashboard {
         "поделены на пять равных частей, чем светлее линия, тем они богаче.",
     );
     homes.classList.add("wide");
+    const life = add(
+      "Уровень жизни, запас и здоровье",
+      "Уровень – сколько потребностей закрыто: еда, одежда, дом, здоровье, запас денег, связь, удобство, " +
+        "радость, развитие, статус. Всего десять, наполовину закрытая считается за половину. Хотят – " +
+        "личный потолок, а завистливые смотрят ещё и на знакомых. Запас – деньги на полгода еды, одежды, " +
+        "жилья и врача. Все боты по деньгам поделены на пять равных частей, чем светлее линия, тем они богаче.",
+    );
     const prices = add(
       "Цены",
       "Средняя цена единицы товара за месяц, в монетах. У каждого товара своя шкала.",
@@ -104,7 +112,7 @@ export class Dashboard {
     const output = add(
       "Выпуск",
       "Сколько единиц товара сделано за месяц. У дома это дни работы строителей, вместе с простоем: " +
-        "непроданный день пропадает. У каждого товара своя шкала.",
+        "непроданный день пропадает. Так же считаются дни врачей и учителей. У каждого товара своя шкала.",
     );
     const people = add(
       "Голод и неравенство",
@@ -213,6 +221,25 @@ export class Dashboard {
         height: SMALL,
         minTop,
       });
+    const lifeChart = (
+      title: string,
+      key: keyof LifeStats,
+      format: (value: number) => string,
+      minTop: number,
+    ) =>
+      new MonthlyChart(life, {
+        title,
+        series: WEALTH_NAMES.map((name, i) => ({
+          name,
+          color: WEALTH_COLORS[i] ?? NEUTRAL,
+          // Пока никто не тратил, о запасе и уровне судить рано.
+          value: ({ day, life }) => (day === 0 ? null : (life[i]?.[key] ?? null)),
+        })),
+        format,
+        axisFormat: format === percent ? percent : compact,
+        height: SMALL,
+        minTop,
+      });
     const share = (title: string, unit: string, minTop: number, value: Series["value"]) =>
       new MonthlyChart(people, {
         title,
@@ -317,6 +344,10 @@ export class Dashboard {
       ...[CLOTHES, PHONES, SHOWS, FURNITURE].map(buyerChart),
       homeChart("Размер дома, обычных", "size", 2),
       homeChart("Мебели на бота, штук", "furniture", 10),
+      lifeChart("Уровень жизни, закрытых потребностей", "level", twoDigits, 10),
+      lifeChart("Какой уровень хотят", "desired", twoDigits, 10),
+      lifeChart("Насколько закрыт запас", "reserve", percent, 1),
+      lifeChart("Тяжесть болезней", "illness", percent, 0.1),
       ...perGood(prices, "price", "монет"),
       ...spreads,
       ...perGood(output, "output", "единиц"),

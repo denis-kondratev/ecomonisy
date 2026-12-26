@@ -1,5 +1,6 @@
 //! Консоль: серия прогонов с разными seed, выгрузка показателей в CSV и проверка критериев этапа.
 
+mod care;
 mod check;
 mod growth;
 mod quality;
@@ -12,8 +13,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use care::{CareDiary, CareYear};
 use clap::Parser;
-use economy_core::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Money, Stats, World, WorldConfig};
+use economy_core::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Hold, Money, Stats, World, WorldConfig};
 use growth::SkillDiary;
 use quality::{QualityDiary, QualityYear};
 use rayon::prelude::*;
@@ -56,7 +58,7 @@ struct Args {
     /// Куда записать, откуда деньги у богатейшей десятой части и на что она их тратит, за каждый год
     #[arg(long)]
     wealth_csv: Option<PathBuf>,
-    /// Проверить критерии готовности этапа 2д.1. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
+    /// Проверить критерии готовности этапа 2д.2. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
     #[arg(long)]
     check: bool,
 }
@@ -77,6 +79,10 @@ pub struct Run {
     pub quality_years: Vec<QualityYear>,
     /// Самая низкая рыночная цена дня с тех пор, как товар появился.
     pub lowest_price: [f64; Good::COUNT],
+    /// Болезни, опыт и уровень жизни по годам.
+    pub care_years: Vec<CareYear>,
+    /// Самая большая доля ботов в одной профессии после 5-го года, какая это профессия и в какой день.
+    pub crowding: Option<(f64, Good, u32)>,
     /// Доходы и траты богатейшей десятой части и остальных по годам, если их просили.
     pub wealth_years: Vec<[GroupYear; wealth::GROUPS.len()]>,
     /// Кому достаются траты богатейшей десятой части, по годам.
@@ -89,6 +95,8 @@ pub struct Run {
 struct Details {
     bots: bool,
     wealth: bool,
+    /// Почему у бота нет телефона.
+    phones: bool,
 }
 
 /// Бот в конце года.
@@ -104,6 +112,13 @@ pub struct BotYear {
     pub income: f64,
     /// Сделано за год в профессии, которая у бота сейчас. У артиста – проданные билеты.
     pub output: f64,
+    /// Уроков взято и болезней за год: сняли врачи, прошло само, потеряно рабочих дней.
+    pub lessons: f64,
+    pub cured: f64,
+    pub rested: f64,
+    pub lost_days: f64,
+    /// Есть ли у бота всё, чего он хочет.
+    pub is_content: bool,
     /// Деньги, с которых бот начинал.
     pub start_money: Money,
 }
@@ -115,6 +130,8 @@ struct BotDiary {
     first_move: Vec<Option<u32>>,
     income: Vec<f64>,
     output: Vec<(Good, f64)>,
+    /// Уроки, снятое врачом, прошедшее само, потерянные дни.
+    care: Vec<[f64; 4]>,
     years: Vec<BotYear>,
 }
 
@@ -128,13 +145,22 @@ impl BotDiary {
             start_money: world.bot_money(),
             first_move: vec![None; count],
             income: vec![0.0; count],
+            care: vec![[0.0; 4]; count],
             years: Vec::new(),
         }
     }
 
     fn record(&mut self, world: &World, trend: &TrendDiary) {
         let day = world.day();
+        for lesson in world.purchases().iter().filter(|purchase| purchase.good == Good::Lessons) {
+            self.care[lesson.buyer][0] += lesson.qty as f64 / 1000.0;
+        }
         for bot in 0..self.start.len() {
+            let recovery = world.recovery(bot);
+            let care = &mut self.care[bot];
+            care[1] += recovery.cured;
+            care[2] += recovery.rested;
+            care[3] += recovery.illness * world.config().medicine.lost_output;
             let view = world.bot(bot);
             if self.first_move[bot].is_none() && view.profession != self.start[bot] {
                 self.first_move[bot] = Some(day);
@@ -151,6 +177,7 @@ impl BotDiary {
                 let year = day / DAYS_PER_YEAR;
                 let (first_move, first_phone) = (self.first_move[bot], trend.first_phone(bot));
                 let start_money = self.start_money[bot];
+                let [lessons, cured, rested, lost_days] = std::mem::take(&mut self.care[bot]);
                 self.years.push(BotYear {
                     year,
                     bot,
@@ -159,6 +186,11 @@ impl BotDiary {
                     view,
                     income,
                     output,
+                    lessons,
+                    cured,
+                    rested,
+                    lost_days,
+                    is_content: world.hold(bot) == Hold::Ceiling,
                     start_money,
                 });
             }
@@ -215,7 +247,11 @@ fn main() -> Result<ExitCode, AnyError> {
         None
     };
 
-    let details = Details { bots: args.bots_csv.is_some(), wealth: args.wealth_csv.is_some() };
+    let details = Details {
+        bots: args.bots_csv.is_some(),
+        wealth: args.wealth_csv.is_some(),
+        phones: args.quality_csv.is_some(),
+    };
     let started = Instant::now();
     let results: Vec<Result<Run, String>> = (config.seed..end)
         .into_par_iter()
@@ -301,11 +337,21 @@ fn main() -> Result<ExitCode, AnyError> {
         };
         let homeless: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(homeless).collect();
         criteria.extend(check::evaluate_home(&results, &homeless));
+        // И те же миры без уроков: с ними сравниваем опыт.
+        let unschooled = |seed| {
+            let mut config = WorldConfig { seed, ..config.clone() };
+            config.switches.lessons = false;
+            run(config, days, Details::default())
+        };
+        let unschooled: Vec<Result<Run, String>> =
+            (config.seed..end).into_par_iter().map(unschooled).collect();
+        criteria.extend(check::evaluate_care(&results, &unschooled, &long));
         check::print(&criteria);
         let details = check::trend_details(&results, &calm).into_iter();
         for line in details
             .chain(check::growth_details(&results, &plain))
             .chain(check::quality_details(&results, &simple))
+            .chain(check::care_details(&results, &long))
         {
             println!("дополнительно: {line}");
         }
@@ -332,13 +378,15 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
     let mut wealth = details.wealth.then(|| WealthDiary::new(&world));
     let mut trend = TrendDiary::new(&world);
     let mut skill = SkillDiary::new(days);
-    let mut quality = QualityDiary::default();
+    let mut quality = QualityDiary::new(details.phones);
+    let mut care = CareDiary::default();
     let mut lowest_price = [f64::INFINITY; Good::COUNT];
     for _ in 0..days {
         world.step().map_err(|e| format!("seed {seed}, день {}: {e}", world.day()))?;
         empty.record(world.day(), world.workers());
         trend.record(&world);
         quality.record(&world);
+        care.record(&world);
         for good in Good::ALL {
             let lowest = &mut lowest_price[good as usize];
             *lowest = lowest.min(world.market_price(good));
@@ -355,6 +403,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
         }
     }
     let (wealth_years, rich_sellers) = wealth.map(|diary| (diary.years, diary.sellers)).unwrap_or_default();
+    let (care_years, crowding) = care.finish();
     let bot_years = diary.map_or(Vec::new(), |diary| diary.years);
     Ok(Run {
         seed,
@@ -366,6 +415,8 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
         skill_gap: skill.finish(),
         quality_years: quality.finish(),
         lowest_price,
+        care_years,
+        crowding,
         wealth_years,
         rich_sellers,
         fingerprint: world.fingerprint(),
@@ -379,7 +430,7 @@ mod tests {
     #[test]
     fn bot_diary_covers_every_year_and_notices_moves() {
         let config = WorldConfig::from_toml(include_str!("../../../configs/default.toml")).unwrap();
-        let run = run(config, 2 * DAYS_PER_YEAR, Details { bots: true, wealth: false }).unwrap();
+        let run = run(config, 2 * DAYS_PER_YEAR, Details { bots: true, ..Details::default() }).unwrap();
         assert_eq!(run.bot_years.len(), 2000);
         for year in &run.bot_years {
             let farmer = year.view.profession == Good::Food;

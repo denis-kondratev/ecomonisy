@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::goods::{Qty, to_units, total_units};
+use crate::level::{LOWEST_CEILING, TOP_LEVEL};
 use crate::market::{Purchase, Sales};
 use crate::needs::Need;
 use crate::{DAYS_PER_MONTH, Good, Money, World};
@@ -38,6 +39,8 @@ pub struct Stats {
     pub largest_audience: f64,
     /// Дома и мебель пяти равных частей ботов по деньгам, от бедных к богатым. `None` – домов в мире нет.
     pub homes: Option<[HomeStats; WEALTH_GROUPS]>,
+    /// Как живут пять равных частей ботов по деньгам, от бедных к богатым.
+    pub life: [LifeStats; WEALTH_GROUPS],
     /// По порядку `Good::ALL`.
     pub goods: [GoodStats; Good::COUNT],
     /// От самых нерешительных к самым решительным.
@@ -46,6 +49,22 @@ pub struct Stats {
     pub ambition_groups: [TraitStats; TRAIT_GROUPS],
     /// От самых независтливых к самым завистливым.
     pub envy_groups: [TraitStats; TRAIT_GROUPS],
+    /// От самых расточительных к самым бережливым.
+    pub frugality_groups: [TraitStats; TRAIT_GROUPS],
+    /// От самого низкого личного потолка к самому высокому.
+    pub ceiling_groups: [TraitStats; TRAIT_GROUPS],
+}
+
+/// Среднее на одного бота в конец дня.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct LifeStats {
+    /// Уровень жизни и уровень, которого бот хочет.
+    pub level: f64,
+    pub desired: f64,
+    /// Насколько закрыт запас денег, от 0 до 1.
+    pub reserve: f64,
+    /// Тяжесть болезней, от 0 до 1.
+    pub illness: f64,
 }
 
 /// Как живёт часть ботов, в среднем на бота.
@@ -173,6 +192,8 @@ pub struct TraitStats {
     pub connection: f64,
     /// Статусом, от 0 до 1.
     pub status: f64,
+    /// Уровень жизни.
+    pub level: f64,
     /// Средняя за месяц доля голодных.
     pub hungry_share: f64,
     /// Боты с работающим телефоном.
@@ -194,6 +215,8 @@ pub(crate) struct MonthTotals {
     resolve: GroupTotals,
     ambition: GroupTotals,
     envy: GroupTotals,
+    frugality: GroupTotals,
+    ceiling: GroupTotals,
     phones_replaced: i128,
     /// Пятая часть по деньгам на начало месяца, для каждого бота.
     fifth: Vec<u8>,
@@ -270,12 +293,14 @@ impl World {
     }
 
     /// Группа бота по каждой черте.
-    fn own_groups(&mut self, bot: usize) -> [(&mut GroupTotals, usize); 3] {
+    fn own_groups(&mut self, bot: usize) -> [(&mut GroupTotals, usize); 5] {
         let (bots, month) = (&self.bots, &mut self.month);
         [
             (&mut month.resolve, trait_group(bots.resolve[bot])),
             (&mut month.ambition, trait_group(bots.ambition[bot])),
             (&mut month.envy, trait_group(bots.envy[bot])),
+            (&mut month.frugality, trait_group(bots.frugality[bot])),
+            (&mut month.ceiling, trait_group(ceiling_share(bots.ceiling[bot]))),
         ]
     }
 
@@ -345,10 +370,17 @@ impl World {
                 .max()
                 .map_or(0.0, |&most| total_units(i128::from(most)) / f64::from(self.month.days.max(1))),
             homes: self.is_available(Good::Housing).then(|| self.homes()),
+            life: self.life(),
             goods,
             resolve_groups: self.trait_stats(&money, &self.bots.resolve, &self.month.resolve),
             ambition_groups: self.trait_stats(&money, &self.bots.ambition, &self.month.ambition),
             envy_groups: self.trait_stats(&money, &self.bots.envy, &self.month.envy),
+            frugality_groups: self.trait_stats(&money, &self.bots.frugality, &self.month.frugality),
+            ceiling_groups: self.trait_stats(
+                &money,
+                &self.bots.ceiling.iter().map(|&ceiling| ceiling_share(ceiling)).collect::<Vec<_>>(),
+                &self.month.ceiling,
+            ),
         }
     }
 
@@ -365,6 +397,26 @@ impl World {
             home.furniture /= f64::max(bots, 1.0);
         }
         homes
+    }
+
+    fn life(&self) -> [LifeStats; WEALTH_GROUPS] {
+        let (mut life, mut bots) = ([LifeStats::default(); WEALTH_GROUPS], [0.0; WEALTH_GROUPS]);
+        for (bot, fifth) in self.wealth_fifths().into_iter().enumerate() {
+            let group = &mut life[usize::from(fifth)];
+            group.level += self.level(bot);
+            group.desired += self.bots.desired_level[bot];
+            group.reserve += self.reserve_closed(bot);
+            group.illness += self.bots.illness[bot];
+            bots[usize::from(fifth)] += 1.0;
+        }
+        for (group, bots) in life.iter_mut().zip(bots) {
+            let bots = f64::max(bots, 1.0);
+            group.level /= bots;
+            group.desired /= bots;
+            group.reserve /= bots;
+            group.illness /= bots;
+        }
+        life
     }
 
     fn mean_of_workers(&self, good: Good, values: &[f64]) -> f64 {
@@ -388,6 +440,7 @@ impl World {
             group.pleasure += satisfaction(Need::Pleasure);
             group.connection += satisfaction(Need::Connection);
             group.status += satisfaction(Need::Status);
+            group.level += self.level(bot);
             group.phone_owners += u32::from(self.has_phone(bot));
         }
         for (i, group) in groups.iter_mut().enumerate() {
@@ -398,6 +451,7 @@ impl World {
             group.pleasure /= bots;
             group.connection /= bots;
             group.status /= bots;
+            group.level /= bots;
             let bot_days = bots * f64::from(self.month.days.max(1));
             group.income = totals.income[i] / bot_days;
             group.hungry_share = f64::from(totals.hungry_bot_days[i]) / bot_days;
@@ -405,6 +459,11 @@ impl World {
         }
         groups
     }
+}
+
+/// Место потолка между самым низким и самым высоким, от 0 до 1.
+fn ceiling_share(ceiling: f64) -> f64 {
+    (ceiling - LOWEST_CEILING) / (TOP_LEVEL - LOWEST_CEILING)
 }
 
 fn trait_group(value: f64) -> usize {
@@ -467,6 +526,20 @@ mod tests {
         assert_eq!(top_share(&[0; 10], 0.1), 0.0);
         assert_eq!(top_share(&[5; 10], 0.1), 0.1);
         assert_eq!(top_share(&[1, 1, 1, 1, 1, 1, 1, 1, 1, 91], 0.1), 0.91);
+    }
+
+    /// Пятые части – по деньгам: у богатых здесь больше запас, а болеет только беднейший.
+    #[test]
+    fn life_is_shown_by_wealth() {
+        let mut world = World::new(crate::config::default_config()).unwrap();
+        world.bots.essential_spending.fill(world.ledger.issued() as f64 / 1000.0 / 180.0);
+        world.bots.desired_level.fill(7.0);
+        let poorest = (0..world.bots.len()).min_by_key(|&bot| world.money(bot)).unwrap();
+        world.bots.illness[poorest] = 1.0;
+        let life = world.stats().life;
+        assert_eq!(life.map(|group| group.illness), [0.005, 0.0, 0.0, 0.0, 0.0]);
+        assert!(life[4].reserve > life[0].reserve && life[4].reserve <= 1.0);
+        assert!(life[4].level > life[0].level && life[0].desired == 7.0);
     }
 
     /// Месячные показатели складываются из дневных, а новый месяц начинается с нуля.

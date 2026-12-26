@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use economy_core::{Good, PriceSpread, QualityStats, Stats, TRAIT_GROUPS};
+use economy_core::{Good, PriceSpread, QualityStats, Stats, TRAIT_GROUPS, WEALTH_GROUPS};
 
 use crate::wealth::GROUPS;
 use crate::{AnyError, BotYear, Run};
@@ -53,11 +53,23 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
         "home",
         "furniture",
         "furniture_quality",
+        "frugality",
+        "ceiling",
+        "desired",
+        "level",
+        "reserve",
+        "essential_spending",
+        "illness",
+        "lessons",
+        "cured",
+        "rested",
+        "lost_days",
+        "content",
     ])?;
     for run in runs {
-        for BotYear { year, bot, first_move, first_phone, view, income, output, start_money } in
-            &run.bot_years
-        {
+        for bot_year in &run.bot_years {
+            let BotYear { year, bot, first_move, first_phone, view, income, output, start_money, .. } =
+                bot_year;
             writer.write_record([
                 run.seed.to_string(),
                 year.to_string(),
@@ -83,6 +95,18 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
                 view.home.to_string(),
                 view.furniture.to_string(),
                 view.furniture_quality.to_string(),
+                view.frugality.to_string(),
+                view.ceiling.to_string(),
+                view.desired_level.to_string(),
+                view.level.to_string(),
+                view.reserve_closed.to_string(),
+                view.essential_spending.to_string(),
+                view.illness.to_string(),
+                bot_year.lessons.to_string(),
+                bot_year.cured.to_string(),
+                bot_year.rested.to_string(),
+                bot_year.lost_days.to_string(),
+                u8::from(bot_year.is_content).to_string(),
             ])?;
         }
     }
@@ -133,8 +157,8 @@ pub fn write_quality_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -
     let mut writer = csv::Writer::from_path(path)?;
     writer.write_record(["seed", "year", "name", "value"])?;
     for run in runs {
-        for (year, measures) in (1..).zip(&run.quality_years) {
-            for (name, value) in measures.named() {
+        for (year, (measures, care)) in (1..).zip(run.quality_years.iter().zip(&run.care_years)) {
+            for (name, value) in measures.named().into_iter().chain(care.named()) {
                 writer.write_record([
                     run.seed.to_string(),
                     u32::to_string(&year),
@@ -200,7 +224,7 @@ const GOOD_COLUMNS: [&str; 17] = [
 ];
 
 /// Показатели группы ботов с похожим характером.
-const GROUP_COLUMNS: [&str; 10] = [
+const GROUP_COLUMNS: [&str; 11] = [
     "bots",
     "money",
     "income",
@@ -208,6 +232,7 @@ const GROUP_COLUMNS: [&str; 10] = [
     "pleasure",
     "connection",
     "status",
+    "level",
     "hungry_share",
     "phone_owners",
     "career_changes",
@@ -235,8 +260,13 @@ fn header() -> Vec<String> {
             names.push(format!("{}_{column}", good.key()));
         }
     }
+    for fifth in 1..=WEALTH_GROUPS {
+        for column in ["level", "desired", "reserve", "illness"] {
+            names.push(format!("life{fifth}_{column}"));
+        }
+    }
     // В группе 1 черта слабее всего, в группе 5 – сильнее всего.
-    for name in ["resolve", "ambition", "envy"] {
+    for name in ["resolve", "ambition", "envy", "frugality", "ceiling"] {
         for group in 1..=TRAIT_GROUPS {
             for column in GROUP_COLUMNS {
                 names.push(format!("{name}{group}_{column}"));
@@ -277,7 +307,11 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
         values.extend([quality(|q| q.simple.quality), quality(|q| q.simple.price)]);
         values.extend([quality(|q| q.fine.quality), quality(|q| q.fine.price)]);
     }
-    for group in stats.resolve_groups.iter().chain(&stats.ambition_groups).chain(&stats.envy_groups) {
+    for life in &stats.life {
+        values.extend([life.level, life.desired, life.reserve, life.illness].map(|value| value.to_string()));
+    }
+    let groups = stats.resolve_groups.iter().chain(&stats.ambition_groups).chain(&stats.envy_groups);
+    for group in groups.chain(&stats.frugality_groups).chain(&stats.ceiling_groups) {
         let cells: [String; GROUP_COLUMNS.len()] = [
             group.bots.to_string(),
             group.money.to_string(),
@@ -286,6 +320,7 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
             group.pleasure.to_string(),
             group.connection.to_string(),
             group.status.to_string(),
+            group.level.to_string(),
             group.hungry_share.to_string(),
             group.phone_owners.to_string(),
             group.career_changes.to_string(),

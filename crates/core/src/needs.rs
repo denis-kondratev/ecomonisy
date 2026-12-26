@@ -9,33 +9,68 @@ pub(crate) enum Need {
     Food,
     Clothes,
     Housing,
+    Health,
     /// Связь с другими.
     Connection,
     /// Удобство.
     Comfort,
     Pleasure,
+    /// Развитие: уроки.
+    Development,
     Status,
 }
 
 impl Need {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 9;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Food,
         Self::Clothes,
         Self::Housing,
+        Self::Health,
         Self::Connection,
         Self::Comfort,
         Self::Pleasure,
+        Self::Development,
         Self::Status,
     ];
+}
+
+impl Need {
+    /// Место в полном списке потребностей. Запас денег, пятый, здесь не хранится: он виден по деньгам.
+    pub fn number(self) -> f64 {
+        match self {
+            Self::Food => 1.0,
+            Self::Clothes => 2.0,
+            Self::Housing => 3.0,
+            Self::Health => 4.0,
+            Self::Connection => 6.0,
+            Self::Comfort => 7.0,
+            Self::Pleasure => 8.0,
+            Self::Development => 9.0,
+            Self::Status => 10.0,
+        }
+    }
+
+    /// Выше запаса денег – то, без чего можно прожить.
+    pub fn is_above_reserve(self) -> bool {
+        !matches!(self, Self::Food | Self::Clothes | Self::Housing | Self::Health)
+    }
 }
 
 /// Прирост удовлетворённости по каждой потребности. Одна вещь может закрывать несколько.
 pub(crate) type Effects = [f64; Need::COUNT];
 
 /// Товары, которые бот покупает для себя.
-pub(crate) const PERSONAL: [Good; 6] =
-    [Good::Food, Good::Clothes, Good::Shows, Good::Phones, Good::Housing, Good::Furniture];
+pub(crate) const PERSONAL: [Good; 8] = [
+    Good::Food,
+    Good::Clothes,
+    Good::Shows,
+    Good::Phones,
+    Good::Housing,
+    Good::Furniture,
+    Good::Medicine,
+    Good::Lessons,
+];
 
 impl World {
     /// Производитель еды сначала ест своё и продаёт остальное, в том числе остатки от прошлой профессии.
@@ -68,8 +103,8 @@ impl World {
             Good::Tools => 0,
             Good::Shows => to_qty(f64::from(u8::from(self.wants_show(bot)))),
             Good::Phones => to_qty(f64::from(u8::from(self.is_ready_for_phone(bot)))),
-            // Сколько работы стоит вложить в дом, зависит от цены: это решается у прилавка.
-            Good::Housing => 0,
+            // Сколько чужой работы стоит купить, зависит от цены: это решается у прилавка.
+            Good::Housing | Good::Medicine | Good::Lessons => 0,
             Good::Furniture => to_qty(self.room_for(good, bot)),
         };
         (target - self.goods.own(good, bot)).max(0)
@@ -99,6 +134,7 @@ impl World {
         let consumption = self.config.consumption.clone();
         let daily_food = to_qty(consumption.food_per_day);
         let wardrobe = to_qty(consumption.wardrobe);
+        let decay = Need::ALL.map(|need| self.config.needs.decay(need));
         for bot in 0..self.bots.len() {
             self.forage_if_destitute(bot)?;
 
@@ -113,6 +149,7 @@ impl World {
             self.goods.wear(Good::Clothes, bot, worn)?;
 
             self.live_at_home(bot, &mut gains)?;
+            self.enjoy(bot, &mut gains, Good::Lessons, to_units(self.goods.own(Good::Lessons, bot)));
 
             // Билет действует в день покупки.
             let tickets = self.goods.own(Good::Shows, bot);
@@ -124,14 +161,14 @@ impl World {
             if self.config.switches.quality {
                 self.keep_afterglow(bot, &mut gains, tickets > 0);
             }
-            self.satisfy(bot, &gains);
+            self.satisfy(bot, &gains, &decay);
         }
         Ok(())
     }
 
-    /// Вечером непроданные места в зале и непроданное время строителя пропадают.
+    /// Вечером непроданные места в зале и непроданное время пропадают.
     pub(crate) fn close_services(&mut self) -> Result<(), SimError> {
-        for good in [Good::Shows, Good::Housing] {
+        for good in Good::ALL.into_iter().filter(|good| good.is_service()) {
             for bot in 0..self.bots.len() {
                 let unsold = self.goods.shop(good, bot);
                 self.goods.lose(good, bot, unsold)?;
@@ -145,22 +182,29 @@ impl World {
         self.effects_of(good, bot, self.goods.own_quality(good, bot))
     }
 
+    /// Почти все товары закрывают одну потребность. `None` – ни одной или сразу несколько, как телефон.
+    fn single_effect(&self, good: Good, quality: f64) -> Option<(Need, f64)> {
+        let needs = &self.config.needs;
+        match good {
+            Good::Food => Some((Need::Food, needs.food.effect)),
+            Good::Clothes => Some((Need::Clothes, needs.clothes.effect * Self::usefulness(quality))),
+            Good::Lessons => Some((Need::Development, needs.development.effect)),
+            Good::Furniture => Some((Need::Comfort, needs.comfort.effect * Self::usefulness(quality))),
+            Good::Shows => Some((Need::Pleasure, needs.pleasure.effect * Self::usefulness(quality))),
+            Good::Tools | Good::Housing | Good::Medicine | Good::Phones => None,
+        }
+    }
+
     /// То же для вещи любого качества. Статус даёт не само качество, а сравнение со знакомыми.
     fn effects_of(&self, good: Good, bot: usize, quality: f64) -> Effects {
-        let needs = &self.config.needs;
-        let useful = Self::usefulness(quality);
         let mut effects = Effects::default();
-        match good {
-            Good::Food => effects[Need::Food as usize] = needs.food.effect,
-            Good::Clothes => effects[Need::Clothes as usize] = needs.clothes.effect * useful,
-            Good::Tools | Good::Housing => {}
-            Good::Furniture => effects[Need::Comfort as usize] = needs.comfort.effect * useful,
-            Good::Shows => effects[Need::Pleasure as usize] = needs.pleasure.effect * useful,
-            Good::Phones => {
-                effects[Need::Connection as usize] = needs.connection.effect * useful;
-                effects[Need::Pleasure as usize] = self.config.phones.pleasure * useful;
-                effects[Need::Status as usize] = needs.status.effect * self.phone_status(bot, quality);
-            }
+        if let Some((need, effect)) = self.single_effect(good, quality) {
+            effects[need as usize] = effect;
+        } else if good == Good::Phones {
+            let (needs, useful) = (&self.config.needs, Self::usefulness(quality));
+            effects[Need::Connection as usize] = needs.connection.effect * useful;
+            effects[Need::Pleasure as usize] = self.config.phones.pleasure * useful;
+            effects[Need::Status as usize] = needs.status.effect * self.phone_status(bot, quality);
         }
         effects
     }
@@ -168,18 +212,22 @@ impl World {
     /// Польза телефона за день. Связь и статус даёт только он, поэтому считаем их такими, какими они станут
     /// без телефона: иначе бот, у которого телефон сломался вчера, брал бы первый попавшийся.
     pub(crate) fn phone_benefit(&self, bot: usize, quality: f64) -> f64 {
-        let effects = self.effects_of(Good::Phones, bot, quality);
         let needs = &self.config.needs;
+        let useful = Self::usefulness(quality);
         let gate = |need: Need| {
             let lower = Need::ALL[..need as usize].iter().copied();
             let lower = lower.filter(|&need| need != Need::Connection && self.can_be_satisfied(need));
             1.0 - needs.order * self.openness(lower, bot)
         };
-        let lone = |need: Need| needs.preference(need) * gate(need) * self.satiety(bot);
+        let lone = |need: Need| self.taste(need, bot) * gate(need) * self.satiety(bot);
         let joy = 1.0 - self.after_decay(Need::Pleasure, bot);
-        effects[Need::Connection as usize] * lone(Need::Connection)
-            + effects[Need::Pleasure as usize] * lone(Need::Pleasure) * joy
-            + effects[Need::Status as usize] * lone(Need::Status)
+        let status = lone(Need::Status);
+        // Кому статус не нужен, тот к знакомым и не присматривается.
+        let status =
+            if status == 0.0 { 0.0 } else { needs.status.effect * self.phone_status(bot, quality) * status };
+        needs.connection.effect * useful * lone(Need::Connection)
+            + self.config.phones.pleasure * useful * lone(Need::Pleasure) * joy
+            + status
     }
 
     /// Польза единицы товара такого качества, в тех же мерках, что и `benefit`.
@@ -188,7 +236,7 @@ impl World {
             return self.phone_gain(bot, quality) * self.config.phones.lifetime;
         }
         if good == Good::Furniture {
-            return self.home_benefit(good, bot, quality);
+            return self.money_benefit(good, bot, quality);
         }
         self.benefit(good, bot) * Self::usefulness(quality)
             / Self::usefulness(self.goods.own_quality(good, bot))
@@ -196,7 +244,15 @@ impl World {
 
     /// Добавляет пользу от сегодняшнего потребления. `share` – доля от дневной нормы.
     pub(crate) fn enjoy(&self, bot: usize, gains: &mut Effects, good: Good, share: f64) {
-        for (gain, effect) in gains.iter_mut().zip(self.effects(good, bot)) {
+        if share == 0.0 {
+            return;
+        }
+        let quality = self.goods.own_quality(good, bot);
+        if let Some((need, effect)) = self.single_effect(good, quality) {
+            gains[need as usize] += effect * share;
+            return;
+        }
+        for (gain, effect) in gains.iter_mut().zip(self.effects_of(good, bot, quality)) {
             *gain += effect * share;
         }
     }
@@ -217,11 +273,11 @@ impl World {
     }
 
     /// Удовлетворённость убывает каждый день и растёт от всего, чем бот сегодня пользовался.
-    fn satisfy(&mut self, bot: usize, gains: &Effects) {
-        for need in Need::ALL {
-            let decay = self.config.needs.decay(need);
-            let value = &mut self.bots.satisfaction[need as usize][bot];
-            *value = (*value - decay + gains[need as usize]).clamp(0.0, 1.0);
+    fn satisfy(&mut self, bot: usize, gains: &Effects, decay: &Effects) {
+        let needs = self.bots.satisfaction.iter_mut().zip(decay).zip(gains);
+        for ((satisfaction, decay), gain) in needs {
+            let value = &mut satisfaction[bot];
+            *value = (*value - decay + gain).clamp(0.0, 1.0);
         }
     }
 
@@ -235,7 +291,9 @@ impl World {
             Good::Shows => 1.0,
             // Телефон служит долго, поэтому за день тратится малая его часть.
             Good::Phones => 1.0 / self.config.phones.lifetime,
-            Good::Housing | Good::Furniture => return self.home_benefit(good, bot, 1.0),
+            Good::Housing | Good::Furniture | Good::Medicine | Good::Lessons => {
+                return self.money_benefit(good, bot, 1.0);
+            }
         };
         let effects = self.effects(good, bot);
         let used = Need::ALL.into_iter().filter(|&need| effects[need as usize] > 0.0);
@@ -243,21 +301,28 @@ impl World {
     }
 
     /// Есть ли в мире товар, который закрывает потребность.
-    fn can_be_satisfied(&self, need: Need) -> bool {
+    pub(crate) fn can_be_satisfied(&self, need: Need) -> bool {
         match need {
             Need::Food | Need::Clothes => true,
             Need::Housing => self.is_available(Good::Housing),
+            Need::Health => self.is_available(Good::Medicine),
             Need::Comfort => self.is_available(Good::Furniture),
             Need::Connection | Need::Status => self.is_available(Good::Phones),
+            Need::Development => self.is_available(Good::Lessons),
             Need::Pleasure => self.is_available(Good::Shows) || self.is_available(Good::Phones),
         }
+    }
+
+    /// Вес потребности для этого бота сегодня.
+    pub(crate) fn taste(&self, need: Need, bot: usize) -> f64 {
+        self.config.needs.preference(need) * self.bots.desire[need as usize][bot]
     }
 
     /// Насколько потребность важна боту сейчас. Незакрытые нижние потребности ослабляют верхние,
     /// а сильный голод перебивает всё.
     pub(crate) fn priority(&self, need: Need, bot: usize) -> f64 {
         let needs = &self.config.needs;
-        let priority = needs.preference(need) * (1.0 - self.after_decay(need, bot));
+        let priority = self.taste(need, bot) * (1.0 - self.after_decay(need, bot));
         if need == Need::Food {
             return priority;
         }
@@ -304,6 +369,10 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decays(world: &World) -> Effects {
+        Need::ALL.map(|need| world.config.needs.decay(need))
+    }
     use crate::Goods;
     use crate::config::default_config;
     use crate::goods::UNIT;
@@ -395,7 +464,7 @@ mod tests {
         world.enjoy(0, &mut gains, Good::Food, 0.4);
         world.enjoy(0, &mut gains, Good::Clothes, 1.0);
         world.enjoy(0, &mut gains, Good::Tools, 1.0);
-        world.satisfy(0, &gains);
+        world.satisfy(0, &gains, &decays(&world));
         let needs = &world.config.needs;
         let mut expected = Need::ALL.map(|need| 0.5 - needs.decay(need));
         expected[Need::Food as usize] += 0.6 * needs.food.effect;
@@ -459,7 +528,7 @@ mod tests {
             let mut gains = Effects::default();
             world.enjoy(0, &mut gains, Good::Shows, to_units(ticket));
             gains[Need::Food as usize] = 1.0;
-            world.satisfy(1, &gains);
+            world.satisfy(1, &gains, &decays(&world));
         }
         // Первый поход ещё зависит от стартового настроения.
         assert!(visits[1..].windows(2).all(|days| days[1] - days[0] == 7), "{visits:?}");

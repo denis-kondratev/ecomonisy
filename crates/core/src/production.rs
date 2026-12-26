@@ -11,21 +11,21 @@ impl World {
             let full_output = self.full_output(bot);
             let labor = self.labor(bot, full_output);
             self.bots.labor[bot] = labor;
-            let worked = if self.bots.profession[bot] == Good::Housing { 0.0 } else { labor };
+            let worked = if self.bots.profession[bot].is_hired() { 0.0 } else { labor };
             self.bots.income_today[bot] = -self.wear_cost(bot, worked);
             (self.bots.made_today[bot], self.bots.taken_today[bot]) = (0, 0);
             if labor == 0.0 {
                 continue;
             }
-            let output = full_output * self.health(bot) * pow(labor, self.config.production.labor_exponent);
+            let output = full_output * self.health(bot) * self.labor_factor(bot, labor);
             let profession = self.bots.profession[bot];
             let output = if profession == Good::Shows { self.rehearse(bot, output) } else { output };
             let done =
                 if profession == Good::Phones { self.phone_progress(bot, output) } else { to_qty(output) };
             self.stock_up(profession, bot, done)?;
             self.bots.made_today[bot] = done;
-            // Наймут ли сегодня строителя, утром ещё не известно.
-            if profession != Good::Housing {
+            // Наймут ли сегодня строителя или врача, утром ещё не известно.
+            if !profession.is_hired() {
                 self.wear_tools(bot, labor)?;
             }
         }
@@ -47,13 +47,11 @@ impl World {
         Ok(())
     }
 
-    /// Вечером видно, какую часть дня строитель работал. Без заказов он не изнашивает инструменты и не учится.
-    pub(crate) fn finish_building(&mut self) -> Result<(), SimError> {
-        if !self.is_available(Good::Housing) {
-            return Ok(());
-        }
+    /// Вечером видно, какую часть дня работал тот, кого нанимают. Без заказов он не изнашивает инструменты
+    /// и не учится.
+    pub(crate) fn finish_hired_work(&mut self) -> Result<(), SimError> {
         for bot in 0..self.bots.len() {
-            if self.bots.profession[bot] != Good::Housing || self.bots.made_today[bot] == 0 {
+            if !self.bots.profession[bot].is_hired() || self.bots.made_today[bot] == 0 {
                 continue;
             }
             let labor = self.bots.taken_today[bot] as f64 / self.bots.made_today[bot] as f64;
@@ -64,9 +62,10 @@ impl World {
         Ok(())
     }
 
-    /// Насколько бот загружен. Время строителя не копится на складе, поэтому о загрузке говорят только заказы.
+    /// Насколько бот загружен. Время не копится на складе, поэтому у того, кого нанимают, о загрузке говорят
+    /// только заказы.
     pub(crate) fn workload(&self, bot: usize) -> f64 {
-        if self.bots.profession[bot] == Good::Housing {
+        if self.bots.profession[bot].is_hired() {
             let capacity = self.bots.capacity[bot];
             return if capacity > 0.0 { (self.bots.sales[bot] / capacity).min(1.0) } else { 0.0 };
         }
@@ -161,8 +160,34 @@ impl World {
         if known_tools == tools {
             return factor;
         }
-        let factor = count();
+        let factor = match self.capital_table.get(tools as usize) {
+            Some(cell) if cell.get().is_nan() => {
+                cell.set(count());
+                cell.get()
+            }
+            Some(cell) => cell.get(),
+            None => count(),
+        };
         known.set((tools, factor));
+        factor
+    }
+
+    /// Какая часть дневного выпуска получится за такую часть дня.
+    pub(crate) fn labor_factor(&self, bot: usize, labor: f64) -> f64 {
+        // Полный день – самый частый случай, а степень считать долго.
+        if labor == 1.0 {
+            return 1.0;
+        }
+        let count = || pow(labor, self.config.production.labor_exponent);
+        let Some(known) = self.known_labor.get(bot) else {
+            return count();
+        };
+        let (known_labor, factor) = known.get();
+        if known_labor == labor {
+            return factor;
+        }
+        let factor = count();
+        known.set((labor, factor));
         factor
     }
 
@@ -188,10 +213,10 @@ impl World {
         (1.0 - stock / max_stock).clamp(0.0, 1.0)
     }
 
-    /// Голодный бот работает хуже: от `hungry_productivity` до 1.
+    /// Голодный бот работает хуже: от `hungry_productivity` до 1. Больной – тоже.
     pub(crate) fn health(&self, bot: usize) -> f64 {
         let worst = self.config.production.hungry_productivity;
-        worst + (1.0 - worst) * self.satiety(bot)
+        (worst + (1.0 - worst) * self.satiety(bot)) * self.fitness(bot)
     }
 }
 

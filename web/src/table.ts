@@ -70,6 +70,23 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
       value: ({ homes }: Stats) => optional(homes?.[fifth]?.furniture, twoDigits),
     },
   ]),
+  ...[
+    { title: "бедных", fifth: 0 },
+    { title: "богатых", fifth: 4 },
+  ].flatMap(({ title, fifth }) => [
+    {
+      title: `Уровень жизни ${title} 20%`,
+      value: ({ life }: Stats) => optional(life[fifth]?.level, twoDigits),
+    },
+    {
+      title: `Запас ${title} 20%`,
+      value: ({ life }: Stats) => optional(life[fifth]?.reserve, percent),
+    },
+    {
+      title: `Болезни ${title} 20%`,
+      value: ({ life }: Stats) => optional(life[fifth]?.illness, percent),
+    },
+  ]),
   { title: "Сменили целый телефон", value: (stats) => whole(stats.phonesReplaced) },
   { title: "Тратят за день", value: (stats) => smallPercent(stats.turnover) },
   { title: "Самый большой зал", value: (stats) => whole(stats.largestHall) },

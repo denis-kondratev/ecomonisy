@@ -23,12 +23,26 @@ pub enum Good {
     /// Работа строителя. Вложенная в дом, она и есть его размер.
     Housing,
     Furniture,
+    /// Время врача.
+    Medicine,
+    /// Время учителя. Единица – урок одному ученику.
+    Lessons,
 }
 
 impl Good {
-    pub const COUNT: usize = 7;
-    pub const ALL: [Self; Self::COUNT] =
-        [Self::Food, Self::Clothes, Self::Tools, Self::Shows, Self::Phones, Self::Housing, Self::Furniture];
+    pub const COUNT: usize = 9;
+    /// Новые товары – только в конец: по этому порядку боты получают таланты.
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Food,
+        Self::Clothes,
+        Self::Tools,
+        Self::Shows,
+        Self::Phones,
+        Self::Housing,
+        Self::Furniture,
+        Self::Medicine,
+        Self::Lessons,
+    ];
 
     /// Имя в настройках и CSV.
     pub fn key(self) -> &'static str {
@@ -40,6 +54,8 @@ impl Good {
             Self::Phones => "phones",
             Self::Housing => "housing",
             Self::Furniture => "furniture",
+            Self::Medicine => "medicine",
+            Self::Lessons => "lessons",
         }
     }
 
@@ -55,7 +71,12 @@ impl Good {
 
     /// Услуга – это время продавца: впрок её не сделать, а непроданное к вечеру пропадает.
     pub fn is_service(self) -> bool {
-        matches!(self, Self::Shows | Self::Housing)
+        self == Self::Shows || self.is_hired()
+    }
+
+    /// Мастера нанимают на любую часть дня. Утром ещё не известно, сколько он сегодня проработает.
+    pub fn is_hired(self) -> bool {
+        matches!(self, Self::Housing | Self::Medicine | Self::Lessons)
     }
 
     /// Помогают ли в этом деле инструменты и машины. Артисту – нет.
