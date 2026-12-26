@@ -42,7 +42,7 @@ impl World {
     /// В чужой профессии бот – новичок без машин и без известности.
     pub(crate) fn strength(&self, profession: Good, bot: usize) -> f64 {
         let talent = self.bots.talent[profession as usize][bot];
-        if !profession.is_service() {
+        if profession.uses_tools() {
             return talent * self.boost(profession, bot);
         }
         let known = self.config.switches.reach && profession == self.bots.profession[bot];
@@ -122,7 +122,7 @@ impl World {
     pub(crate) fn needs_machine(&self, bot: usize) -> bool {
         let (profession, machines) = (self.bots.profession[bot], &self.config.machines);
         let (count, kit) = self.assembled(bot);
-        if profession.is_service()
+        if !profession.uses_tools()
             || count == machines.max
             || self.working_machines(bot) < count
             || !self.sells_well(bot)
@@ -181,16 +181,17 @@ impl World {
                 continue;
             }
             let profession = self.bots.profession[bot];
+            let is_artist = profession == Good::Shows;
             // Пока артист готовит концерт, судить не о чем. Концерт весит столько дней, сколько на него ушло.
-            if profession.is_service() && self.bots.rehearsal_days[bot] > 0 {
+            if is_artist && self.bots.rehearsal_days[bot] > 0 {
                 continue;
             }
-            let days = if profession.is_service() { self.bots.show_every[bot] as usize } else { 1 };
+            let days = if is_artist { self.bots.show_every[bot] as usize } else { 1 };
             let config = &self.config.reach;
             // Полон ли зал, видно каждый вечер. Вещи берут штуками и неровно, о них судят в среднем за срок.
-            let wanted = if profession.is_service() { self.is_sold_out(bot) } else { self.sells_well(bot) };
+            let wanted = if is_artist { self.is_sold_out(bot) } else { self.sells_well(bot) };
             let change = if wanted {
-                let pace = if profession.is_service() { self.skill_factor(profession, bot) } else { 1.0 };
+                let pace = if is_artist { self.skill_factor(profession, bot) } else { 1.0 };
                 1.0 + config.growth * pace
             } else {
                 1.0 - config.fade
@@ -209,52 +210,75 @@ impl World {
 }
 
 /// Очередь продавцов, из которой известных достают чаще: шанс продавца пропорционален его охвату.
-/// Это дерево Фенвика: и выбор, и уход распродавшегося стоят O(log n).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Crowd {
-    tree: Vec<u64>,
-    weights: Vec<u64>,
-    total: u64,
+    /// Сумма охватов продавца и всех, кто стоит перед ним.
+    ends: Vec<u64>,
+    /// Для каждого равного отрезка билетов – продавец, с которого начинать поиск. Ушедшие только сдвигают
+    /// искомое место дальше, поэтому подсказки не портятся.
+    hints: Vec<u32>,
+    /// Длина отрезка – `2^shift`.
+    shift: u32,
+    /// Сколько билетов ушло с тех пор, как расставлены подсказки.
+    gone: u64,
+    /// Сколько осталось тех, кого можно встретить.
+    present: usize,
 }
 
 impl Crowd {
-    pub fn new(weights: Vec<u64>) -> Self {
-        let mut tree = vec![0; weights.len() + 1];
-        for i in 1..tree.len() {
-            tree[i] += weights[i - 1];
-            let parent = i + (i & i.wrapping_neg());
-            if parent < tree.len() {
-                tree[parent] += tree[i];
+    pub fn new(weights: &[u64]) -> Self {
+        let mut total = 0;
+        let ends: Vec<u64> = weights
+            .iter()
+            .map(|weight| {
+                total += weight;
+                total
+            })
+            .collect();
+        let mut crowd =
+            Self { ends, present: weights.iter().filter(|&&weight| weight > 0).count(), ..Self::default() };
+        crowd.place_hints();
+        crowd
+    }
+
+    fn place_hints(&mut self) {
+        let total = self.total();
+        let buckets = (4 * self.ends.len() as u64).max(1);
+        self.shift = (total / buckets).checked_ilog2().map_or(0, |log| log + 1);
+        self.gone = 0;
+        self.hints.clear();
+        let mut place = 0;
+        for start in (0..total).step_by(1 << self.shift) {
+            while self.ends[place] <= start {
+                place += 1;
             }
+            self.hints.push(place as u32);
         }
-        Self { total: weights.iter().sum(), tree, weights }
     }
 
     pub fn total(&self) -> u64 {
-        self.total
+        self.ends.last().copied().unwrap_or(0)
+    }
+
+    pub fn present(&self) -> usize {
+        self.present
     }
 
     /// Номер того, на кого приходится `ticket` из `0..total`.
-    pub fn pick(&self, mut ticket: u64) -> usize {
-        let mut place = 0;
-        let mut step = self.weights.len().checked_ilog2().map_or(0, |log| 1usize << log);
-        while step > 0 {
-            if place + step < self.tree.len() && self.tree[place + step] <= ticket {
-                place += step;
-                ticket -= self.tree[place];
-            }
-            step /= 2;
-        }
-        place
+    pub fn pick(&self, ticket: u64) -> usize {
+        let hint = self.hints[(ticket >> self.shift) as usize] as usize;
+        hint + self.ends[hint..].iter().take_while(|&&end| end <= ticket).count()
     }
 
     pub fn remove(&mut self, index: usize) {
-        let weight = std::mem::take(&mut self.weights[index]);
-        self.total -= weight;
-        let mut i = index + 1;
-        while i < self.tree.len() {
-            self.tree[i] -= weight;
-            i += i & i.wrapping_neg();
+        let before = if index == 0 { 0 } else { self.ends[index - 1] };
+        let weight = self.ends[index] - before;
+        self.ends[index..].iter_mut().for_each(|end| *end -= weight);
+        self.gone += weight;
+        self.present -= 1;
+        // Когда ушли многие, старые подсказки указывают слишком далеко от нужного места.
+        if self.gone > self.total() / 16 {
+            self.place_hints();
         }
     }
 }
@@ -265,7 +289,9 @@ impl World {
         if !self.config.switches.reach {
             return Crowd::default();
         }
-        Crowd::new(sellers.iter().map(|&seller| self.bots.reach[seller].round() as u64).collect())
+        let weights: Vec<u64> =
+            sellers.iter().map(|&seller| self.bots.reach[seller].round() as u64).collect();
+        Crowd::new(&weights)
     }
 
     /// Инструменты сверх рабочих, купленные сегодня, идут в недостроенную машину.
@@ -552,7 +578,7 @@ mod tests {
     /// Шанс попасть на глаза покупателю пропорционален охвату.
     #[test]
     fn known_sellers_are_met_more_often() {
-        let mut crowd = Crowd::new(vec![20, 0, 60, 20, 100]);
+        let mut crowd = Crowd::new(&[20, 0, 60, 20, 100]);
         let count = |crowd: &Crowd| {
             let mut counts = [0; 5];
             (0..crowd.total()).for_each(|ticket| counts[crowd.pick(ticket)] += 1);
@@ -564,7 +590,7 @@ mod tests {
         assert_eq!(count(&crowd), [0, 0, 60, 20, 0]);
 
         let mut rng = Rng::new(1, 0, 0, Purpose::Offers);
-        let crowd = Crowd::new((1..=300).collect());
+        let crowd = Crowd::new(&(1..=300).collect::<Vec<_>>());
         let last_tenth =
             (0..20_000).filter(|_| crowd.pick(rng.below_u64(crowd.total())) >= 270).count() as f64;
         assert!((last_tenth / 20_000.0 - 0.19).abs() < 0.01, "{last_tenth}");

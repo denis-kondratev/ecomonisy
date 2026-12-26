@@ -67,31 +67,39 @@ impl World {
             budget
         };
 
-        // На вещи остаётся то, что не уходит на еду.
-        let food_cost = match self.bots.profession[bot] {
-            Good::Food => 0.0,
-            _ => self.config.consumption.food_per_day * self.market_price[Good::Food as usize],
-        };
-        let pace = self.daily_saving(usual).min(usual - food_cost as Money).max(0);
+        let pace = self.pace(bot, usual);
         let mut wishes = PERSONAL.map(|good| {
             let mut qty = self.whole_lots(good, self.wanted(good, bot));
             if good == Good::Phones && self.may_replace_phone(bot) {
                 qty = UNIT;
             }
-            if good == Good::Clothes && self.may_renew_clothes() {
+            if !self.is_available(good) {
+                return Wish::plain(good, 0, self.market_price[good as usize], 0.0, 0.0);
+            }
+            if good == Good::Housing {
+                return self.home_wish(bot, fair);
+            }
+            if self.may_renew(good, bot) {
                 // Сколько из старых вещей стоит сменить, решится у прилавка.
                 qty += self.whole_lots(good, self.goods.own(good, bot));
             }
             let price = match good {
-                Good::Shows | Good::Phones if qty == 0 => self.market_price[good as usize],
+                Good::Food | Good::Clothes => self.find_offers(good, bot, fair, rng),
+                _ if qty == 0 => self.market_price[good as usize],
+                Good::Furniture | Good::Phones if self.is_hopeless(good, bot, usual, pace, fair) => {
+                    fair.offers_mut(good).clear();
+                    self.market_price[good as usize]
+                }
                 // Отдельная случайность: новинки не должны менять, каких продавцов еды видит бот.
-                Good::Shows | Good::Phones => {
-                    let purpose =
-                        if good == Good::Shows { Purpose::ShowOffers } else { Purpose::PhoneOffers };
+                _ => {
+                    let purpose = match good {
+                        Good::Shows => Purpose::ShowOffers,
+                        Good::Furniture => Purpose::FurnitureOffers,
+                        _ => Purpose::PhoneOffers,
+                    };
                     let mut rng = self.rng(bot, purpose);
                     self.find_offers(good, bot, fair, &mut rng)
                 }
-                _ => self.find_offers(good, bot, fair, rng),
             };
             let concerts = good == Good::Shows && !fair.concerts.is_empty();
             if qty > 0 && (self.is_judged_by_quality(good) || concerts) {
@@ -116,6 +124,58 @@ impl World {
         Ok(())
     }
 
+    /// Сколько сытый бот может откладывать в день: на вещи остаётся то, что не уходит на еду.
+    pub(crate) fn pace(&self, bot: usize, usual: Money) -> Money {
+        let food_cost = match self.bots.profession[bot] {
+            Good::Food => 0.0,
+            _ => self.config.consumption.food_per_day * self.market_price[Good::Food as usize],
+        };
+        self.daily_saving(usual).min(usual - food_cost as Money).max(0)
+    }
+
+    /// Не нашёл бы ничего подходящего, даже обойдя весь рынок. Телефоны проверяем, только пока никто не
+    /// распродался: иначе пропущенный поиск изменил бы то, что увидят следующие.
+    fn is_hopeless(&self, good: Good, bot: usize, usual: Money, pace: Money, fair: &Fair) -> bool {
+        self.is_judged_by_quality(good)
+            // Свою вещь мастер ценит не по той цене, которую просит с других.
+            && !self.has_goods(good, bot)
+            && (good != Good::Phones || fair.is_fresh(good))
+            && !self.may_find(good, &self.shopper(good, bot, usual, pace), fair)
+    }
+
+    /// Построить или починить дом. Голодному не до него.
+    fn home_wish(&self, bot: usize, fair: &mut Fair) -> Wish {
+        let good = Good::Housing;
+        let market_price = self.market_price[good as usize];
+        fair.offers_mut(good).clear();
+        if self.is_hungry(bot) || !self.may_find(good, &Shopper::plain(bot), fair) {
+            return Wish::plain(good, 0, market_price, 0.0, 0.0);
+        }
+        let mut rng = self.rng(bot, Purpose::HousingOffers);
+        let price = self.find_offers(good, bot, fair, &mut rng);
+        let shopper = Shopper::plain(bot);
+        let qty = self.worth_taking(good, &shopper, 1.0, price);
+        let value = if qty > 0 { self.benefit(good, bot) / price } else { 0.0 };
+        Wish { shopper: Some(shopper), ..Wish::plain(good, qty, price, value, market_price) }
+    }
+
+    /// С чем бот подходит к прилавку: сколько может отложить и на что уже копит.
+    fn shopper(&self, good: Good, bot: usize, usual: Money, pace: Money) -> Shopper {
+        let savings = &self.bots.need_savings[bot];
+        let is_goal = savings.goal == Some(good);
+        // В день пересмотра бот выбирает заново, без оглядки на старую цель.
+        let is_open = self.is_review_day(bot);
+        let saves = self.config.switches.saving && !good.is_service() && (is_goal || is_open);
+        let ahead = if saves { pace as f64 * self.config.market.max_saving_days } else { 0.0 };
+        let saved = if is_goal || is_open { savings.amount } else { 0 };
+        Shopper {
+            bot,
+            pace: pace as f64,
+            limit: (saved as f64 + ahead).max((usual + saved) as f64),
+            target: if is_goal && !is_open { savings.quality } else { 0.0 },
+        }
+    }
+
     /// Желание, в котором важно качество или стоит подумать о концерте.
     fn weighed_wish(
         &self,
@@ -127,18 +187,8 @@ impl World {
         fair: &mut Fair,
     ) -> Wish {
         let savings = &self.bots.need_savings[bot];
-        let is_goal = savings.goal == Some(good);
-        // В день пересмотра бот выбирает заново, без оглядки на старую цель.
-        let is_open = self.is_review_day(bot);
-        let saves = self.config.switches.saving && !good.is_service() && (is_goal || is_open);
-        let ahead = if saves { pace as f64 * self.config.market.max_saving_days } else { 0.0 };
-        let saved = if is_goal || is_open { savings.amount } else { 0 };
-        let shopper = Shopper {
-            bot,
-            pace: pace as f64,
-            limit: (saved as f64 + ahead).max((usual + saved) as f64),
-            target: if is_goal && !is_open { savings.quality } else { 0.0 },
-        };
+        let is_goal = savings.goal == Some(good) && !self.is_review_day(bot);
+        let shopper = self.shopper(good, bot, usual, pace);
         if good == Good::Shows {
             self.add_known_concerts(bot, fair);
         }
@@ -151,7 +201,7 @@ impl World {
         let (price, quality, own) = match choice {
             Some(choice) => (choice.price, choice.quality, choice.own),
             // Сегодня подходящего не видно, но копить бот не бросает.
-            None if is_goal && !is_open => (savings.price, savings.quality, false),
+            None if is_goal => (savings.price, savings.quality, false),
             None => return Wish::plain(good, 0, self.market_price[good as usize], 0.0, 0.0),
         };
         let benefit = if judged { self.benefit_of(good, bot, quality) } else { self.benefit(good, bot) };
@@ -169,6 +219,16 @@ impl World {
     /// Инструменты – вложение с отдельным бюджетом: бот докупает их, пока они окупаются за заданный срок,
     /// а потом собирает на машину, если она нужна.
     fn invest_in_tools(&mut self, bot: usize, fair: &mut Fair, rng: &mut Rng) -> Result<(), SimError> {
+        // Не нужны даже самые дешёвые: искать незачем. Для остальных покупателей это ничего не меняет.
+        if fair.is_fresh(Good::Tools)
+            && self.missing_for_machine(bot) == 0
+            && self.whole_lots(Good::Tools, self.profitable_tools(bot, self.cheapest_tools(fair))) == 0
+        {
+            if self.is_review_day(bot) {
+                self.bots.tool_savings[bot] = Savings::default();
+            }
+            return Ok(());
+        }
         let budget = self.budget(bot, self.config.market.tools_share);
         let price = self.find_offers(Good::Tools, bot, fair, rng);
         let working = self.whole_lots(Good::Tools, self.profitable_tools(bot, price));
@@ -186,6 +246,11 @@ impl World {
             self.buy_machine_tools(bot, working, self.goods.own(Good::Tools, bot) - before)?;
         }
         Ok(())
+    }
+
+    /// Дешевле инструментов сегодня не увидит никто.
+    fn cheapest_tools(&self, fair: &Fair) -> f64 {
+        fair.cheapest(Good::Tools).min(self.market_price[Good::Tools as usize])
     }
 
     /// Откладывает на вещь, если она – цель, берёт своё, остальное покупает. Сначала тратится копилка.
@@ -209,7 +274,7 @@ impl World {
         }
         let saved = if is_goal { self.savings(good, bot).amount } else { 0 };
         let available = left - added + saved;
-        let (taken, taken_cost) = self.take_own(bot, &wish, available)?;
+        let (taken, taken_cost) = self.take_own(bot, &wish, available, fair)?;
         let (wanted, left) = (wish.qty - taken, available - taken_cost);
         let cost = taken_cost + self.buy(good, bot, wanted, left, fair, wish.shopper.as_ref())?;
         let from_savings = cost.min(saved);
@@ -219,7 +284,13 @@ impl World {
 
     /// Своя вещь тоже расходует бюджет, по рыночной цене: иначе портной одевался бы даром.
     /// Деньги при этом остаются у бота, а взятое считается доходом.
-    fn take_own(&mut self, bot: usize, wish: &Wish, budget: Money) -> Result<(Qty, Money), SimError> {
+    fn take_own(
+        &mut self,
+        bot: usize,
+        wish: &Wish,
+        budget: Money,
+        fair: &Fair,
+    ) -> Result<(Qty, Money), SimError> {
         let (good, mut wanted) = (wish.good, wish.qty);
         let Some(price) = wish.own_price else {
             return Ok((0, 0));
@@ -231,9 +302,10 @@ impl World {
         let qty = self.whole_lots(good, wanted.min(affordable).min(self.goods.shop(good, bot)));
         if qty > 0 {
             self.discard_old_phone(good, bot)?;
-            self.discard_old_clothes(good, bot, qty)?;
+            self.discard_old_things(good, bot, qty)?;
+            self.goods.hand_over(good, bot, bot, qty)?;
+            fair.note_sold_out(good, !self.has_goods(good, bot));
         }
-        self.goods.hand_over(good, bot, bot, qty)?;
         if good == self.bots.profession[bot] {
             self.bots.price_search[bot].record_own_use(qty);
             self.bots.taken_today[bot] += qty;
@@ -297,7 +369,7 @@ impl World {
     }
 
     /// Доля всех денег бота, но не больше того, что не отложено.
-    fn budget(&self, bot: usize, share: f64) -> Money {
+    pub(crate) fn budget(&self, bot: usize, share: f64) -> Money {
         let money = self.money(bot);
         let free = money - self.bots.need_savings[bot].amount - self.bots.tool_savings[bot].amount;
         ((money as f64 * share) as Money).min(free)
@@ -317,30 +389,36 @@ impl World {
     ///
     /// Инструмент окупается, если `прирост дневной выручки * payback >= цена`. Прирост выручки –
     /// производная выпуска по капиталу, отсюда предельный размер капитала.
-    fn profitable_tools(&self, bot: usize, tool_price: f64) -> Qty {
+    pub(crate) fn profitable_tools(&self, bot: usize, tool_price: f64) -> Qty {
         // Кто сегодня не работал, тому инструменты не окупятся ни по какой цене. Артисту они не нужны.
-        if self.bots.labor[bot] == 0.0 || self.bots.profession[bot].is_service() {
+        let labor = self.workload(bot);
+        if labor == 0.0 || !self.bots.profession[bot].uses_tools() {
             return 0;
         }
         let production = &self.config.production;
         let owned = self.goods.own(Good::Tools, bot);
         let exponent = production.capital_exponent;
-        let revenue_at_unit_capital = self.full_output(bot)
-            / pow(production.bare_hands + to_units(owned), exponent)
-            * pow(self.bots.labor[bot], production.labor_exponent)
+        let revenue_at_unit_capital = self.full_output(bot) / self.capital_factor(bot)
+            * pow(labor, production.labor_exponent)
             * self.health(bot)
             * self.making_price(bot);
-        let payback = self.config.market.tool_payback_days;
-        let capital = pow(exponent * revenue_at_unit_capital * payback / tool_price, 1.0 / (1.0 - exponent));
+        let gain = exponent * revenue_at_unit_capital * self.config.market.tool_payback_days / tool_price;
+        // Инструментов уже хватает: `gain < капитал^(1 - exponent)`. Точную степень тогда можно не считать.
+        let enough = (production.bare_hands + to_units(owned)) / self.capital_factor(bot);
+        if gain < enough * (1.0 - 1e-6) {
+            return 0;
+        }
+        let capital = pow(gain, 1.0 / (1.0 - exponent));
         (to_qty(capital - production.bare_hands) - owned).max(0)
     }
 }
 
-/// Билеты и телефоны не покупают вперёд еды, даже если они выгоднее. Одежда спорит с едой на равных, как и раньше.
+/// Билеты, телефоны, дом и мебель не покупают вперёд еды, даже если они выгоднее. Одежда спорит с едой на равных,
+/// как и раньше.
 fn put_food_before_pleasures(wishes: &mut [Wish]) {
     let position = |wanted: fn(Good) -> bool| wishes.iter().position(|wish| wanted(wish.good));
     let food = position(|good| good == Good::Food);
-    let pleasure = position(|good| matches!(good, Good::Shows | Good::Phones));
+    let pleasure = position(|good| !matches!(good, Good::Food | Good::Clothes | Good::Tools));
     if let (Some(food), Some(pleasure)) = (food, pleasure)
         && pleasure < food
     {
@@ -370,6 +448,8 @@ mod tests {
         config.initial_money.deviation = 0;
         config.market.daily_share = 0.01;
         config.market.saving_share = 0.5;
+        // Здесь речь об одежде и инструментах, дом и мебель проверяет `home.rs`.
+        (config.switches.housing, config.switches.furniture) = (false, false);
         let mut world = World::new(config).unwrap();
         world.goods = Goods::new(2, [0; Good::COUNT]);
         world.bots.profession = vec![Good::Clothes, Good::Food];

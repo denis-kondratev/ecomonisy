@@ -36,6 +36,8 @@ pub struct Stats {
     /// Мест в самом большом зале и зрителей в день у самого популярного артиста.
     pub largest_hall: f64,
     pub largest_audience: f64,
+    /// Дома и мебель пяти равных частей ботов по деньгам, от бедных к богатым. `None` – домов в мире нет.
+    pub homes: Option<[HomeStats; WEALTH_GROUPS]>,
     /// По порядку `Good::ALL`.
     pub goods: [GoodStats; Good::COUNT],
     /// От самых нерешительных к самым решительным.
@@ -44,6 +46,14 @@ pub struct Stats {
     pub ambition_groups: [TraitStats; TRAIT_GROUPS],
     /// От самых независтливых к самым завистливым.
     pub envy_groups: [TraitStats; TRAIT_GROUPS],
+}
+
+/// Как живёт часть ботов, в среднем на бота.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct HomeStats {
+    /// Размер дома в долях обычного.
+    pub size: f64,
+    pub furniture: f64,
 }
 
 /// Товар и профессия, которая его делает.
@@ -334,11 +344,27 @@ impl World {
                 .iter()
                 .max()
                 .map_or(0.0, |&most| total_units(i128::from(most)) / f64::from(self.month.days.max(1))),
+            homes: self.is_available(Good::Housing).then(|| self.homes()),
             goods,
             resolve_groups: self.trait_stats(&money, &self.bots.resolve, &self.month.resolve),
             ambition_groups: self.trait_stats(&money, &self.bots.ambition, &self.month.ambition),
             envy_groups: self.trait_stats(&money, &self.bots.envy, &self.month.envy),
         }
+    }
+
+    fn homes(&self) -> [HomeStats; WEALTH_GROUPS] {
+        let (mut homes, mut bots) = ([HomeStats::default(); WEALTH_GROUPS], [0.0; WEALTH_GROUPS]);
+        for (bot, fifth) in self.wealth_fifths().into_iter().enumerate() {
+            let home = &mut homes[usize::from(fifth)];
+            home.size += self.home_size(bot) / self.config.housing.usual_size;
+            home.furniture += to_units(self.goods.own(Good::Furniture, bot));
+            bots[usize::from(fifth)] += 1.0;
+        }
+        for (home, bots) in homes.iter_mut().zip(bots) {
+            home.size /= f64::max(bots, 1.0);
+            home.furniture /= f64::max(bots, 1.0);
+        }
+        homes
     }
 
     fn mean_of_workers(&self, good: Good, values: &[f64]) -> f64 {

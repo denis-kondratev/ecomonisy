@@ -18,7 +18,7 @@ use growth::SkillDiary;
 use quality::{QualityDiary, QualityYear};
 use rayon::prelude::*;
 use trend::{Trend, TrendDiary};
-use wealth::{GroupYear, WealthDiary};
+use wealth::{GroupYear, RichSellers, WealthDiary};
 
 /// Сколько раз замеряем скорость. Берём лучший результат: остальные портит загрузка компьютера.
 const SPEED_RUNS: u32 = 3;
@@ -56,7 +56,7 @@ struct Args {
     /// Куда записать, откуда деньги у богатейшей десятой части и на что она их тратит, за каждый год
     #[arg(long)]
     wealth_csv: Option<PathBuf>,
-    /// Проверить критерии готовности этапа 2в.1. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
+    /// Проверить критерии готовности этапа 2д.1. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
     #[arg(long)]
     check: bool,
 }
@@ -79,6 +79,8 @@ pub struct Run {
     pub lowest_price: [f64; Good::COUNT],
     /// Доходы и траты богатейшей десятой части и остальных по годам, если их просили.
     pub wealth_years: Vec<[GroupYear; wealth::GROUPS.len()]>,
+    /// Кому достаются траты богатейшей десятой части, по годам.
+    pub rich_sellers: Vec<RichSellers>,
     fingerprint: u64,
 }
 
@@ -291,6 +293,14 @@ fn main() -> Result<ExitCode, AnyError> {
         };
         let long: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(long).collect();
         criteria.extend(check::evaluate_money(&results, &long));
+        // И те же миры без домов и мебели.
+        let homeless = |seed| {
+            let mut config = WorldConfig { seed, ..config.clone() };
+            (config.switches.housing, config.switches.furniture) = (false, false);
+            run(config, days, Details::default())
+        };
+        let homeless: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(homeless).collect();
+        criteria.extend(check::evaluate_home(&results, &homeless));
         check::print(&criteria);
         let details = check::trend_details(&results, &calm).into_iter();
         for line in details
@@ -344,6 +354,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
             skill.record(&world);
         }
     }
+    let (wealth_years, rich_sellers) = wealth.map(|diary| (diary.years, diary.sellers)).unwrap_or_default();
     let bot_years = diary.map_or(Vec::new(), |diary| diary.years);
     Ok(Run {
         seed,
@@ -355,7 +366,8 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
         skill_gap: skill.finish(),
         quality_years: quality.finish(),
         lowest_price,
-        wealth_years: wealth.map_or(Vec::new(), |diary| diary.years),
+        wealth_years,
+        rich_sellers,
         fingerprint: world.fingerprint(),
     })
 }

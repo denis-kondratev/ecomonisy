@@ -21,6 +21,13 @@ pub(crate) struct Shopper {
     pub target: f64,
 }
 
+impl Shopper {
+    /// Когда нужна только ценность вещи, а не то, по карману ли она.
+    pub fn plain(bot: usize) -> Self {
+        Self { bot, pace: 0.0, limit: f64::INFINITY, target: 0.0 }
+    }
+}
+
 /// Что он выбрал.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Choice {
@@ -46,12 +53,13 @@ impl World {
         let (config, bot) = (&self.config.quality, shopper.bot);
         let money = self.money(bot) as f64;
         match good {
-            Good::Clothes => {
+            Good::Clothes | Good::Furniture => {
                 // Каждая следующая вещь в гардеробе нужна меньше предыдущей.
-                let full = to_units(self.goods.own(good, bot)) / self.config.consumption.wardrobe;
-                let want = self.config.needs.clothes.preference * (1.0 - full).max(0.0) * self.satiety(bot);
-                let to_empty_place = config.clothes_worth * money * want * Self::usefulness(quality);
-                match self.improvement_worth(bot, quality) {
+                let full = to_units(self.goods.own(good, bot)) / self.places(good, bot);
+                let (thing_worth, preference) = self.taste_for(good);
+                let want = preference * (1.0 - full).max(0.0) * self.satiety(bot);
+                let to_empty_place = thing_worth * money * want * Self::usefulness(quality);
+                match self.improvement_worth(good, bot, quality) {
                     // Место займёт вещь не хуже прежних, а сверх того весь гардероб станет лучше.
                     Some(better) => {
                         let own = Self::usefulness(self.goods.own_quality(good, bot));
@@ -68,34 +76,58 @@ impl World {
                 let patience = self.config.market.max_saving_days / self.config.phones.full_want;
                 shopper.pace * patience * self.phone_gain(bot, quality)
             }
+            Good::Housing => {
+                let housing = &self.config.housing;
+                let want = self.config.needs.housing.preference * self.satiety(bot);
+                housing.worth * money * want / self.home_size(bot).max(to_units(1))
+            }
             Good::Food | Good::Tools => 0.0,
         }
     }
 
-    /// Сколько стоит для бота замена одной вещи гардероба на лучшую. `None` – она не лучше или правило выключено.
+    /// Сколько таких вещей помещается у бота: в гардеробе или в доме.
+    pub(crate) fn places(&self, good: Good, bot: usize) -> f64 {
+        match good {
+            Good::Furniture => self.furniture_places(bot),
+            _ => self.config.consumption.wardrobe,
+        }
+    }
+
+    /// Сколько мест ещё пустует.
+    pub(crate) fn room_for(&self, good: Good, bot: usize) -> f64 {
+        (self.places(good, bot) - to_units(self.goods.own(good, bot))).max(0.0)
+    }
+
+    /// Какую долю денег бот отдаст за простую вещь на пустое место и насколько важна сама потребность.
+    fn taste_for(&self, good: Good) -> (f64, f64) {
+        let needs = &self.config.needs;
+        match good {
+            Good::Furniture => (self.config.furniture.worth, needs.comfort.preference),
+            _ => (self.config.quality.clothes_worth, needs.clothes.preference),
+        }
+    }
+
+    /// Сколько стоит для бота замена одной вещи гардероба или мебели на лучшую. `None` – она не лучше
+    /// или правило выключено.
     ///
     /// Польза гардероба из `n` вещей складывается из убывающей пользы каждой, `1 - n / wardrobe`, поэтому
     /// средняя вещь в нём стоит `1 - full / 2` от первой. Замена меняет только её качество.
-    fn improvement_worth(&self, bot: usize, quality: f64) -> Option<f64> {
-        let good = Good::Clothes;
+    fn improvement_worth(&self, good: Good, bot: usize, quality: f64) -> Option<f64> {
         let own = self.goods.own_quality(good, bot);
         if !self.config.switches.renewal || self.goods.own(good, bot) == 0 || quality <= own {
             return None;
         }
-        let full = (to_units(self.goods.own(good, bot)) / self.config.consumption.wardrobe).min(1.0);
-        let scale = self.config.quality.clothes_worth
-            * self.money(bot) as f64
-            * self.config.needs.clothes.preference
-            * self.satiety(bot);
+        let full = (to_units(self.goods.own(good, bot)) / self.places(good, bot)).min(1.0);
+        let (thing_worth, preference) = self.taste_for(good);
+        let scale = thing_worth * self.money(bot) as f64 * preference * self.satiety(bot);
         Some(scale * (1.0 - full / 2.0) * (Self::usefulness(quality) - Self::usefulness(own)))
     }
 
     /// Сколько вещей гардероба стоит сменить на такие: пока разница с оставшимися заметна и стоит своей цены.
     /// Выбрасывается вещь среднего качества: отдельных вещей модель не помнит.
-    fn worth_renewing(&self, bot: usize, quality: f64, price: f64) -> f64 {
-        let good = Good::Clothes;
+    fn worth_renewing(&self, good: Good, bot: usize, quality: f64, price: f64) -> f64 {
         let own = self.goods.own_quality(good, bot);
-        match self.improvement_worth(bot, quality) {
+        match self.improvement_worth(good, bot, quality) {
             Some(better) if quality >= self.config.quality.noticeable * own && better > price => {
                 let gap = Self::usefulness(quality) - Self::usefulness(own);
                 // До такого среднего качества гардероба следующая замена ещё окупается.
@@ -107,16 +139,20 @@ impl World {
         }
     }
 
-    /// Стоит ли заглянуть к портным, когда гардероб полон.
-    pub(crate) fn may_renew_clothes(&self) -> bool {
-        self.config.switches.renewal && self.is_judged_by_quality(Good::Clothes)
+    /// Стоит ли заглянуть к портным или столярам, когда всё место занято. Если дом обветшал и мебели больше,
+    /// чем мест, новой не покупают.
+    pub(crate) fn may_renew(&self, good: Good, bot: usize) -> bool {
+        good.is_collected()
+            && self.config.switches.renewal
+            && self.is_judged_by_quality(good)
+            && (good == Good::Clothes || self.goods.own(good, bot) <= to_qty(self.places(good, bot)))
     }
 
     /// Освобождает место для `qty` купленных вещей: из полного гардероба выбрасывается столько же старых.
-    pub(crate) fn discard_old_clothes(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), SimError> {
-        if good == Good::Clothes && self.may_renew_clothes() {
+    pub(crate) fn discard_old_things(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), SimError> {
+        if self.may_renew(good, bot) {
             let own = self.goods.own(good, bot);
-            let extra = own + qty - to_qty(self.config.consumption.wardrobe);
+            let extra = own + qty - to_qty(self.places(good, bot));
             self.goods.discard(good, bot, extra.clamp(0, own))?;
         }
         Ok(())
@@ -140,13 +176,12 @@ impl World {
             return 0;
         }
         match good {
-            Good::Clothes => {
-                let wardrobe = self.config.consumption.wardrobe;
-                let left = (wardrobe - to_units(self.goods.own(good, shopper.bot))).max(0.0);
-                match self.improvement_worth(shopper.bot, quality) {
+            Good::Clothes | Good::Furniture => {
+                let left = self.room_for(good, shopper.bot);
+                match self.improvement_worth(good, shopper.bot, quality) {
                     // Лучшей вещью стоит занять все пустые места, а потом менять и старые.
                     Some(better) if better >= price => {
-                        let renewed = self.worth_renewing(shopper.bot, quality, price);
+                        let renewed = self.worth_renewing(good, shopper.bot, quality, price);
                         (left + renewed) as Qty * UNIT
                     }
                     // Пустым местам остаётся оправдать только ту часть цены, которую не оправдало качество.
@@ -154,18 +189,27 @@ impl World {
                     None => (left * (1.0 - price / worth)).ceil() as Qty * UNIT,
                 }
             }
+            // Дом достраивают до размера, при котором следующая единица стоит ровно свою цену.
+            Good::Housing => {
+                let size = self.home_size(shopper.bot);
+                to_qty(size.max(to_units(1)) * worth / price - size)
+            }
             _ => UNIT,
         }
     }
 
     /// Кто копит на хорошую вещь, не разменивается на заметно худшую. Целый телефон и вещь из полного гардероба
-    /// меняют только на заметно лучшие.
-    fn is_better(&self, good: Good, shopper: &Shopper, quality: f64) -> bool {
+    /// меняют только на заметно лучшие. Мебель, для которой в обветшавшем доме уже нет места, не берут совсем.
+    pub(crate) fn is_better(&self, good: Good, shopper: &Shopper, quality: f64) -> bool {
         let noticeable = self.config.quality.noticeable;
         let has_phone = good == Good::Phones && self.goods.own(good, shopper.bot) >= UNIT;
-        let room = self.config.consumption.wardrobe - to_units(self.goods.own(good, shopper.bot));
-        let is_full = good == Good::Clothes && self.config.switches.renewal && room < 1.0;
-        quality * noticeable > shopper.target
+        let is_full = good.is_collected()
+            && self.config.switches.renewal
+            && self.places(good, shopper.bot) - to_units(self.goods.own(good, shopper.bot)) < 1.0;
+        let is_crowded = good == Good::Furniture
+            && self.goods.own(good, shopper.bot) > to_qty(self.places(good, shopper.bot));
+        !is_crowded
+            && quality * noticeable > shopper.target
             && (!(has_phone || is_full) || quality >= noticeable * self.goods.own_quality(good, shopper.bot))
     }
 
@@ -319,6 +363,9 @@ mod tests {
         let mut world = World::new(config).unwrap();
         world.day = 750;
         world.goods = Goods::new(3, basics(3 * UNIT, 0, 0));
+        // Обычный дом, чтобы было куда поставить мебель.
+        world.goods.produce(Good::Housing, BUYER, 360 * UNIT).unwrap();
+        world.goods.hand_over(Good::Housing, BUYER, BUYER, 360 * UNIT).unwrap();
         world.bots.profession = vec![Good::Food, good, good];
         for (seller, quality) in [(SIMPLE, 1.0), (FINE, 4.0)] {
             world.goods.produce_quality(good, seller, 50 * UNIT, quality).unwrap();
@@ -349,7 +396,13 @@ mod tests {
     /// Прямого правила «богатый берёт дорогое» нет: разница только в том, сколько значит для бота монета.
     #[test]
     fn poor_and_rich_choose_differently_at_the_same_counter() {
-        for (good, price) in [(Good::Clothes, 1000.0), (Good::Shows, 500.0), (Good::Phones, 10_000.0)] {
+        let goods = [
+            (Good::Clothes, 1000.0),
+            (Good::Shows, 500.0),
+            (Good::Phones, 10_000.0),
+            (Good::Furniture, 3000.0),
+        ];
+        for (good, price) in goods {
             let bought = |money| visit(&mut counter(good, money, price));
             let first = |money| {
                 (0..4 * i64::pow(10, 7)).step_by(money).find_map(|money| Some((money, bought(money)?)))
@@ -383,13 +436,20 @@ mod tests {
             let prices = world.bots.price.iter_mut().flatten().chain(&mut world.market_price);
             prices.for_each(|price| *price *= factor as f64);
             world.day += 1;
+            // Время строителей и места в залах к утру новые.
+            world.goods.start_day();
+            world.produce().unwrap();
             world.trade().unwrap();
-            let bought = world.purchases.iter().filter(|purchase| purchase.good.has_quality());
+            let chosen = |good: Good| good.has_quality() || good == Good::Housing;
+            let bought = world.purchases.iter().filter(|purchase| chosen(purchase.good));
             bought.map(|p| (p.good, p.buyer, p.seller, p.qty)).collect::<Vec<_>>()
         };
         // Сначала в тысячу раз, чтобы округление до монеты ничего не решало.
         let base = scaled(1000);
-        assert!(base.len() > 100, "{}", base.len());
+        for good in [Good::Clothes, Good::Shows, Good::Housing, Good::Furniture] {
+            let count = base.iter().filter(|purchase| purchase.0 == good).count();
+            assert!(count > 5, "{good:?}: {count}");
+        }
         assert_eq!(scaled(10_000), base);
     }
 
@@ -422,8 +482,8 @@ mod tests {
         world.goods = Goods::new(3, basics(3 * UNIT, 0, 0));
         world.goods.produce_quality(Good::Clothes, SIMPLE, 100 * UNIT, 1.0).unwrap();
         world.goods.hand_over(Good::Clothes, SIMPLE, BUYER, 100 * UNIT).unwrap();
-        let swap = world.improvement_worth(BUYER, 4.0).unwrap();
-        let renewed = |price: f64| world.worth_renewing(BUYER, 4.0, price);
+        let swap = world.improvement_worth(Good::Clothes, BUYER, 4.0).unwrap();
+        let renewed = |price: f64| world.worth_renewing(Good::Clothes, BUYER, 4.0, price);
         assert_eq!(renewed(swap), 0.0);
         assert!(renewed(swap * 0.9) > 0.0 && renewed(swap * 0.9) < renewed(swap * 0.5));
         // Почти даром – до тех пор, пока новое ещё заметно лучше: средний гардероб 4 / 1,5.

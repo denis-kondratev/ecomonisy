@@ -50,6 +50,9 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
         "quality",
         "show_every",
         "phone_quality",
+        "home",
+        "furniture",
+        "furniture_quality",
     ])?;
     for run in runs {
         for BotYear { year, bot, first_move, first_phone, view, income, output, start_money } in
@@ -77,6 +80,9 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
                 view.quality.to_string(),
                 view.show_every.to_string(),
                 view.phone_quality.to_string(),
+                view.home.to_string(),
+                view.furniture.to_string(),
+                view.furniture_quality.to_string(),
             ])?;
         }
     }
@@ -150,9 +156,10 @@ pub fn write_wealth_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) ->
     let mut writer = csv::Writer::from_path(path)?;
     writer.write_record(["seed", "year", "group", "name", "value"])?;
     for run in runs {
-        for (year, groups) in (1..).zip(&run.wealth_years) {
-            for (group, measures) in GROUPS.iter().zip(groups) {
-                for (name, value) in measures.named() {
+        for (year, (groups, sellers)) in (1..).zip(run.wealth_years.iter().zip(&run.rich_sellers)) {
+            let rows = GROUPS.iter().zip(groups).map(|(group, measures)| (group, measures.named()));
+            for (group, rows) in rows.chain([(&GROUPS[0], sellers.named())]) {
+                for (name, value) in rows {
                     writer.write_record([
                         &run.seed.to_string(),
                         &u32::to_string(&year),

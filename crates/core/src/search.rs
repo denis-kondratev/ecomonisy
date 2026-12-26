@@ -453,7 +453,7 @@ mod tests {
         let prices = |rule: PriceRule| {
             let mut world = world(15);
             world.config.pricing.rule = rule;
-            world.update_prices(&[None; Good::COUNT]);
+            world.update_prices(&[None; Good::COUNT]).unwrap();
             (0..world.bots.len()).filter(|&bot| world.price(Good::Clothes, bot) != PRICE).count()
         };
         assert_eq!(prices(PriceRule::Search), 0, "продажи обычные, а у остальных ещё не срок");

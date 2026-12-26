@@ -30,6 +30,8 @@ pub struct WorldConfig {
     pub reach: Reach,
     pub quality: Quality,
     pub concerts: Concerts,
+    pub housing: Housing,
+    pub furniture: Furniture,
 }
 
 /// Механики, которые можно отключить, чтобы проверить их вклад.
@@ -74,6 +76,12 @@ pub struct Switches {
     pub renewal: bool,
     /// Нужда в деньгах на еду не заставляет продавать дешевле, чем нужно, чтобы на неё заработать.
     pub need_floor: bool,
+    /// Остатки прошлой профессии не распродают дешевле, чем стоит оставить их себе или выбросить.
+    pub leftover_floor: bool,
+    /// Дома и профессия строителя.
+    pub housing: bool,
+    /// Мебель и профессия столяра. Без домов её негде держать.
+    pub furniture: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -91,6 +99,9 @@ pub struct InitialGoods {
     pub food: f64,
     pub clothes: f64,
     pub tools: f64,
+    /// Размер дома, в единицах работы строителя.
+    pub housing: f64,
+    pub furniture: f64,
 }
 
 impl InitialGoods {
@@ -100,6 +111,8 @@ impl InitialGoods {
             Good::Clothes => self.clothes,
             Good::Tools => self.tools,
             Good::Shows | Good::Phones => 0.0,
+            Good::Housing => self.housing,
+            Good::Furniture => self.furniture,
         }
     }
 }
@@ -139,6 +152,8 @@ pub struct PerGood<T> {
     pub tools: T,
     pub shows: T,
     pub phones: T,
+    pub housing: T,
+    pub furniture: T,
 }
 
 impl<T> PerGood<T> {
@@ -149,6 +164,8 @@ impl<T> PerGood<T> {
             Good::Tools => &self.tools,
             Good::Shows => &self.shows,
             Good::Phones => &self.phones,
+            Good::Housing => &self.housing,
+            Good::Furniture => &self.furniture,
         }
     }
 }
@@ -217,21 +234,41 @@ pub struct Needs {
     pub order: f64,
     pub food: NeedConfig,
     pub clothes: NeedConfig,
+    pub housing: Taste,
     pub connection: NeedConfig,
+    pub comfort: NeedConfig,
     pub pleasure: NeedConfig,
     pub status: NeedConfig,
 }
 
 impl Needs {
-    pub(crate) fn get(&self, need: Need) -> &NeedConfig {
+    /// `None` – жильё: оно закрыто настолько, насколько велик дом, и само по себе не убывает.
+    fn get(&self, need: Need) -> Option<&NeedConfig> {
         match need {
-            Need::Food => &self.food,
-            Need::Clothes => &self.clothes,
-            Need::Connection => &self.connection,
-            Need::Pleasure => &self.pleasure,
-            Need::Status => &self.status,
+            Need::Food => Some(&self.food),
+            Need::Clothes => Some(&self.clothes),
+            Need::Housing => None,
+            Need::Connection => Some(&self.connection),
+            Need::Comfort => Some(&self.comfort),
+            Need::Pleasure => Some(&self.pleasure),
+            Need::Status => Some(&self.status),
         }
     }
+
+    pub(crate) fn preference(&self, need: Need) -> f64 {
+        self.get(need).map_or(self.housing.preference, |need| need.preference)
+    }
+
+    pub(crate) fn decay(&self, need: Need) -> f64 {
+        self.get(need).map_or(0.0, |need| need.decay)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Taste {
+    /// Вес потребности при выборе между товарами.
+    pub preference: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -448,6 +485,30 @@ pub struct Concerts {
     pub max_days: u32,
 }
 
+/// Дом. Его размер – сколько в него вложено работы строителя.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Housing {
+    /// Обычный дом: такой закрывает потребность в жилье полностью.
+    pub usual_size: f64,
+    /// Доля дома, которая изнашивается за год.
+    pub yearly_wear: f64,
+    /// За ещё одну единицу работы бот отдаст `worth * деньги / размер дома`.
+    pub worth: f64,
+}
+
+/// Мебель. Остальные её правила – те же, что у одежды.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Furniture {
+    /// Мест в обычном доме. В доме вдвое больше их вдвое больше.
+    pub places: f64,
+    /// Сколько дней служит в среднем.
+    pub lifetime: f64,
+    /// Какую долю всех своих денег бот отдаст за простую вещь, если дом пуст.
+    pub worth: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError(String);
 
@@ -496,8 +557,11 @@ impl WorldConfig {
             check(&format!("goods.{key}.initial_share"), config.initial_share, 0.0, 1.0)?;
             check(&format!("goods.{key}.output"), config.output, TINY, MAX_UNITS)?;
             check(&format!("goods.{key}.initial_price"), config.initial_price, 1.0, MAX_PRICE)?;
-            if matches!(good, Good::Shows | Good::Phones) && !config.whole_units {
+            if matches!(good, Good::Shows | Good::Phones | Good::Furniture) && !config.whole_units {
                 return Err(ConfigError(format!("goods.{key}.whole_units: на части не делится")));
+            }
+            if good == Good::Housing && config.whole_units {
+                return Err(ConfigError(format!("goods.{key}.whole_units: дом строят любыми долями")));
             }
             if !config.inputs.is_empty() {
                 return Err(ConfigError(format!(
@@ -534,6 +598,7 @@ impl WorldConfig {
             ("food", &needs.food),
             ("clothes", &needs.clothes),
             ("connection", &needs.connection),
+            ("comfort", &needs.comfort),
             ("pleasure", &needs.pleasure),
             ("status", &needs.status),
         ] {
@@ -541,6 +606,8 @@ impl WorldConfig {
             check(&format!("needs.{name}.decay"), need.decay, 0.0, 1.0)?;
             check(&format!("needs.{name}.effect"), need.effect, 0.0, 1.0)?;
         }
+
+        check("needs.housing.preference", needs.housing.preference, 0.0, 100.0)?;
 
         check("social.near", self.social.near, 0, 1000)?;
         check("social.far", self.social.far, 0, 1000)?;
@@ -621,13 +688,26 @@ impl WorldConfig {
         check("quality.max", quality.max, 1.0, 1000.0)?;
         check("quality.novice", quality.novice, 1.0, quality.max)?;
         check("quality.noticeable", quality.noticeable, 1.0, 1000.0)?;
-        check("quality.clothes_worth", quality.clothes_worth, 0.0, 1000.0)?;
+        check("quality.clothes_worth", quality.clothes_worth, TINY, 1000.0)?;
         check("quality.show_worth", quality.show_worth, 0.0, 1000.0)?;
         check("quality.trial_days", quality.trial_days, 2, MAX_DAYS as u32)?;
         check("quality.settle_days", quality.settle_days, 0, quality.trial_days - 1)?;
         check("quality.step", quality.step, TINY, 10.0)?;
         check("quality.ambition_weight", quality.ambition_weight, 0.0, 1.0)?;
         check("concerts.max_days", self.concerts.max_days, 1, 30)?;
+        let housing = &self.housing;
+        check("housing.usual_size", housing.usual_size, 1.0, MAX_UNITS)?;
+        check("housing.yearly_wear", housing.yearly_wear, 0.0, 1.0)?;
+        check("housing.worth", housing.worth, 0.0, 1000.0)?;
+        let furniture = &self.furniture;
+        check("furniture.places", furniture.places, 1.0, MAX_UNITS)?;
+        check("furniture.lifetime", furniture.lifetime, 1.0, MAX_DAYS)?;
+        check("furniture.worth", furniture.worth, 0.0, 1000.0)?;
+        if self.switches.furniture && !self.switches.housing {
+            return Err(ConfigError(
+                "switches.furniture: без домов (switches.housing) мебель негде держать".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -654,7 +734,15 @@ pub(crate) fn default_config() -> WorldConfig {
     config.initial_money.mean /= 1000;
     config.initial_money.deviation /= 1000;
     let goods = &mut config.goods;
-    for good in [&mut goods.food, &mut goods.clothes, &mut goods.tools, &mut goods.shows, &mut goods.phones] {
+    for good in [
+        &mut goods.food,
+        &mut goods.clothes,
+        &mut goods.tools,
+        &mut goods.shows,
+        &mut goods.phones,
+        &mut goods.housing,
+        &mut goods.furniture,
+    ] {
         good.initial_price /= 1000.0;
     }
     config

@@ -70,12 +70,18 @@ pub fn base_prices(history: &[Stats], warmup: &[u32; Good::COUNT]) -> [f64; Good
 }
 
 /// Всё, что сделано за последний год, в постоянных ценах. Билеты не считаем: пустые места – не товар.
+/// У строителя считаем только проданную работу: время без заказа ничего не построило.
 pub fn output_value(history: &[Stats], prices: &[f64; Good::COUNT]) -> f64 {
     let last = history.last().map_or(0, |stats| stats.day);
     history
         .iter()
         .filter(|stats| stats.day + DAYS_PER_YEAR > last)
-        .flat_map(|stats| Good::ALL.map(|good| (good, stats.goods[good as usize].output)))
+        .flat_map(|stats| {
+            Good::ALL.map(|good| {
+                let made = &stats.goods[good as usize];
+                (good, if good == Good::Housing { made.sales } else { made.output })
+            })
+        })
         .filter(|&(good, _)| good != Good::Shows)
         .map(|(good, output)| output * prices[good as usize])
         .sum()
@@ -108,7 +114,7 @@ mod tests {
             .collect();
         let prices = base_prices(&history, &[DAYS_PER_YEAR; Good::COUNT]);
         assert_eq!(prices, [10.0; Good::COUNT]);
-        // 12 месяцев по единице каждого из четырёх товаров, без билетов.
-        assert_eq!(output_value(&history, &prices), 480.0);
+        // 12 месяцев по единице каждого из пяти товаров, без билетов и непроданного времени строителей.
+        assert_eq!(output_value(&history, &prices), 600.0);
     }
 }

@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use serde::{Deserialize, Serialize};
 
 use crate::bots::Bots;
@@ -30,10 +32,13 @@ pub struct World {
     pub(crate) own_uses: Vec<Purchase>,
     pub(crate) sales_today: [Sales; Good::COUNT],
     pub(crate) month: MonthTotals,
+    /// Инструменты бота и во сколько раз они увеличивают выпуск. Только чтобы не считать степень заново.
+    #[serde(skip)]
+    pub(crate) known_capital: Vec<Cell<(Qty, f64)>>,
 }
 
 /// Что видно об одном боте снаружи.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct BotView {
     pub profession: Good,
     pub resolve: f64,
@@ -59,6 +64,10 @@ pub struct BotView {
     pub show_every: u32,
     /// Качество работающего телефона, 0 – телефона нет.
     pub phone_quality: f64,
+    /// Размер дома в единицах работы строителя, мебель в штуках и её среднее качество, 0 – мебели нет.
+    pub home: f64,
+    pub furniture: f64,
+    pub furniture_quality: f64,
 }
 
 impl World {
@@ -75,7 +84,11 @@ impl World {
                 .expect("границы настроек исключают переполнение");
             accounts.push(account);
         }
-        let initial = Good::ALL.map(|good| to_qty(config.initial_goods.get(good)));
+        let initial = Good::ALL.map(|good| match good {
+            Good::Housing if !config.switches.housing => 0,
+            Good::Furniture if !config.switches.furniture => 0,
+            _ => to_qty(config.initial_goods.get(good)),
+        });
         let goods = Goods::new(accounts.len(), initial);
         let bots = Bots::new(&config, accounts);
         let market_price = Good::ALL.map(|good| config.goods.get(good).initial_price);
@@ -91,6 +104,7 @@ impl World {
             own_uses: Vec::new(),
             sales_today: Default::default(),
             month: MonthTotals::default(),
+            known_capital: Vec::new(),
         })
     }
 
@@ -98,6 +112,8 @@ impl World {
     pub fn step(&mut self) -> Result<(), SimError> {
         self.day += 1;
         self.goods.start_day();
+        self.known_capital.clear();
+        self.known_capital.resize(self.bots.len(), Cell::new((-1, 0.0)));
         self.start_month_if_needed();
         self.produce()?;
         self.own_uses.clear();
@@ -105,12 +121,13 @@ impl World {
         self.spread_news();
         self.consider_phones();
         self.trade()?;
+        self.finish_building()?;
         self.consume()?;
         self.update_incomes();
         let earnings = self.earnings();
-        self.update_prices(&earnings);
+        self.update_prices(&earnings)?;
         self.review_work();
-        self.close_shows()?;
+        self.close_services()?;
         self.practise();
         self.spread_fame();
         self.continue_training();
@@ -161,6 +178,7 @@ impl World {
 
     pub fn bot(&self, bot: usize) -> BotView {
         let bots = &self.bots;
+        let furniture = self.goods.own(Good::Furniture, bot);
         BotView {
             profession: bots.profession[bot],
             resolve: bots.resolve[bot],
@@ -183,6 +201,9 @@ impl World {
             quality: bots.quality[bot],
             show_every: bots.show_every[bot],
             phone_quality: if self.has_phone(bot) { bots.phone_quality[bot] } else { 0.0 },
+            home: self.home_size(bot),
+            furniture: to_units(furniture),
+            furniture_quality: if furniture > 0 { self.goods.own_quality(Good::Furniture, bot) } else { 0.0 },
         }
     }
 
@@ -205,6 +226,8 @@ impl World {
             Good::Food | Good::Clothes | Good::Tools => true,
             Good::Shows => self.config.switches.entertainment,
             Good::Phones => self.config.switches.phones && self.day >= self.config.phones.available_from,
+            Good::Housing => self.config.switches.housing,
+            Good::Furniture => self.config.switches.housing && self.config.switches.furniture,
         }
     }
 

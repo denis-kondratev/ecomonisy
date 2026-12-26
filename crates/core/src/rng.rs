@@ -31,6 +31,8 @@ pub enum Purpose {
     News = 20,
     WorkTrial = 21,
     Fans = 22,
+    HousingOffers = 23,
+    FurnitureOffers = 24,
 }
 
 #[derive(Clone, Debug)]

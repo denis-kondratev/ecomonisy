@@ -90,7 +90,15 @@ fn with_old_money(mut config: WorldConfig) -> WorldConfig {
     config.initial_money.mean /= 1000;
     config.initial_money.deviation /= 1000;
     let goods = &mut config.goods;
-    for good in [&mut goods.food, &mut goods.clothes, &mut goods.tools, &mut goods.shows, &mut goods.phones] {
+    for good in [
+        &mut goods.food,
+        &mut goods.clothes,
+        &mut goods.tools,
+        &mut goods.shows,
+        &mut goods.phones,
+        &mut goods.housing,
+        &mut goods.furniture,
+    ] {
         good.initial_price /= 1000.0;
     }
     config
@@ -107,7 +115,11 @@ fn stage_two_c_one_world_is_unchanged() {
 
 /// Настройки этапа 2в.1.
 fn stage_two_c_one() -> WorldConfig {
-    default_world().config().clone()
+    let mut config = default_world().config().clone();
+    config.switches.leftover_floor = false;
+    config.switches.housing = false;
+    config.switches.furniture = false;
+    config
 }
 
 /// Мир этапа 2в, шесть лет. Файл снят с ядра этапа 2в и больше не обновляется.
@@ -153,7 +165,10 @@ fn without_growth() -> WorldConfig {
 /// Файл снят с ядра этапа 2а и больше не обновляется.
 #[test]
 fn stage_two_a_world_is_unchanged() {
-    assert_eq!(history_hash(without_growth(), &BEFORE_HOMES, WITH_PHONES), include_str!("stage-2a.txt").trim());
+    assert_eq!(
+        history_hash(without_growth(), &BEFORE_HOMES, WITH_PHONES),
+        include_str!("stage-2a.txt").trim()
+    );
 }
 
 /// Мир этапа 1: выключенные новинки не должны менять в нём ни одной монеты и ни одного товара.
