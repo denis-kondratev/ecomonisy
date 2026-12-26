@@ -18,8 +18,9 @@ impl World {
             if self.is_training(bot) {
                 self.bots.training_left[bot] -= 1;
                 if !self.is_training(bot) {
-                    let good = self.bots.profession[bot] as usize;
-                    self.bots.price[good][bot] = self.market_price[good];
+                    let good = self.bots.profession[bot];
+                    let quality = self.goods.shop_quality(good, bot);
+                    self.bots.price[good as usize][bot] = self.fair_price(good, quality);
                 }
             }
         }
@@ -82,6 +83,7 @@ impl World {
         bots.price_search[bot] = PriceSearch::default();
         // Во время учёбы инструменты не нужны, а потом расчёт будет другим.
         bots.tool_savings[bot] = Savings::default();
+        self.forget_work(bot);
         self.record_career_change(bot);
         Ok(())
     }

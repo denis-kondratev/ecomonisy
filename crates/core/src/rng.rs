@@ -29,6 +29,8 @@ pub enum Purpose {
     FarFriends = 18,
     Novelty = 19,
     News = 20,
+    WorkTrial = 21,
+    Fans = 22,
 }
 
 #[derive(Clone, Debug)]

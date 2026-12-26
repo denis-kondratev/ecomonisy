@@ -16,14 +16,25 @@ impl World {
         if self.goods.own(Good::Phones, bot) < UNIT {
             return Ok(false);
         }
-        if !self.has_phone(bot) {
+        if !self.has_phone(bot) || self.bots.phone_replaced[bot] {
             self.bots.phone_left[bot] = self.phone_life(bot);
+            self.bots.phone_quality[bot] = self.goods.own_quality(Good::Phones, bot);
+            self.bots.phone_replaced[bot] = false;
         }
         self.bots.phone_left[bot] -= 1;
         if !self.has_phone(bot) {
             self.goods.wear(Good::Phones, bot, UNIT)?;
         }
         Ok(true)
+    }
+
+    /// Новый телефон покупают вместо старого, даже если тот ещё цел. До вечера знакомые помнят старый.
+    pub(crate) fn discard_old_phone(&mut self, good: Good, bot: usize) -> Result<(), SimError> {
+        if good == Good::Phones && self.goods.own(good, bot) >= UNIT {
+            self.goods.discard(good, bot, UNIT)?;
+            self.bots.phone_replaced[bot] = true;
+        }
+        Ok(())
     }
 
     /// Доля знакомых с работающим телефоном, по вчерашнему вечеру.
@@ -33,12 +44,25 @@ impl World {
         owners as f64 / friends.len().max(1) as f64
     }
 
-    /// Сколько статуса даёт телефон. Амбициозному – пока он редкость, завистливому – когда он у всех.
-    pub(crate) fn phone_status(&self, bot: usize) -> f64 {
+    /// Сколько статуса даёт телефон такого качества. Амбициозному – пока у знакомых нет такого же хорошего,
+    /// завистливому – когда он не хуже, чем у знакомых. Малую разницу в качестве не замечают.
+    pub(crate) fn phone_status(&self, bot: usize, quality: f64) -> f64 {
         let switches = &self.config.switches;
-        let share = self.phone_share(bot);
-        let stand_out = if switches.standing_out { self.bots.ambition[bot] * (1.0 - share) } else { 0.0 };
-        let keep_up = if switches.envy { self.bots.envy[bot] * share } else { 0.0 };
+        let noticeable = self.config.quality.noticeable;
+        let friends = &self.bots.friends[bot];
+        let (mut as_good, mut matched) = (0u32, 0u32);
+        for &friend in friends {
+            let friend = friend as usize;
+            if self.has_phone(friend) {
+                let theirs = self.bots.phone_quality[friend];
+                as_good += u32::from(theirs >= quality || theirs * noticeable > quality);
+                matched += u32::from(quality >= theirs || quality * noticeable > theirs);
+            }
+        }
+        let share = |count: u32| f64::from(count) / friends.len().max(1) as f64;
+        let stand_out =
+            if switches.standing_out { self.bots.ambition[bot] * (1.0 - share(as_good)) } else { 0.0 };
+        let keep_up = if switches.envy { self.bots.envy[bot] * share(matched) } else { 0.0 };
         stand_out + keep_up
     }
 
@@ -377,7 +401,7 @@ mod tests {
             world.config.switches.envy = false;
             world.bots.ambition[1] = ambition;
             world.bots.envy[1] = 1.0;
-            world.phone_status(1)
+            world.phone_status(1, 1.0)
         };
         assert_eq!(status(0, 0.8), 0.8);
         assert!(status(6, 0.8) < status(3, 0.8) && status(3, 0.8) < 0.8);
@@ -392,7 +416,7 @@ mod tests {
             world.config.switches.standing_out = false;
             world.bots.ambition[1] = 1.0;
             world.bots.envy[1] = envy;
-            world.phone_status(1)
+            world.phone_status(1, 1.0)
         };
         assert_eq!(status(0, 0.8), 0.0);
         assert!(status(6, 0.8) > status(3, 0.8) && status(3, 0.8) > 0.0);
@@ -535,5 +559,52 @@ mod tests {
         };
         assert_eq!(known_after_two_years(0), 0);
         assert!(known_after_two_years(1) > 900, "{}", known_after_two_years(1));
+    }
+
+    /// Мир, где у всех знакомых бота 1 телефоны качества `theirs`.
+    fn among_equals(theirs: f64) -> World {
+        let mut world = circle(100);
+        world.bots.phone_quality.fill(theirs);
+        (world.bots.ambition[1], world.bots.envy[1]) = (0.8, 0.6);
+        world
+    }
+
+    /// Выделиться можно и тогда, когда телефон есть у всех: нужен заметно лучший.
+    #[test]
+    fn better_phone_stands_out() {
+        let mut world = among_equals(2.0);
+        world.config.switches.envy = false;
+        let status = |quality| world.phone_status(1, quality);
+        assert_eq!([status(1.0), status(2.0), status(2.9)], [0.0; 3]);
+        assert_eq!([status(3.0), status(9.0)], [0.8; 2]);
+    }
+
+    /// Худший телефон не помогает не отстать, а лучший помогает не больше, чем такой же.
+    #[test]
+    fn worse_phone_does_not_keep_up() {
+        let mut world = among_equals(3.0);
+        world.config.switches.standing_out = false;
+        let status = |quality| world.phone_status(1, quality);
+        assert_eq!([status(1.0), status(2.0)], [0.0; 2]);
+        assert_eq!([status(2.1), status(3.0), status(9.0)], [0.6; 3]);
+    }
+
+    /// Телефон прежний, а знакомые купили лучшие: статус уходит, и новый телефон становится нужнее.
+    /// Каждая причина действует и сама по себе.
+    #[test]
+    fn friends_upgrades_make_the_old_phone_worse() {
+        let gain = |theirs: f64, standing_out: bool, envy: bool| {
+            let mut world = among_equals(theirs);
+            (world.config.switches.standing_out, world.config.switches.envy) = (standing_out, envy);
+            world.goods.produce(Good::Phones, 0, UNIT).unwrap();
+            world.goods.hand_over(Good::Phones, 0, 1, UNIT).unwrap();
+            world.bots.phone_left[1] = world.config.phones.lifetime as u32;
+            world.phone_gain(1, 4.0)
+        };
+        let utility = gain(1.0, false, false);
+        assert!(utility > 0.0 && (gain(4.0, false, false) - utility).abs() < 1e-12);
+        assert!(gain(4.0, false, true) > gain(1.0, false, true), "зависть");
+        assert!(gain(1.0, true, false) > utility, "желание выделиться");
+        assert!(gain(4.0, true, false) < gain(1.0, true, false), "среди таких же не выделиться");
     }
 }

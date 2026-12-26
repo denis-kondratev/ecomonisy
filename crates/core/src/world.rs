@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bots::Bots;
 use crate::goods::{to_qty, to_units};
-use crate::market::Sales;
+use crate::market::{Purchase, Sales};
 use crate::rng::{Purpose, Rng};
 use crate::stats::MonthTotals;
 use crate::{ConfigError, Good, Goods, Ledger, Money, SimError, WorldConfig};
@@ -20,6 +20,11 @@ pub struct World {
     pub(crate) bots: Bots,
     /// Последняя средняя цена единицы каждого товара.
     pub(crate) market_price: [f64; Good::COUNT],
+    /// Среднее качество, к которому относится эта цена.
+    pub(crate) market_quality: [f64; Good::COUNT],
+    /// Сегодняшние покупки. На завтра не влияют, поэтому в отпечаток не входят.
+    #[serde(skip)]
+    pub(crate) purchases: Vec<Purchase>,
     pub(crate) sales_today: [Sales; Good::COUNT],
     pub(crate) month: MonthTotals,
 }
@@ -46,6 +51,11 @@ pub struct BotView {
     pub reach: f64,
     /// Сколько раз бот менял профессию.
     pub career_changes: u32,
+    /// Какого качества вещи бот делает и раз в сколько дней выступает, если он артист.
+    pub quality: f64,
+    pub show_every: u32,
+    /// Качество работающего телефона, 0 – телефона нет.
+    pub phone_quality: f64,
 }
 
 impl World {
@@ -73,6 +83,8 @@ impl World {
             goods,
             bots,
             market_price,
+            market_quality: [1.0; Good::COUNT],
+            purchases: Vec::new(),
             sales_today: Default::default(),
             month: MonthTotals::default(),
         })
@@ -92,6 +104,7 @@ impl World {
         self.update_incomes();
         let earnings = self.earnings();
         self.update_prices(&earnings);
+        self.review_work();
         self.close_shows()?;
         self.practise();
         self.spread_fame();
@@ -122,6 +135,11 @@ impl World {
         self.market_price[good as usize]
     }
 
+    /// Что сегодня купили у других ботов.
+    pub fn purchases(&self) -> &[Purchase] {
+        &self.purchases
+    }
+
     pub fn bot(&self, bot: usize) -> BotView {
         let bots = &self.bots;
         BotView {
@@ -143,6 +161,9 @@ impl World {
             machines: self.machines(bot),
             reach: bots.reach[bot],
             career_changes: bots.career_changes[bot],
+            quality: bots.quality[bot],
+            show_every: bots.show_every[bot],
+            phone_quality: if self.has_phone(bot) { bots.phone_quality[bot] } else { 0.0 },
         }
     }
 

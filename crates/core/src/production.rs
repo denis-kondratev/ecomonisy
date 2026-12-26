@@ -1,6 +1,6 @@
 //! Выпуск ремесленников и износ инструментов (раздел 5 описания).
 
-use crate::goods::{to_qty, to_units};
+use crate::goods::{Qty, to_qty, to_units};
 use crate::math::pow;
 use crate::{Good, SimError, World};
 
@@ -8,21 +8,22 @@ impl World {
     /// Каждый бот работает по своей профессии. Товар поступает на продажу.
     pub(crate) fn produce(&mut self) -> Result<(), SimError> {
         for bot in 0..self.bots.len() {
-            let labor = self.labor(bot);
+            let full_output = self.full_output(bot);
+            let labor = self.labor(bot, full_output);
             self.bots.labor[bot] = labor;
             self.bots.income_today[bot] = -self.wear_cost(bot, labor);
             (self.bots.made_today[bot], self.bots.taken_today[bot]) = (0, 0);
             if labor == 0.0 {
                 continue;
             }
-            let output =
-                self.full_output(bot) * self.health(bot) * pow(labor, self.config.production.labor_exponent);
+            let output = full_output * self.health(bot) * pow(labor, self.config.production.labor_exponent);
             let profession = self.bots.profession[bot];
+            let output = if profession.is_service() { self.rehearse(bot, output) } else { output };
             let done =
                 if profession == Good::Phones { self.phone_progress(bot, output) } else { to_qty(output) };
             // Считаем до износа: после него на починку последней машины может уже не хватить.
             let repair = to_qty(self.daily_repair(bot) * labor);
-            self.goods.produce(profession, bot, done)?;
+            self.stock_up(profession, bot, done)?;
             self.bots.made_today[bot] = done;
             if self.config.switches.tool_wear && !self.bots.profession[bot].is_service() {
                 let tools = self.goods.own(Good::Tools, bot);
@@ -36,9 +37,67 @@ impl World {
         Ok(())
     }
 
-    /// Выпуск сытого бота за полный рабочий день, в единицах товара. У артиста – мест в зале.
+    /// Кладёт сделанное на полку. Цена идёт за качеством: если вещь лучше, на неё ушло больше труда.
+    fn stock_up(&mut self, good: Good, bot: usize, done: Qty) -> Result<(), SimError> {
+        if done == 0 || !self.is_judged_by_quality(good) {
+            return Ok(self.goods.produce(good, bot, done)?);
+        }
+        let before = self.goods.shop_quality(good, bot);
+        self.goods.produce_quality(good, bot, done, self.bots.quality[bot])?;
+        self.bots.price[good as usize][bot] *= self.goods.shop_quality(good, bot) / before;
+        Ok(())
+    }
+
+    /// Артист копит работу до дня выступления. Возвращает места на сегодня.
+    fn rehearse(&mut self, bot: usize, output: f64) -> f64 {
+        let (ready, days) = (self.bots.rehearsed[bot], self.bots.rehearsal_days[bot] + 1);
+        if days < self.bots.show_every[bot] {
+            (self.bots.rehearsed[bot], self.bots.rehearsal_days[bot]) = (ready + output, days);
+            return 0.0;
+        }
+        (self.bots.rehearsed[bot], self.bots.rehearsal_days[bot]) = (0.0, 0);
+        if days == 1 { output } else { (ready + output).min(self.largest_audience(bot)) }
+    }
+
+    /// Больше зрителей артисту не собрать: об остальных он не известен.
+    fn largest_audience(&self, artist: usize) -> f64 {
+        let everyone = self.bots.len() as f64;
+        match (self.config.switches.reach, self.config.switches.concerts) {
+            (false, _) => f64::INFINITY,
+            (true, false) => everyone,
+            (true, true) => self.bots.reach[artist].min(everyone),
+        }
+    }
+
+    /// Мест на одном выступлении.
+    pub(crate) fn hall(&self, artist: usize) -> f64 {
+        self.full_output(artist) * f64::from(self.bots.show_every[artist])
+    }
+
+    /// Сколько дней до следующего выступления, 0 – оно сегодня. Считается после работы.
+    pub(crate) fn days_to_show(&self, artist: usize) -> u32 {
+        match self.bots.rehearsal_days[artist] {
+            0 => 0,
+            days => self.bots.show_every[artist].saturating_sub(days),
+        }
+    }
+
+    /// Сколько стоила бы сегодня вещь того качества, которое бот делает сейчас: на полке может лежать другое.
+    pub(crate) fn making_price(&self, bot: usize) -> f64 {
+        let good = self.bots.profession[bot];
+        self.price(good, bot) * self.bots.quality[bot] / self.goods.shop_quality(good, bot)
+    }
+
+    /// Выпуск сытого бота за полный рабочий день, в единицах товара. У артиста – мест в зале, а если он
+    /// выступает не каждый день, то в среднем за день. Вещь вдвое лучше делают вдвое дольше.
     pub(crate) fn full_output(&self, bot: usize) -> f64 {
-        self.output_in(self.bots.profession[bot], bot)
+        let profession = self.bots.profession[bot];
+        let output = self.output_in(profession, bot) / self.bots.quality[bot];
+        if !profession.is_service() {
+            return output;
+        }
+        let days = f64::from(self.bots.show_every[bot]);
+        (output * days).min(self.largest_audience(bot)) / days
     }
 
     /// То же в любой профессии, с нынешними инструментами бота.
@@ -47,20 +106,22 @@ impl World {
         let base = self.config.goods.get(profession).output * self.strength(profession, bot);
         if profession.is_service() {
             // Инструменты не помогут обслужить больше людей за день, а зал не бывает больше мира.
-            return if self.config.switches.reach { base.min(self.bots.len() as f64) } else { base };
+            // С концертами работу сверх зала можно вложить в качество, поэтому её предел – в `full_output`.
+            let limited = self.config.switches.reach && !self.config.switches.concerts;
+            return if limited { base.min(self.bots.len() as f64) } else { base };
         }
         let capital = production.bare_hands + to_units(self.goods.own(Good::Tools, bot));
         base * pow(capital, production.capital_exponent)
     }
 
     /// Доля рабочего дня: чем полнее склад, тем она меньше. Ученик не производит ничего.
-    fn labor(&self, bot: usize) -> f64 {
+    fn labor(&self, bot: usize, full_output: f64) -> f64 {
         if self.is_training(bot) {
             return 0.0;
         }
         let profession = self.bots.profession[bot];
         let stock = self.goods.shop(profession, bot);
-        let usual_stock = self.config.production.max_stock_days * self.full_output(bot);
+        let usual_stock = self.config.production.max_stock_days * full_output;
         let (stock, max_stock) = match profession {
             // Недоделанный телефон – не запас, иначе мастер бросал бы работу на середине.
             Good::Phones => {
@@ -183,5 +244,99 @@ mod tests {
         assert_eq!([output_of(&world, 0), output_of(&world, 1)], [20 * UNIT, 10 * UNIT]);
         assert_eq!(world.goods.own(Good::Tools, 0), 10 * UNIT);
         assert_eq!(world.bots.income_today[0], 0.0);
+    }
+
+    /// Вещь вчетверо лучше делают вчетверо дольше и просят за неё вчетверо больше.
+    #[test]
+    fn better_things_take_more_work_and_cost_more() {
+        let made = |quality: f64, days: u32| {
+            let mut world = world_with_tools(8);
+            world.bots.profession.fill(Good::Clothes);
+            world.bots.quality.fill(quality);
+            for _ in 0..days {
+                world.produce().unwrap();
+            }
+            (output_of(&world, 0) as f64, world.price(Good::Clothes, 0), world)
+        };
+        let ((simple, price, _), (fine, fine_price, _)) = (made(1.0, 1), made(4.0, 1));
+        assert!((simple / fine - 4.0).abs() < 0.05, "{simple} {fine}");
+        assert!((fine_price / price - 4.0).abs() < 1e-9);
+
+        // Мастер поднял качество, а на полке ещё старое: цена идёт за средним качеством полки.
+        let (_, _, mut world) = made(1.0, 5);
+        world.bots.quality.fill(2.0);
+        world.produce().unwrap();
+        let shelf = world.goods.shop_quality(Good::Clothes, 0);
+        assert!(shelf > 1.0 && shelf < 1.5);
+        assert!((world.price(Good::Clothes, 0) / price - shelf).abs() < 1e-9);
+        assert!((world.making_price(0) / price - 2.0).abs() < 1e-9);
+    }
+
+    /// Артист с охватом 100 и талантом 1 выступает раз в `every` дней.
+    fn artist(every: u32, quality: f64) -> World {
+        let mut world = world_with_tools(0);
+        world.bots.profession.fill(Good::Food);
+        world.bots.profession[0] = Good::Shows;
+        world.bots.talent[Good::Shows as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize].fill(1.0);
+        world.bots.reach[0] = 100.0;
+        (world.bots.show_every[0], world.bots.quality[0]) = (every, quality);
+        world
+    }
+
+    #[test]
+    fn concert_gathers_several_days_of_work() {
+        let seats = |every: u32, quality: f64| {
+            let mut world = artist(every, quality);
+            (0..6)
+                .map(|_| {
+                    world.goods.start_day();
+                    world.produce().unwrap();
+                    let seats = output_of(&world, 0) / UNIT;
+                    assert_eq!(world.days_to_show(0) == 0, seats > 0);
+                    world.close_shows().unwrap();
+                    seats
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(seats(1, 5.0), [20; 6]);
+        assert_eq!(seats(3, 5.0), [0, 0, 60, 0, 0, 60]);
+        assert_eq!(seats(3, 1.0), [0, 0, 100, 0, 0, 100], "больше охвата не собрать");
+        assert_eq!((artist(3, 5.0).hall(0), artist(3, 1.0).hall(0)), (60.0, 100.0));
+    }
+
+    /// Один артист на весь мир, все хотят веселиться раз в неделю и могут платить: зал дорастает до всех ботов.
+    #[test]
+    fn concert_hall_grows_to_the_whole_world_when_demand_allows() {
+        let mut world = artist(7, 1.0);
+        world.day = 1;
+        world.config.switches.quality = false;
+        world.config.switches.career_change = false;
+        world.bots.reach[0] = world.config.reach.start;
+        world.bots.price[Good::Shows as usize].fill(10.0);
+        let (mut largest, mut hall) = (0, 0.0_f64);
+        for _ in 0..700 {
+            world.day += 1;
+            world.goods.start_day();
+            world.produce().unwrap();
+            world.trade().unwrap();
+            let sold = world.purchases.iter().filter(|purchase| purchase.good == Good::Shows).count();
+            largest = largest.max(sold);
+            for bot in 1..world.bots.len() {
+                let joy = &mut world.bots.satisfaction[Need::Pleasure as usize][bot];
+                *joy = (*joy - 0.1).max(0.0);
+                if world.goods.own(Good::Shows, bot) > 0 {
+                    *joy += 0.7;
+                }
+                let tickets = world.goods.own(Good::Shows, bot);
+                world.goods.consume(Good::Shows, bot, tickets).unwrap();
+            }
+            world.close_shows().unwrap();
+            world.spread_fame();
+            hall = hall.max(world.hall(0));
+        }
+        // Сам артист в зале не сидит, поэтому последнее место всегда пустует и зал то дорастает до мира, то нет.
+        assert_eq!(hall, 1000.0);
+        assert!(largest >= 950, "{largest}");
     }
 }

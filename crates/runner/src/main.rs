@@ -2,6 +2,7 @@
 
 mod check;
 mod growth;
+mod quality;
 mod table;
 mod trend;
 
@@ -13,6 +14,7 @@ use std::time::Instant;
 use clap::Parser;
 use economy_core::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Money, Stats, World, WorldConfig};
 use growth::SkillDiary;
+use quality::{QualityDiary, QualityYear};
 use rayon::prelude::*;
 use trend::{Trend, TrendDiary};
 
@@ -46,7 +48,10 @@ struct Args {
     /// Куда записать показатели моды на телефон, одна строка на seed
     #[arg(long)]
     trends_csv: Option<PathBuf>,
-    /// Проверить критерии готовности этапа 2б. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
+    /// Куда записать, кто что покупал и сколько мастеров это сделали, за каждый год
+    #[arg(long)]
+    quality_csv: Option<PathBuf>,
+    /// Проверить критерии готовности этапа 2в. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
     #[arg(long)]
     check: bool,
 }
@@ -63,6 +68,8 @@ pub struct Run {
     pub trend: Trend,
     /// На сколько больше неопытных зарабатывают опытные в той же профессии, в день. `None` – опыта в мире нет.
     pub skill_gap: Option<f64>,
+    /// Покупки по годам: что берут богатые и бедные.
+    pub quality_years: Vec<QualityYear>,
     fingerprint: u64,
 }
 
@@ -218,6 +225,10 @@ fn main() -> Result<ExitCode, AnyError> {
         table::write_trends_csv(path, results.iter().flatten())?;
         println!("Мода на телефон: {}", path.display());
     }
+    if let Some(path) = &args.quality_csv {
+        table::write_quality_csv(path, results.iter().flatten())?;
+        println!("Качество по годам: {}", path.display());
+    }
     if let Some(path) = &args.bots_csv {
         table::write_bots_csv(path, results.iter().flatten())?;
         println!("Боты по годам: {}", path.display());
@@ -245,9 +256,20 @@ fn main() -> Result<ExitCode, AnyError> {
         let mut criteria = check::evaluate(&results, single_run);
         criteria.extend(check::evaluate_trend(&results, &calm));
         criteria.extend(check::evaluate_growth(&results, &plain));
+        // И те же миры, где все вещи простые: с ними сравниваем оборот денег.
+        let simple = |seed| {
+            let mut config = WorldConfig { seed, ..config.clone() };
+            config.switches.quality = false;
+            run(config, days, false)
+        };
+        let simple: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(simple).collect();
+        criteria.extend(check::evaluate_quality(&results, &simple));
         check::print(&criteria);
         let details = check::trend_details(&results, &calm).into_iter();
-        for line in details.chain(check::growth_details(&results, &plain)) {
+        for line in details
+            .chain(check::growth_details(&results, &plain))
+            .chain(check::quality_details(&results, &simple))
+        {
             println!("дополнительно: {line}");
         }
         for warning in check::price_floor_warnings(results.iter().flatten()) {
@@ -272,10 +294,12 @@ fn run(config: WorldConfig, days: u32, with_bots: bool) -> Result<Run, String> {
     let mut diary = with_bots.then(|| BotDiary::new(&world));
     let mut trend = TrendDiary::new(&world);
     let mut skill = SkillDiary::new(days);
+    let mut quality = QualityDiary::default();
     for _ in 0..days {
         world.step().map_err(|e| format!("seed {seed}, день {}: {e}", world.day()))?;
         empty.record(world.day(), world.workers());
         trend.record(&world);
+        quality.record(&world);
         if let Some(diary) = &mut diary {
             diary.record(&world, &trend);
         }
@@ -293,6 +317,7 @@ fn run(config: WorldConfig, days: u32, with_bots: bool) -> Result<Run, String> {
         bot_years,
         trend: trend.finish(&world),
         skill_gap: skill.finish(),
+        quality_years: quality.finish(),
         fingerprint: world.fingerprint(),
     })
 }

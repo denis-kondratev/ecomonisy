@@ -181,6 +181,11 @@ impl World {
                 continue;
             }
             let profession = self.bots.profession[bot];
+            // Пока артист готовит концерт, судить не о чем. Концерт весит столько дней, сколько на него ушло.
+            if profession.is_service() && self.bots.rehearsal_days[bot] > 0 {
+                continue;
+            }
+            let days = if profession.is_service() { self.bots.show_every[bot] as usize } else { 1 };
             let config = &self.config.reach;
             // Полон ли зал, видно каждый вечер. Вещи берут штуками и неровно, о них судят в среднем за срок.
             let wanted = if profession.is_service() { self.is_sold_out(bot) } else { self.sells_well(bot) };
@@ -191,13 +196,15 @@ impl World {
                 1.0 - config.fade
             };
             let everyone = (self.bots.len() as f64).max(config.start);
-            self.bots.reach[bot] = (self.bots.reach[bot] * change).clamp(config.start, everyone);
+            self.bots.reach[bot] = (self.bots.reach[bot]
+                * std::iter::repeat_n(change, days).product::<f64>())
+            .clamp(config.start, everyone);
         }
     }
 
     /// Мест в самом большом зале.
     pub(crate) fn largest_hall(&self) -> f64 {
-        self.workers_of(Good::Shows).into_iter().map(|bot| self.full_output(bot)).fold(0.0, f64::max)
+        self.workers_of(Good::Shows).into_iter().map(|bot| self.hall(bot)).fold(0.0, f64::max)
     }
 }
 
@@ -577,5 +584,21 @@ mod tests {
         assert!(world.full_output(0) > 0.5, "телефон меньше чем за два дня");
         world.produce().unwrap();
         assert!(world.bots.labor[0] > 0.5);
+    }
+
+    /// Пока артист готовит концерт, его не забывают. Полный концерт весит столько дней, сколько на него ушло.
+    #[test]
+    fn concert_counts_for_all_its_days() {
+        let mut world = world();
+        world.bots.profession[0] = Good::Shows;
+        world.bots.reach[0] = 100.0;
+        (world.bots.show_every[0], world.bots.rehearsal_days[0]) = (5, 3);
+        world.spread_fame();
+        assert_eq!(world.bots.reach[0], 100.0);
+        world.bots.rehearsal_days[0] = 0;
+        (world.bots.made_today[0], world.bots.taken_today[0]) = (50 * UNIT, 50 * UNIT);
+        world.spread_fame();
+        let expected = (0..5).fold(100.0, |reach, _| reach * (1.0 + world.config.reach.growth));
+        assert!((world.bots.reach[0] - expected).abs() < 1e-9);
     }
 }

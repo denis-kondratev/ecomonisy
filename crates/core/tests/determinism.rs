@@ -61,14 +61,13 @@ fn matches_golden_fingerprint() {
     assert_eq!(actual, std::fs::read_to_string(path).unwrap().trim());
 }
 
-/// Отпечаток денег, профессий, складов и цен по указанным товарам за 30 месяцев. Новые поля мира он не видит,
+/// Отпечаток денег, профессий, складов и цен по указанным товарам за `months` месяцев. Новые поля мира он не видит,
 /// поэтому годится для сравнения с миром прошлых этапов.
-fn history_hash(config: WorldConfig, goods: &[Good]) -> String {
+fn history_hash(config: WorldConfig, goods: &[Good], months: u32) -> String {
     let mut world = World::new(config).unwrap();
     let mut hash = 0xCBF2_9CE4_8422_2325u64;
     let mut add = |value: u64| hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01B3);
-    // Третий год нужен, чтобы захватить и появление новинок.
-    for _ in 0..30 {
+    for _ in 0..months {
         live(&mut world, 30);
         for (bot, &money) in world.bot_money().iter().enumerate() {
             add(money as u64);
@@ -83,8 +82,27 @@ fn history_hash(config: WorldConfig, goods: &[Good]) -> String {
     format!("{hash:016x}")
 }
 
-fn without_growth() -> WorldConfig {
+/// Третий год нужен, чтобы захватить и появление новинок.
+const WITH_PHONES: u32 = 30;
+
+/// Настройки этапа 2б: без качества, концертов и исправления голода.
+fn stage_two_b() -> WorldConfig {
     let mut config = default_world().config().clone();
+    config.switches.stale_review = false;
+    config.switches.quality = false;
+    config.switches.concerts = false;
+    config
+}
+
+/// Мир этапа 2б. Шесть лет, чтобы захватить и первые поломки телефонов, и машины у многих мастеров.
+/// Файл снят с ядра этапа 2б и больше не обновляется.
+#[test]
+fn stage_two_b_world_is_unchanged() {
+    assert_eq!(history_hash(stage_two_b(), &Good::ALL, 72), include_str!("stage-2b.txt").trim());
+}
+
+fn without_growth() -> WorldConfig {
+    let mut config = stage_two_b();
     config.switches.skill = false;
     config.switches.machines = false;
     config.switches.reach = false;
@@ -95,7 +113,7 @@ fn without_growth() -> WorldConfig {
 /// Файл снят с ядра этапа 2а и больше не обновляется.
 #[test]
 fn stage_two_a_world_is_unchanged() {
-    assert_eq!(history_hash(without_growth(), &Good::ALL), include_str!("stage-2a.txt").trim());
+    assert_eq!(history_hash(without_growth(), &Good::ALL, WITH_PHONES), include_str!("stage-2a.txt").trim());
 }
 
 /// Мир этапа 1: выключенные новинки не должны менять в нём ни одной монеты и ни одного товара.
@@ -112,7 +130,7 @@ fn stage_one_world_is_unchanged() {
     config.switches.hunger_budget_for_food = false;
     config.switches.ruined_leave = false;
     config.switches.living_reserve = false;
-    let hash = history_hash(config, &[Good::Food, Good::Clothes, Good::Tools]);
+    let hash = history_hash(config, &[Good::Food, Good::Clothes, Good::Tools], WITH_PHONES);
     assert_eq!(hash, include_str!("stage-1.txt").trim());
 }
 

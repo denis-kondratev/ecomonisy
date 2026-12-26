@@ -28,6 +28,8 @@ pub struct WorldConfig {
     pub skill: Skill,
     pub machines: Machines,
     pub reach: Reach,
+    pub quality: Quality,
+    pub concerts: Concerts,
 }
 
 /// Механики, которые можно отключить, чтобы проверить их вклад.
@@ -62,6 +64,12 @@ pub struct Switches {
     pub machines: bool,
     /// Охват: известного продавца встречают чаще, а зал артиста растёт.
     pub reach: bool,
+    /// Залежавшийся товар дешевеет каждый срок, даже если для суда о цене продаж слишком мало.
+    pub stale_review: bool,
+    /// Простые и дорогие одежда, телефоны и выступления.
+    pub quality: bool,
+    /// Артист может выступать реже, но для большего зала.
+    pub concerts: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -405,6 +413,37 @@ pub struct Reach {
     pub fade: f64,
 }
 
+/// Качество вещей: от 1 у простой до `max`. Труд растёт вместе с ним, польза – как корень из него.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quality {
+    /// Лучшее, что умеет новичок и самый опытный мастер.
+    pub novice: f64,
+    pub max: f64,
+    /// Разницу между телефонами меньше чем во столько раз никто не замечает.
+    pub noticeable: f64,
+    /// Какую долю всех своих денег бот отдаст за простую вещь, если гардероб пуст.
+    pub clothes_worth: f64,
+    /// То же за простое выступление, если радости совсем нет.
+    pub show_worth: f64,
+    /// Сколько дней мастер пробует новое качество, а артист – ещё и новую частоту концертов.
+    pub trial_days: u32,
+    /// Первые дни пробы не считаются: распродаётся старое.
+    pub settle_days: u32,
+    /// На какую долю меняется качество за одну пробу.
+    pub step: f64,
+    /// Насколько чаще амбициозный пробует выше: шанс от `0,5 - вес / 2` до `0,5 + вес / 2`.
+    pub ambition_weight: f64,
+}
+
+/// Концерт: несколько дней работы артиста ради одного большого зала.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Concerts {
+    /// Реже чем раз в столько дней артист не выступает.
+    pub max_days: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError(String);
 
@@ -574,6 +613,17 @@ impl WorldConfig {
         check("reach.start", reach.start, 1.0, MAX_UNITS)?;
         check("reach.growth", reach.growth, 0.0, 1.0)?;
         check("reach.fade", reach.fade, 0.0, 1.0)?;
+        let quality = &self.quality;
+        check("quality.max", quality.max, 1.0, 1000.0)?;
+        check("quality.novice", quality.novice, 1.0, quality.max)?;
+        check("quality.noticeable", quality.noticeable, 1.0, 1000.0)?;
+        check("quality.clothes_worth", quality.clothes_worth, 0.0, 1000.0)?;
+        check("quality.show_worth", quality.show_worth, 0.0, 1000.0)?;
+        check("quality.trial_days", quality.trial_days, 2, MAX_DAYS as u32)?;
+        check("quality.settle_days", quality.settle_days, 0, quality.trial_days - 1)?;
+        check("quality.step", quality.step, TINY, 10.0)?;
+        check("quality.ambition_weight", quality.ambition_weight, 0.0, 1.0)?;
+        check("concerts.max_days", self.concerts.max_days, 1, 30)?;
         Ok(())
     }
 }

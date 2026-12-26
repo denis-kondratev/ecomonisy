@@ -6,6 +6,7 @@ use crate::needs::Need;
 use crate::rng::{Purpose, Rng};
 use crate::search::PriceSearch;
 use crate::social::acquaint;
+use crate::work_trial::WorkTrial;
 use crate::{AccountId, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, WorldConfig};
 
 /// Данные ботов лежат в отдельных массивах, индекс – номер бота.
@@ -73,6 +74,21 @@ pub(crate) struct Bots {
     pub phone_left: Vec<u32>,
     /// Сделанная часть телефона, которая меньше тысячной доли.
     pub phone_rest: Vec<f64>,
+    /// Качество телефона, каким его видят знакомые: по вчерашнему вечеру.
+    pub phone_quality: Vec<f64>,
+    /// Сегодня куплен новый телефон на смену целому.
+    pub phone_replaced: Vec<bool>,
+    /// Какого качества вещи бот делает сейчас.
+    pub quality: Vec<f64>,
+    /// Раз в сколько дней выступает артист.
+    pub show_every: Vec<u32>,
+    /// Сколько дней он уже готовит следующее выступление и сколько за них сделано в полных рабочих днях.
+    pub rehearsal_days: Vec<u32>,
+    pub rehearsed: Vec<f64>,
+    /// Радость сверх полной от хорошего концерта: сначала проходит она.
+    pub afterglow: Vec<f64>,
+    /// Проба качества или частоты выступлений.
+    pub work_trial: Vec<WorkTrial>,
     /// Копилка на вещь для себя.
     pub need_savings: Vec<Savings>,
     /// Копилка на инструменты.
@@ -116,6 +132,14 @@ impl Bots {
             career_changes: vec![0; count],
             phone_left: vec![0; count],
             phone_rest: vec![0.0; count],
+            phone_quality: vec![1.0; count],
+            phone_replaced: vec![false; count],
+            quality: vec![1.0; count],
+            show_every: vec![1; count],
+            rehearsal_days: vec![0; count],
+            rehearsed: vec![0.0; count],
+            afterglow: vec![0.0; count],
+            work_trial: vec![WorkTrial::default(); count],
             need_savings: vec![Savings::default(); count],
             tool_savings: vec![Savings::default(); count],
             accounts,

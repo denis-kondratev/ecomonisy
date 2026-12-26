@@ -1,11 +1,12 @@
 //! Критерии готовности: 1–7 из `docs/plans/stage-1.md`, 8–10 из `docs/plans/stage-2a.md`,
-//! 11–13 из `docs/plans/stage-2b.md`. Пороги меняются только вместе с планом.
+//! 11–13 из `docs/plans/stage-2b.md`, 14–16 из `docs/plans/stage-2c.md`. Пороги меняются только вместе с планом.
 
 use std::time::Duration;
 
-use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats};
+use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats, WEALTH_GROUPS};
 
 use crate::growth::{base_prices, output_value};
+use crate::quality::QualityYear;
 use crate::trend::{Leaders, Spread, Trend};
 use crate::{Run, WARMUP_DAYS};
 
@@ -24,6 +25,7 @@ const MAX_DRIFT: f64 = 1.40;
 const COIN: f64 = 100.0;
 const LARGE_HALL: f64 = 500.0;
 const MIN_LARGE_HALL_WORLDS: f64 = 0.5;
+const MIN_QUALITY_RATIO: f64 = 1.5;
 
 pub struct Criterion {
     name: &'static str,
@@ -221,6 +223,88 @@ pub fn evaluate_growth(results: &[Result<Run, String>], plain: &[Result<Run, Str
     ]
 }
 
+/// Критерии качества, все за последний год. `simple` – те же миры без качества.
+pub fn evaluate_quality(results: &[Result<Run, String>], simple: &[Result<Run, String>]) -> Vec<Criterion> {
+    let phones = |year: &QualityYear| year.of(Good::Phones).cloned();
+    let gap = Interval::of(last_years(results, |year| {
+        let bought = phones(year)?;
+        Some(bought.fifth_quality[WEALTH_GROUPS - 1]? - bought.fifth_quality[0]?)
+    }));
+    let turnover = Interval::of(turnover_gains(results, simple));
+    let ratio = Interval::of(last_years(results, |year| {
+        let bought = phones(year)?;
+        Some(bought.fine.quality / bought.simple.quality)
+    }));
+    vec![
+        Criterion {
+            name: "Богатые и бедные покупают разное: качество телефонов у богатой пятой части минус у бедной",
+            threshold: "интервал выше нуля".into(),
+            measured: show(gap, 2),
+            passed: is_positive(gap),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Деньги снова ходят: % денег, которые тратят за день, минус то же в мире без качества",
+            threshold: "интервал выше нуля".into(),
+            measured: show(turnover, 3),
+            passed: is_positive(turnover),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Мастера расходятся: лучшая десятая часть телефонов к простейшей, по качеству",
+            threshold: format!("среднее ≥ {MIN_QUALITY_RATIO}"),
+            measured: show(ratio, 2),
+            passed: ratio.is_some_and(|ratio| ratio.mean >= MIN_QUALITY_RATIO),
+            for_reference: false,
+        },
+    ]
+}
+
+/// Показатель последнего года в каждом мире. Не измерен хотя бы в одном – не измерен вовсе.
+fn last_years(runs: &[Result<Run, String>], value: impl Fn(&QualityYear) -> Option<f64>) -> Option<Vec<f64>> {
+    runs.iter().map(|run| value(run.as_ref().ok()?.quality_years.last()?)).collect()
+}
+
+/// В процентах всех денег за день.
+fn turnover_gains(results: &[Result<Run, String>], simple: &[Result<Run, String>]) -> Option<Vec<f64>> {
+    let turnover = |runs| last_years(runs, |year| Some(year.turnover * 100.0));
+    let pairs = turnover(results)?.into_iter().zip(turnover(simple)?);
+    Some(pairs.map(|(with, without)| with - without).collect())
+}
+
+/// Сколько тратят в обоих мирах и что покупают крайние пятые части.
+pub fn quality_details(results: &[Result<Run, String>], simple: &[Result<Run, String>]) -> Vec<String> {
+    let turnover = |runs| show(Interval::of(last_years(runs, |year| Some(year.turnover * 100.0))), 3);
+    let fifth = |fifth: usize| {
+        show(Interval::of(last_years(results, |year| year.of(Good::Phones)?.fifth_quality[fifth])), 2)
+    };
+    let worlds = results.iter().flatten();
+    let without_poor = worlds.filter(|run| {
+        run.quality_years.last().and_then(|year| year.of(Good::Phones)?.fifth_quality[0]).is_none()
+    });
+    // Без бедных покупателей сравнивать нечего, и критерий не измерен. Здесь – только миры, где они были.
+    let pairs = results.iter().flatten().filter_map(|run| {
+        let bought = run.quality_years.last()?.of(Good::Phones)?;
+        Some(bought.fifth_quality[WEALTH_GROUPS - 1]? - bought.fifth_quality[0]?)
+    });
+    vec![
+        format!(
+            "качество телефонов, богатая пятая часть минус бедная, где покупали обе: {}",
+            show(Interval::of(Some(pairs.collect())), 2)
+        ),
+        format!("тратят за день, % всех денег: {}, без качества: {}", turnover(results), turnover(simple)),
+        format!(
+            "качество телефонов у бедной пятой части: {}, у богатой: {}",
+            fifth(0),
+            fifth(WEALTH_GROUPS - 1)
+        ),
+        format!(
+            "миров, где бедная пятая часть за последний год не купила ни одного телефона: {}",
+            without_poor.count()
+        ),
+    ]
+}
+
 /// На какую долю больше сделано за последний год, чем в том же мире без развития. Цены у обоих миров одни.
 fn output_gains(results: &[Result<Run, String>], plain: &[Result<Run, String>]) -> Option<Vec<f64>> {
     let pairs = results.iter().zip(plain);
@@ -367,7 +451,7 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
 
 pub fn print(criteria: &[Criterion]) {
     println!(
-        "\nКритерии готовности этапа 2б. 1–7 – худшее значение по всем seed, 8–12 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
+        "\nКритерии готовности этапа 2в. 1–7 – худшее значение по всем seed, 8–12 и 14–16 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
     );
     for (number, criterion) in (1..).zip(criteria) {
         println!(
@@ -482,6 +566,7 @@ mod tests {
             bot_years: Vec::new(),
             trend: Trend::default(),
             skill_gap: Some(500.0),
+            quality_years: Vec::new(),
             fingerprint: 0,
         }
     }
@@ -668,6 +753,37 @@ mod tests {
         assert!(evaluate_growth(&broken, &plain).iter().all(|criterion| !criterion.passed));
     }
 
+    /// Мир, где в последний год бедные купили телефоны качества `poor`, богатые – `rich`, а крайние десятые
+    /// части отличаются в `ratio` раз.
+    fn market(poor: Option<f64>, rich: f64, ratio: f64, turnover: f64) -> Result<Run, String> {
+        let mut year = QualityYear { turnover, ..QualityYear::default() };
+        let phones = year.goods.entry("phones").or_default();
+        (phones.fifth_quality[0], phones.fifth_quality[WEALTH_GROUPS - 1]) = (poor, Some(rich));
+        (phones.simple.quality, phones.fine.quality) = (1.0, ratio);
+        Ok(Run { quality_years: vec![year], ..good_run() })
+    }
+
+    #[test]
+    fn quality_criteria_judge_each_measure_alone() {
+        let verdicts = |poor: Option<f64>, rich: f64, ratio: f64, turnover: f64| {
+            let small = |i: u32| f64::from(i) * 0.001;
+            let worlds: Vec<_> = (0..5)
+                .map(|i| market(poor, rich + small(i), ratio + small(i), turnover + small(i)))
+                .collect();
+            let simple: Vec<_> = (0..5).map(|_| market(None, 1.0, 1.0, 0.02)).collect();
+            evaluate_quality(&worlds, &simple).iter().map(|criterion| criterion.passed).collect::<Vec<_>>()
+        };
+        assert_eq!(verdicts(Some(1.0), 3.0, 1.5, 0.03), [true; 3]);
+        assert_eq!(verdicts(Some(3.0), 1.0, 1.5, 0.03), [false, true, true]);
+        assert_eq!(verdicts(Some(1.0), 3.0, 1.5, 0.01), [true, false, true]);
+        assert_eq!(verdicts(Some(1.0), 3.0, 1.4, 0.03), [true, true, false]);
+        assert_eq!(
+            verdicts(None, 3.0, 1.5, 0.03),
+            [false, true, true],
+            "бедные ничего не купили – не измерить"
+        );
+    }
+
     #[test]
     fn only_the_tenth_criterion_is_for_reference() {
         let worlds = [Ok(good_run()), Ok(good_run())];
@@ -675,8 +791,9 @@ mod tests {
         let mut criteria = evaluate(&worlds, Duration::from_secs(4));
         criteria.extend(evaluate_trend(&worlds, &calm));
         criteria.extend(evaluate_growth(&worlds, &worlds));
+        criteria.extend(evaluate_quality(&worlds, &worlds));
         let marks: Vec<bool> = criteria.iter().map(|criterion| criterion.for_reference).collect();
-        assert_eq!(marks, (1..=13).map(|number| number == 10).collect::<Vec<_>>());
+        assert_eq!(marks, (1..=16).map(|number| number == 10).collect::<Vec<_>>());
     }
 
     #[test]

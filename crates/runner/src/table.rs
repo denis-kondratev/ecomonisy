@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use economy_core::{Good, PriceSpread, Stats, TRAIT_GROUPS};
+use economy_core::{Good, PriceSpread, QualityStats, Stats, TRAIT_GROUPS};
 
 use crate::{AnyError, BotYear, Run};
 
@@ -46,6 +46,9 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
         "machines",
         "reach",
         "career_changes",
+        "quality",
+        "show_every",
+        "phone_quality",
     ])?;
     for run in runs {
         for BotYear { year, bot, first_move, first_phone, view, income, output, start_money } in
@@ -70,6 +73,9 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
                 view.machines.to_string(),
                 view.reach.to_string(),
                 view.career_changes.to_string(),
+                view.quality.to_string(),
+                view.show_every.to_string(),
+                view.phone_quality.to_string(),
             ])?;
         }
     }
@@ -112,11 +118,34 @@ pub fn write_trends_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) ->
     Ok(())
 }
 
+/// Сводка по качеству за каждый год: строка на seed, год и показатель.
+pub fn write_quality_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result<(), AnyError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut writer = csv::Writer::from_path(path)?;
+    writer.write_record(["seed", "year", "name", "value"])?;
+    for run in runs {
+        for (year, measures) in (1..).zip(&run.quality_years) {
+            for (name, value) in measures.named() {
+                writer.write_record([
+                    run.seed.to_string(),
+                    u32::to_string(&year),
+                    name,
+                    value.to_string(),
+                ])?;
+            }
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
 fn optional(value: Option<impl ToString>) -> String {
     value.map_or(String::new(), |value| value.to_string())
 }
 
-const GOOD_COLUMNS: [&str; 12] = [
+const GOOD_COLUMNS: [&str; 17] = [
     "price",
     "asked_low",
     "asked_median",
@@ -129,6 +158,11 @@ const GOOD_COLUMNS: [&str; 12] = [
     "machines",
     "skill",
     "reach",
+    "quality",
+    "simple_quality",
+    "simple_price",
+    "fine_quality",
+    "fine_price",
 ];
 
 /// Показатели группы ботов с похожим характером.
@@ -158,6 +192,8 @@ fn header() -> Vec<String> {
         "phone_known",
         "largest_hall",
         "largest_audience",
+        "turnover",
+        "phones_replaced",
     ];
     let mut names = common.map(String::from).to_vec();
     for good in Good::ALL {
@@ -189,6 +225,8 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
         stats.phone_known.to_string(),
         stats.largest_hall.to_string(),
         stats.largest_audience.to_string(),
+        stats.turnover.to_string(),
+        stats.phones_replaced.to_string(),
     ];
     for good in &stats.goods {
         // Пустая ячейка – товара ещё нет или его пока никто не делает.
@@ -200,6 +238,10 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
             [good.workers, good.trainees, good.main_makers, good.machines].map(|value| value.to_string()),
         );
         values.extend([good.skill, good.reach].map(|value| value.to_string()));
+        let quality = |pick: fn(QualityStats) -> f64| optional(good.quality.map(pick));
+        values.push(quality(|q| q.mean));
+        values.extend([quality(|q| q.simple.quality), quality(|q| q.simple.price)]);
+        values.extend([quality(|q| q.fine.quality), quality(|q| q.fine.price)]);
     }
     for group in stats.resolve_groups.iter().chain(&stats.ambition_groups).chain(&stats.envy_groups) {
         let cells: [String; GROUP_COLUMNS.len()] = [

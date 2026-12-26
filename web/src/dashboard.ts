@@ -1,9 +1,11 @@
 import { MonthlyChart, type Series } from "./chart";
 import { create, section } from "./dom";
 import {
+  CLOTHES,
   GOODS,
   PHONES,
   type PriceSpread,
+  type QualityStats,
   SHOWS,
   type Stats,
   TRAINING,
@@ -11,7 +13,7 @@ import {
   type Trait,
   traineeCount,
 } from "./economy";
-import { compact, percent, twoDigits, whole } from "./format";
+import { compact, percent, smallPercent, twoDigits, whole } from "./format";
 import { MonthTable } from "./table";
 import { TraitComparison } from "./traits";
 
@@ -20,6 +22,10 @@ const NEUTRAL = "#d5dae0";
 const SMALL = 120;
 /** Группы от слабой черты к сильной: чем сильнее черта, тем светлее линия. */
 const GROUP_COLORS = ["#6b5310", "#977414", "#c39518", "#ecbf45", "#fff0c2"];
+
+/** Пятые части ботов по деньгам, от бедных к богатым. */
+const WEALTH_NAMES = ["Беднейшие", "Бедные", "Средние", "Богатые", "Богатейшие"];
+const WEALTH_COLORS = ["#2b5c4c", "#2f8468", "#37ae86", "#74d3ae", "#d3f7e6"];
 
 /** Все графики справа от мира. */
 export class Dashboard {
@@ -55,7 +61,8 @@ export class Dashboard {
       "Развитие мастеров",
       "Опыт растёт с работой и забывается без неё, 100% – втрое больше выпуска, чем у новичка. " +
         "Машины собирают из инструментов: комбайн, станок, линия. Зал артиста растёт, " +
-        "когда проданы все места, и сжимается, когда нет.",
+        "когда проданы все места, и сжимается, когда нет. Артист может выступать и не каждый день: тогда " +
+        "зрителей в день меньше, чем мест.",
     );
     const phones = add(
       "Мода на телефон",
@@ -65,6 +72,17 @@ export class Dashboard {
         "поэтому их линии скачут.",
     );
     phones.classList.add("wide");
+    const tiers = add(
+      "Простое и дорогое",
+      "Качество 1 – простая вещь, 4 – вдвое полезнее, но делать её вчетверо дольше. Дорогие – лучшая десятая " +
+        "часть проданного за месяц, простые – простейшая. Лучшее, на что способен новичок, – 2, самый " +
+        "опытный – 10. Что делать, каждый мастер ищет сам. Если продаж мало, линии скачут.",
+    );
+    const buyers = add(
+      "Кто что покупает",
+      "Среднее качество купленного за месяц. Все боты по деньгам поделены на пять равных частей, " +
+        "чем светлее линия, тем они богаче. Разрыв в линии – за месяц эта часть ничего не купила.",
+    );
     const prices = add(
       "Цены",
       "Средняя цена единицы товара за месяц, в монетах. У каждого товара своя шкала.",
@@ -135,6 +153,43 @@ export class Dashboard {
           return phoneShare === null || !group?.bots ? null : group.phoneOwners / group.bots;
         },
       }));
+    const qualityLine =
+      (good: number, pick: (stats: QualityStats) => number | null | undefined) =>
+      ({ goods }: Stats) => {
+        const quality = goods[good]?.quality;
+        return quality ? (pick(quality) ?? null) : null;
+      };
+    const tierChart = (good: number, key: "quality" | "price") => {
+      const { name, color } = GOODS[good] as (typeof GOODS)[number];
+      return new MonthlyChart(tiers, {
+        title: `${name}: ${key === "quality" ? "качество" : "цена, монет"}`,
+        series: [
+          { name: "дорогие", color, value: qualityLine(good, ({ fine }) => fine[key]) },
+          {
+            name: "простые",
+            color: NEUTRAL,
+            value: qualityLine(good, ({ simple }) => simple[key]),
+          },
+        ],
+        format: twoDigits,
+        axisFormat: compact,
+        height: SMALL,
+        minTop: key === "quality" ? 2 : 0,
+      });
+    };
+    const buyerChart = (good: number) =>
+      new MonthlyChart(buyers, {
+        title: GOODS[good]?.name ?? "",
+        series: WEALTH_NAMES.map((name, i) => ({
+          name,
+          color: WEALTH_COLORS[i] ?? NEUTRAL,
+          value: qualityLine(good, ({ fifths }) => fifths[i]),
+        })),
+        format: twoDigits,
+        axisFormat: compact,
+        height: SMALL,
+        minTop: 2,
+      });
     const share = (title: string, unit: string, minTop: number, value: Series["value"]) =>
       new MonthlyChart(people, {
         title,
@@ -232,6 +287,11 @@ export class Dashboard {
             minTop: 1,
           }),
       ),
+      ...[CLOTHES, PHONES, SHOWS].flatMap((good) => [
+        tierChart(good, "quality"),
+        tierChart(good, "price"),
+      ]),
+      ...[CLOTHES, PHONES, SHOWS].map(buyerChart),
       ...perGood(prices, "price", "монет"),
       ...spreads,
       ...perGood(output, "output", "единиц"),
@@ -243,6 +303,20 @@ export class Dashboard {
         axisFormat: compact,
         height: SMALL,
         minTop: 0.5,
+      }),
+      new MonthlyChart(people, {
+        title: "Сколько денег тратят за день",
+        series: [
+          {
+            name: "всех денег",
+            color: NEUTRAL,
+            value: ({ day, turnover }) => (day === 0 ? null : turnover),
+          },
+        ],
+        format: smallPercent,
+        axisFormat: smallPercent,
+        height: SMALL,
+        minTop: 0.001,
       }),
       share("Доля денег у богатых 10%", "всех денег", 0.5, ({ top10Share }) => top10Share),
     ];

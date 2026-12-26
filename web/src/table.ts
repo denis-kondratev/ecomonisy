@@ -1,6 +1,6 @@
 import { create } from "./dom";
-import { GOODS, SHOWS, type Stats, TRAINING, traineeCount } from "./economy";
-import { formatMonth, percent, twoDigits, whole } from "./format";
+import { CLOTHES, GOODS, PHONES, SHOWS, type Stats, TRAINING, traineeCount } from "./economy";
+import { formatMonth, percent, smallPercent, twoDigits, whole } from "./format";
 
 /** Телефонов в первые годы ещё нет, и ноль был бы неправдой. */
 const optional = (value: number | null | undefined, format: (value: number) => string) =>
@@ -39,6 +39,17 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
     title: `${good.name}: машин`,
     value: (stats: Stats) => whole(stats.goods[GOODS.indexOf(good)]?.machines ?? 0),
   })),
+  ...[CLOTHES, SHOWS, PHONES].map((good) => ({
+    title: `${GOODS[good]?.name}: качество простых и дорогих 10%`,
+    value: ({ goods }: Stats) => {
+      const quality = goods[good]?.quality;
+      return quality
+        ? `${twoDigits(quality.simple.quality)} – ${twoDigits(quality.fine.quality)}`
+        : "–";
+    },
+  })),
+  { title: "Сменили целый телефон", value: (stats) => whole(stats.phonesReplaced) },
+  { title: "Тратят за день", value: (stats) => smallPercent(stats.turnover) },
   { title: "Самый большой зал", value: (stats) => whole(stats.largestHall) },
   { title: TRAINING.name, value: (stats) => whole(traineeCount(stats)) },
   { title: "С телефоном", value: (stats) => optional(stats.phoneShare, percent) },

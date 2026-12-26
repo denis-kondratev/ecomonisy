@@ -22,6 +22,8 @@ pub(crate) struct PriceSearch {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Before {
     price: f64,
+    /// Качество товара, к которому относится цена.
+    quality: f64,
     daily_revenue: f64,
     sold: Qty,
 }
@@ -55,7 +57,9 @@ impl World {
                 search.wanted += wanted;
                 if self.is_price_review(bot, good) {
                     let rivals = self.rivals_price(bot, good, &sellers[good as usize]);
-                    let failed = self.failed_change(bot).map(|before| before.price);
+                    let failed = self
+                        .failed_change(bot)
+                        .map(|before| before.price * self.goods.shop_quality(good, bot) / before.quality);
                     let price = self.price(good, bot);
                     let wished = failed.unwrap_or_else(|| price * (1.0 + self.price_step(bot, rivals)));
                     changes.push((bot, good, self.allowed_price(bot, wished, earnings), failed.is_some()));
@@ -64,10 +68,12 @@ impl World {
         }
         for (bot, good, price, returned) in changes {
             let old = std::mem::replace(&mut self.bots.price[good as usize][bot], price);
+            let (quality, is_settling) = (self.goods.shop_quality(good, bot), self.is_settling(bot));
             let search = &mut self.bots.price_search[bot];
             // Возврат – не новая проба: следующий пересмотр начинается с чистого листа.
-            let before = (price != old && !returned).then(|| Before {
+            let before = (price != old && !returned && !is_settling).then(|| Before {
                 price: old,
+                quality,
                 daily_revenue: search.daily_revenue(),
                 sold: search.sold,
             });
@@ -86,11 +92,23 @@ impl World {
         let config = &self.config.pricing.search;
         let period = *config.review_days.get(good);
         let search = &self.bots.price_search[bot];
-        (self.day + self.bots.price_day[bot]).is_multiple_of(period)
+        // Артист с концертами смотрит на кассу в вечер концерта: в остальные дни продаж и не могло быть.
+        let is_time = if self.bots.show_every[bot] > 1 {
+            self.bots.rehearsal_days[bot] == 0
+        } else {
+            (self.day + self.bots.price_day[bot]).is_multiple_of(period)
+        };
+        is_time
             && search.days >= period
-            && (good == Good::Phones || self.has_enough_sales(bot))
+            && (good == Good::Phones || self.has_enough_sales(bot) || self.waits_in_vain(bot))
             // Если продавать было нечего, покупатели ничего о цене не сказали.
             && (search.sold > 0 || self.has_goods(good, bot))
+    }
+
+    /// Товар давно лежит без единой продажи: ждать, пока их наберётся достаточно для суда о цене, бессмысленно.
+    /// Без этого слабый мастер пересматривал цену раз в несколько месяцев и не успевал за дешевеющим рынком.
+    fn waits_in_vain(&self, bot: usize) -> bool {
+        self.config.switches.stale_review && self.lies_stale(self.bots.profession[bot], bot)
     }
 
     /// Хватает ли обычных продаж за срок, чтобы по их числу судить о цене.
@@ -106,12 +124,14 @@ impl World {
             && !(self.boost(Good::Phones, bot) > 1.0 && self.has_enough_sales(bot))
     }
 
-    /// Средняя цена нескольких случайных конкурентов. `None` – конкурентов нет.
+    /// Средняя цена нескольких случайных конкурентов. `None` – конкурентов нет. Чужая вещь другого качества
+    /// пересчитывается на своё: труд на неё растёт вместе с качеством.
     fn rivals_price(&self, bot: usize, good: Good, sellers: &[usize]) -> Option<f64> {
         let mut rng = self.rng(bot, Purpose::Rivals);
         let picks = (0..self.config.pricing.search.rivals).map(|_| sellers[rng.below(sellers.len())]);
-        let prices: Vec<f64> =
-            picks.filter(|&rival| rival != bot).map(|rival| self.price(good, rival)).collect();
+        let own = self.goods.shop_quality(good, bot);
+        let price = |rival| self.price(good, rival) * own / self.goods.shop_quality(good, rival);
+        let prices: Vec<f64> = picks.filter(|&rival| rival != bot).map(price).collect();
         (!prices.is_empty()).then(|| prices.iter().sum::<f64>() / prices.len() as f64)
     }
 
@@ -140,7 +160,7 @@ impl World {
         } else {
             let usual = search.wanted * config.usual_sales;
             let sold = to_units(search.sold);
-            (sold > usual + self.noise(usual), sold < usual - self.noise(usual))
+            (sold > usual + self.noise(usual), sold < usual - self.noise(usual) || self.waits_in_vain(bot))
         };
         let step = if hot {
             config.step + config.rivals_pull * gap.max(0.0)
@@ -314,6 +334,26 @@ mod tests {
         assert_eq!(slow.bots.price_search[0].days, PERIOD, "наблюдения не пропадают");
     }
 
+    /// Слабый мастер, у которого за срок и так не набралось бы продаж, не ждёт месяцами: залежалое дешевеет.
+    #[test]
+    fn stale_goods_get_cheaper_without_waiting_for_sales() {
+        let after = |rule: bool, unsold_days: u32| {
+            let mut world = world(0);
+            world.config.switches.stale_review = rule;
+            // Обычные продажи за срок – меньше десятой доли штуки.
+            world.bots.price_search[0].wanted = 0.0;
+            world.bots.talent[Good::Clothes as usize][0] = 0.3;
+            world.bots.unsold_days[Good::Clothes as usize][0] = unsold_days;
+            // Дохода не хватает: без правила такой мастер, если и пересмотрит цену, то поднимет её.
+            world.bots.income[0] = 0.0;
+            review(&mut world)
+        };
+        let stale = default_config().pricing.stale_days;
+        assert!(after(true, stale) < PRICE);
+        assert_eq!(after(true, stale - 1), PRICE, "ещё не залежалось");
+        assert_eq!(after(false, 10 * stale), PRICE);
+    }
+
     #[test]
     fn cost_floor_and_its_exceptions_stay() {
         let floor = |change: fn(&mut World)| {
@@ -338,6 +378,8 @@ mod tests {
         let mut config = mixed_config();
         config.switches.career_change = false;
         config.pricing.search.min_sales = 0.0;
+        // Проба качества начинает наблюдения заново, а с концертами срок другой.
+        (config.switches.quality, config.switches.concerts) = (false, false);
         let mut world = World::new(config).unwrap();
         let mut last = vec![0; world.bots.len()];
         let mut busiest = [0; Good::COUNT];
@@ -380,6 +422,7 @@ mod tests {
         let mut config = mixed_config();
         config.switches.career_change = false;
         config.pricing.search.min_sales = 1e6;
+        config.switches.stale_review = false;
         let mut world = World::new(config).unwrap();
         let (mut sold, mut revenue) = (0, 0);
         for _ in 0..20 {
@@ -487,5 +530,40 @@ mod tests {
         assert_eq!(price_after(0, 1, month - 1), PRICE, "только что доделал");
         assert_eq!(price_after(1, 1, 3), PRICE);
         assert_eq!(price_after(0, 0, 0), PRICE, "продавать было нечего");
+    }
+
+    /// Между концертами продаж нет, и это не повод снижать цену. Судят в вечер концерта.
+    #[test]
+    fn concert_price_is_reviewed_after_the_concert() {
+        let mut world = artist(140);
+        (world.bots.show_every[0], world.bots.rehearsal_days[0]) = (5, 2);
+        world.goods.produce(Good::Shows, 0, UNIT).unwrap();
+        world.search_prices(&[None; Good::COUNT]);
+        assert_eq!(world.price(Good::Shows, 0), PRICE);
+        world.bots.rehearsal_days[0] = 0;
+        world.search_prices(&[None; Good::COUNT]);
+        assert!(world.price(Good::Shows, 0) > PRICE);
+    }
+
+    /// Конкурент делает вещи втрое лучше и просит втрое больше – значит, просит столько же.
+    #[test]
+    fn rivals_are_compared_by_price_for_quality() {
+        let mut world = world(5);
+        for rival in 1..world.bots.len() {
+            world.goods.produce_quality(Good::Clothes, rival, 1_000_000 * UNIT, 3.0).unwrap();
+            world.bots.price[Good::Clothes as usize][rival] = 3.0 * PRICE;
+        }
+        assert!((review(&mut world) - price_after(5)).abs() < 0.01);
+    }
+
+    /// Качество сменилось во время наблюдений: вернуть надо не старую цену, а старую цену за качество.
+    #[test]
+    fn returned_price_follows_quality() {
+        let mut world = world(20);
+        review(&mut world);
+        report(&mut world, 12);
+        world.goods.lose(Good::Clothes, 0, 5 * UNIT).unwrap();
+        world.goods.produce_quality(Good::Clothes, 0, 5 * UNIT, 2.0).unwrap();
+        assert_eq!(review(&mut world), 2.0 * PRICE);
     }
 }

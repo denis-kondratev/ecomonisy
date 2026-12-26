@@ -23,3 +23,5 @@ export const twoDigits = formatter({ minimumFractionDigits: 2, maximumFractionDi
 export const percent = formatter({ style: "percent", maximumFractionDigits: 1 });
 /** Для осей: 30 000 → «30 тыс.». */
 export const compact = formatter({ notation: "compact", maximumFractionDigits: 1 });
+/** Для малых долей: 0,12% от 0,06% надо отличать. */
+export const smallPercent = formatter({ style: "percent", maximumFractionDigits: 2 });
