@@ -27,7 +27,7 @@ impl IdleGroup {
     fn named(&self) -> Vec<(String, f64)> {
         let share = |sum: f64| sum / self.money.max(1.0);
         let mut rows = vec![
-            ("idle_budget".to_string(), share(self.budget)),
+            ("idle_limit".to_string(), share(self.budget)),
             ("idle_spent".to_string(), share(self.spent)),
             ("idle_tools".to_string(), share(self.tools)),
         ];
@@ -99,7 +99,7 @@ mod tests {
             };
             let stops: f64 = SpendingStop::ALL.iter().map(|stop| value(stop.key())).sum();
             assert!((stops - 1.0).abs() < 1e-9, "{stops}");
-            assert!(value("budget") > 0.0 && value("budget") <= 0.02 + 1e-9);
+            assert!(value("limit") > 0.0 && value("limit") <= 0.02 + 1e-9);
         }
     }
 }
