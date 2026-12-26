@@ -23,13 +23,25 @@ impl Sales {
     }
 }
 
+/// Продавцы одного товара, которых ещё можно встретить.
+#[derive(Default)]
+struct Row {
+    sellers: Vec<usize>,
+    /// Те же продавцы с охватом. Пусто, если правило об охвате выключено.
+    crowd: Crowd,
+}
+
 /// Торговый день: кто продаёт и что видит текущий покупатель.
 pub(crate) struct Fair {
-    sellers: [Vec<usize>; Good::COUNT],
-    /// Те же продавцы с охватом. Пусто, если правило об охвате выключено.
-    crowds: [Crowd; Good::COUNT],
+    /// Все продавцы мира и отдельно – каждого села, где их много. Если расстояния выключены, сёл здесь нет.
+    world: [Row; Good::COUNT],
+    villages: Vec<[Row; Good::COUNT]>,
+    /// Утренние продавцы сёл: из этих списков никого не вычёркивают.
+    morning: Vec<[Vec<usize>; Good::COUNT]>,
     /// Предложения для текущего покупателя, от дешёвых к дорогим.
     offers: [Vec<usize>; Good::COUNT],
+    /// Предложения с выгодой от каждого. Место для расчёта, чтобы не заводить его заново у каждого прилавка.
+    pub ranked: Vec<(usize, f64)>,
     /// Цены предложений в том порядке, в котором они встретились.
     prices: Vec<f64>,
     met: Vec<usize>,
@@ -38,6 +50,8 @@ pub(crate) struct Fair {
     searches: u32,
     /// Лучшее на рынке утром: цены по возрастанию и качество, которого дешевле не найти.
     best: [Vec<(f64, f64)>; Good::COUNT],
+    /// То же в каждом селе.
+    local_best: Vec<[Vec<(f64, f64)>; Good::COUNT]>,
     /// Сколько продавцов уже всё распродали, но ещё не вычеркнуты из очереди.
     sold_out: [Cell<u32>; Good::COUNT],
     /// Артисты, которые собирают концерты, и сколько дней до следующего. 0 – сегодня.
@@ -49,8 +63,24 @@ impl Fair {
         &mut self.offers[good as usize]
     }
 
+    /// Кто утром продавал товар в селе, даже если уже всё распродал.
+    pub fn sellers_in(&self, good: Good, village: usize) -> &[usize] {
+        self.morning.get(village).map_or(&[], |goods| &goods[good as usize])
+    }
+
+    /// Новый покупатель ещё никого не видел. Его самого считаем уже встреченным.
+    fn start_search(&mut self, buyer: usize) {
+        self.met.clear();
+        self.searches += 1;
+        self.seen[buyer] = self.searches;
+    }
+
     pub fn cheapest(&self, good: Good) -> f64 {
-        self.best[good as usize].first().map_or(f64::INFINITY, |&(price, _)| price)
+        lowest_price(&self.best[good as usize])
+    }
+
+    pub fn cheapest_in(&self, good: Good, village: usize) -> f64 {
+        self.local_best.get(village).map_or(f64::INFINITY, |goods| lowest_price(&goods[good as usize]))
     }
 
     /// После каждой продажи: осталось ли у продавца что продать.
@@ -65,6 +95,10 @@ impl Fair {
     }
 }
 
+fn lowest_price(best: &[(f64, f64)]) -> f64 {
+    best.first().map_or(f64::INFINITY, |&(price, _)| price)
+}
+
 /// Одна покупка у другого бота.
 #[derive(Clone, Copy, Debug)]
 pub struct Purchase {
@@ -76,25 +110,51 @@ pub struct Purchase {
     pub quality: f64,
     /// Пятая часть ботов по деньгам на начало месяца, к которой относится покупатель: 0 – беднейшие.
     pub fifth: u8,
+    /// Из какого села товар и куда он попал.
+    pub from: u8,
+    pub to: u8,
+    /// Какую часть дня заняла дорога. У нанятого – на каждый день работы.
+    pub road: f64,
 }
 
 impl World {
     pub(crate) fn trade(&mut self) -> Result<(), SimError> {
         self.sales_today = Default::default();
         self.purchases.clear();
+        self.resales.clear();
         self.bots.sold_today.iter_mut().for_each(|sold| sold.fill(false));
         let mut fair = self.open_fair();
+        self.plan_trips(&fair);
         for buyer in self.buyer_order() {
+            // В дороге ничего не купить.
+            if self.is_on_road(buyer) {
+                continue;
+            }
             let mut rng = self.rng(buyer, Purpose::Offers);
             self.go_shopping(buyer, &mut fair, &mut rng)?;
+            self.follow_route(buyer, &fair)?;
+        }
+        if self.config.switches.distance {
+            self.update_stalls();
         }
         for good in Good::ALL {
-            if let Some(price) = self.sales_today[good as usize].average_price() {
+            if let Some(price) = self.sold_price(good) {
                 self.market_price[good as usize] = price;
                 self.market_quality[good as usize] = self.sold_quality(good);
             }
         }
         Ok(())
+    }
+
+    /// Средняя цена проданного сегодня. Время мастера в дороге оплачено по той же цене, что и работа.
+    fn sold_price(&self, good: Good) -> Option<f64> {
+        let sales = self.sales_today[good as usize];
+        if !self.config.switches.distance || !good.is_hired() || sales.qty == 0 {
+            return sales.average_price();
+        }
+        let sold = self.purchases.iter().filter(|purchase| purchase.good == good);
+        let time: f64 = sold.map(|sold| to_units(sold.qty) * Self::with_road(good, sold.road)).sum();
+        Some(sales.revenue as f64 / time)
     }
 
     /// Среднее качество проданного сегодня.
@@ -113,7 +173,25 @@ impl World {
     pub(crate) fn open_fair(&self) -> Fair {
         let sellers = |good| (0..self.bots.len()).filter(|&bot| self.has_goods(good, bot)).collect();
         let sellers: [Vec<usize>; Good::COUNT] = Good::ALL.map(sellers);
-        let crowds = Good::ALL.map(|good| self.crowd(&sellers[good as usize]));
+        let mut morning: Vec<[Vec<usize>; Good::COUNT]> = Vec::new();
+        if self.config.switches.distance {
+            morning.resize(self.villages.count, Default::default());
+            for (good, sellers) in sellers.iter().enumerate() {
+                for &seller in sellers {
+                    morning[self.village(seller)][good].push(seller);
+                }
+            }
+        }
+        let best_of = |sellers: &[Vec<usize>; Good::COUNT]| {
+            Good::ALL.map(|good| self.best_offers(good, &sellers[good as usize]))
+        };
+        let local_best = morning.iter().map(best_of).collect();
+        let row = |sellers: &Vec<usize>| Row { crowd: self.crowd(sellers), sellers: sellers.clone() };
+        // Немногих соседей обходят без жребия, для них хватает утреннего списка.
+        let village_row = |sellers: &Vec<usize>| {
+            if self.are_few(sellers) { Row::default() } else { row(sellers) }
+        };
+        let villages = morning.iter().map(|goods| goods.each_ref().map(village_row)).collect();
         let concerts = if self.config.switches.concerts {
             let artists = self.workers_of(Good::Shows).into_iter();
             let rare = artists.filter(|&artist| self.bots.show_every[artist] > 1);
@@ -121,16 +199,18 @@ impl World {
         } else {
             Vec::new()
         };
-        let best = Good::ALL.map(|good| self.best_offers(good, &sellers[good as usize]));
         Fair {
-            sellers,
-            crowds,
+            world: sellers.each_ref().map(row),
+            villages,
+            morning,
             offers: Default::default(),
+            ranked: Vec::new(),
             prices: Vec::new(),
             met: Vec::new(),
             seen: vec![0; self.bots.len()],
             searches: 0,
-            best,
+            best: best_of(&sellers),
+            local_best,
             sold_out: Default::default(),
             concerts,
         }
@@ -138,7 +218,7 @@ impl World {
 
     fn best_offers(&self, good: Good, sellers: &[usize]) -> Vec<(f64, f64)> {
         // Где заранее не смотрят, хорошо ли искать, хватает самой низкой цены.
-        if matches!(good, Good::Food | Good::Clothes) {
+        if good == Good::Food || (good == Good::Clothes && !self.config.switches.distance) {
             return Vec::new();
         }
         let offers = sellers.iter().map(|&bot| (self.price(good, bot), self.goods.shop_quality(good, bot)));
@@ -155,11 +235,21 @@ impl World {
 
     /// Есть ли сегодня на всём рынке хоть одна вещь, которую боту стоит купить. Если нет, искать незачем.
     pub(crate) fn may_find(&self, good: Good, shopper: &Shopper, fair: &Fair) -> bool {
-        fair.best[good as usize].iter().take_while(|&&(price, _)| price <= shopper.limit).any(
-            |&(price, quality)| {
-                self.is_better(good, shopper, quality) && self.worth(good, shopper, quality) > price
-            },
-        )
+        let appetite = self.appetite(good, shopper);
+        // `raise` и `toll` – во сколько раз и на сколько чужое дороже из-за дороги.
+        let finds = |best: &[(f64, f64)], raise: f64, toll: f64| {
+            best.iter().take_while(|&&(price, _)| price * raise <= shopper.limit).any(|&(price, quality)| {
+                appetite.accepts(quality) && self.worth_of(&appetite, quality) > price * raise + toll
+            })
+        };
+        let best = &fair.best[good as usize];
+        if !self.config.switches.distance {
+            return finds(best, 1.0, 0.0);
+        }
+        let road = self.shortest_road();
+        finds(&fair.local_best[self.market_of(good, shopper.bot)][good as usize], 1.0, 0.0)
+            || (!self.buys_on_the_spot(shopper.bot)
+                && finds(best, Self::with_road(good, road), self.toll(good, shopper.bot, road)))
     }
 
     /// Каждый день новый порядок, иначе у первых по списку было бы постоянное преимущество.
@@ -176,47 +266,76 @@ impl World {
         self.bots.price[good as usize][seller]
     }
 
-    /// Есть ли у бота что продать. Начатая вещь не продаётся.
+    /// Есть ли у бота что продать. Начатая вещь не продаётся, а в дороге не продаётся ничего.
     pub(crate) fn has_goods(&self, good: Good, bot: usize) -> bool {
-        self.goods.shop(good, bot) >= self.lot(good)
+        self.goods.shop(good, bot) >= self.lot(good) && !self.is_on_road(bot)
     }
 
     /// Случайные продавцы, от дешёвых к дорогим. При равной цене порядок остаётся случайным.
     /// Продавцов с большим охватом покупатель встречает чаще.
     /// Возвращает лучшую цену, а без предложений или при своём товаре – рыночную.
     pub(crate) fn find_offers(&self, good: Good, buyer: usize, fair: &mut Fair, rng: &mut Rng) -> f64 {
-        let sellers = &mut fair.sellers[good as usize];
-        let crowd = &mut fair.crowds[good as usize];
-        let by_reach = self.config.switches.reach;
-        let limit = self.config.market.offers as usize;
-        let (prices, met, seen) = (&mut fair.prices, &mut fair.met, &mut fair.seen);
-        let (lot, stock, asked) = (self.lot(good), self.goods.shops(good), &self.bots.price[good as usize]);
-        met.clear();
-        prices.clear();
-        fair.searches += 1;
-        let search = fair.searches;
-        // Самого покупателя считаем уже встреченным.
-        seen[buyer] = search;
+        if self.config.switches.distance {
+            return self.find_offers_nearby(good, buyer, fair, rng);
+        }
+        let own = self.has_goods(good, buyer);
+        fair.start_search(buyer);
         // У еды и одежды случайность общая: число бросков за едой меняет, каких портных увидит бот.
         let may_stop_early = !matches!(good, Good::Food | Good::Clothes);
-        let own = usize::from(stock[buyer] >= lot);
-        let sold_out = &fair.sold_out[good as usize];
+        let (row, sold_out) = (&mut fair.world[good as usize], &fair.sold_out[good as usize]);
+        let gone = self.meet(
+            good,
+            row,
+            (&mut fair.met, &mut fair.seen),
+            fair.searches,
+            may_stop_early.then_some(own),
+            rng,
+        );
+        sold_out.set(sold_out.get() - gone);
+        let asked = &self.bots.price[good as usize];
+        fair.prices.clear();
+        fair.prices.extend(fair.met.iter().map(|&seller| asked[seller]));
+        let offers = &mut fair.offers[good as usize];
+        sort_by_price(&fair.met, &fair.prices, offers);
+        match offers.first() {
+            Some(&cheapest) if !own => asked[cheapest],
+            _ => self.market_price[good as usize],
+        }
+    }
+
+    /// Покупатель встречает случайных продавцов, пока не наберёт предложений. Распроданных вычёркивает
+    /// и возвращает, сколько их было. `own` – продаёт ли этот товар он сам; `None` – не останавливаться раньше
+    /// времени, даже если встретить больше некого.
+    fn meet(
+        &self,
+        good: Good,
+        row: &mut Row,
+        (met, seen): (&mut Vec<usize>, &mut [u32]),
+        search: u32,
+        own: Option<bool>,
+        rng: &mut Rng,
+    ) -> u32 {
+        let Row { sellers, crowd } = row;
+        let by_reach = self.config.switches.reach;
+        let limit = self.config.market.offers as usize;
+        let (lot, stock) = (self.lot(good), self.goods.shops(good));
         let mut present = if by_reach { crowd.present() } else { sellers.len() };
         let mut total = crowd.total();
+        let mut gone = 0;
         // Повторы, распроданные и сам покупатель расходуют попытки, поэтому берём их с запасом.
         for _ in 0..limit * 4 {
             let nobody = if by_reach { total == 0 } else { sellers.is_empty() };
             if nobody || met.len() == limit {
                 break;
             }
-            if may_stop_early && met.len() + own == present {
+            if own.is_some_and(|own| met.len() + usize::from(own) == present) {
                 // Больше встретить некого.
                 break;
             }
             let pick = if by_reach { crowd.pick(rng.below_u64(total)) } else { rng.below(sellers.len()) };
             let seller = sellers[pick];
             if stock[seller] < lot {
-                sold_out.set(sold_out.get() - 1);
+                gone += 1;
                 if by_reach {
                     crowd.remove(pick);
                     (present, total) = (crowd.present(), crowd.total());
@@ -226,16 +345,77 @@ impl World {
                 }
             } else if seen[seller] != search {
                 seen[seller] = search;
-                prices.push(asked[seller]);
                 met.push(seller);
             }
         }
-        let offers = &mut fair.offers[good as usize];
-        sort_by_price(met, prices, offers);
-        match offers.first() {
-            Some(&cheapest) if own == 0 => asked[cheapest],
-            _ => self.market_price[good as usize],
+        gone
+    }
+
+    fn are_few(&self, sellers: &[usize]) -> bool {
+        sellers.len() <= 2 * self.config.market.offers as usize
+    }
+
+    /// То же, когда продавцов немного: бросать жребий, пока не встретятся разные, было бы долго.
+    fn meet_neighbours(
+        &self,
+        good: Good,
+        sellers: &[usize],
+        met: &mut Vec<usize>,
+        buyer: usize,
+        rng: &mut Rng,
+    ) {
+        let (lot, stock) = (self.lot(good), self.goods.shops(good));
+        let limit = self.config.market.offers as usize;
+        met.extend(sellers.iter().copied().filter(|&seller| stock[seller] >= lot && seller != buyer));
+        let by_reach = self.config.switches.reach && met.len() > limit;
+        let reach = |bot: usize| if by_reach { self.bots.reach[bot].round() as u64 } else { 1 };
+        let mut total: u64 = met.iter().map(|&bot| reach(bot)).sum();
+        // Порядок тоже случайный: при равной цене первым берут того, кто встретился раньше.
+        for place in 0..limit.min(met.len()) {
+            let mut ticket = rng.below_u64(total);
+            let mut pick = place;
+            while ticket >= reach(met[pick]) {
+                ticket -= reach(met[pick]);
+                pick += 1;
+            }
+            met.swap(place, pick);
+            total -= reach(met[place]);
         }
+        met.truncate(limit);
+    }
+
+    /// То же, когда есть сёла: сначала покупатель спрашивает у своих, а если их меньше, чем он готов обойти,
+    /// добирает продавцов со всего мира. Сравнивает цены вместе с дорогой и возвращает лучшую из них.
+    fn find_offers_nearby(&self, good: Good, buyer: usize, fair: &mut Fair, rng: &mut Rng) -> f64 {
+        fair.start_search(buyer);
+        let i = good as usize;
+        let here = self.market_of(good, buyer);
+        let own = self.has_goods(good, buyer);
+        let Fair { world, villages, morning, met, seen, searches, .. } = fair;
+        let neighbours = &morning[here][i];
+        if self.are_few(neighbours) {
+            self.meet_neighbours(good, neighbours, met, buyer, rng);
+            met.iter().for_each(|&seller| seen[seller] = *searches);
+        } else {
+            self.meet(good, &mut villages[here][i], (met, seen), *searches, Some(own), rng);
+        }
+        let may_go = !self.buys_on_the_spot(buyer) && (good != Good::Food || self.lacks_food(buyer));
+        if met.len() < self.config.market.offers as usize && may_go {
+            let gone = self.meet(good, &mut world[i], (met, seen), *searches, Some(own), rng);
+            let sold_out = &fair.sold_out[i];
+            sold_out.set(sold_out.get() - gone);
+        }
+        // За едой ездят один раз и сразу за всей нужной.
+        let units = if good == Good::Food { to_units(self.wanted(good, buyer)).max(0.001) } else { 1.0 };
+        fair.prices.clear();
+        fair.prices.extend(fair.met.iter().map(|&seller| {
+            // Большинство продавцов – свои, дорогу к ним считать незачем.
+            let is_near = self.village(seller) == here;
+            if is_near { self.price(good, seller) } else { self.full_price(good, buyer, seller, units) }
+        }));
+        sort_by_price(&fair.met, &fair.prices, &mut fair.offers[i]);
+        let cheapest = fair.prices.iter().copied().fold(f64::INFINITY, f64::min);
+        if fair.met.is_empty() || own { self.local_price(good, buyer) } else { cheapest }
     }
 
     /// Покупает у самых дешёвых, пока хватает бюджета и товара. Возвращает потраченную сумму.
@@ -250,14 +430,25 @@ impl World {
         shopper: Option<&Shopper>,
     ) -> Result<Money, SimError> {
         let mut left = budget;
+        let mut was_far = false;
         for &seller in &fair.offers[good as usize] {
-            let price = self.price(good, seller);
+            let road = self.road(good, buyer, seller);
+            let price = self.price(good, seller) * Self::with_road(good, road);
+            let travels = road > 0.0 && !good.is_hired();
+            if travels && (was_far || !self.is_worth_the_road(good, buyer, seller, shopper)) {
+                continue;
+            }
             let affordable = (left as f64 * UNIT as f64 / price) as Qty;
             let quality = self.goods.shop_quality(good, seller);
             if let Some(shopper) = shopper {
                 wanted = wanted.min(self.worth_taking(good, shopper, quality, price));
             }
-            let qty = self.whole_lots(good, wanted.min(affordable).min(self.goods.shop(good, seller)));
+            let mut stock = self.goods.shop(good, seller);
+            if good.is_hired() && road > 0.0 {
+                // Часть своего времени мастер проведёт в дороге.
+                stock = (stock as f64 / Self::with_road(good, road)) as Qty;
+            }
+            let qty = self.whole_lots(good, wanted.min(affordable).min(stock));
             if qty == 0 {
                 if shopper.is_some() && wanted > 0 {
                     // Лучшее не по карману, но следующее может подойти.
@@ -271,22 +462,60 @@ impl World {
             self.discard_old_phone(good, buyer)?;
             self.discard_old_things(good, buyer, qty)?;
             self.goods.hand_over(good, seller, buyer, qty)?;
-            fair.note_sold_out(good, !self.has_goods(good, seller));
+            let mut taken = qty;
+            if travels {
+                was_far = true;
+                self.bots.road_owed[buyer] += road;
+            } else if road > 0.0 {
+                let on_road = ((qty as f64 * road).ceil() as Qty).min(self.goods.shop(good, seller));
+                self.goods.lose(good, seller, on_road)?;
+                taken += on_road;
+            }
+            self.note_sale(good, seller, taken, cost, fair);
             let fifth = self.month.fifth_of(buyer);
-            self.purchases.push(Purchase { good, buyer, seller, qty, cost, quality, fifth });
+            let (from, to) = (self.bots.village[seller], self.market_of(good, buyer) as u8);
+            self.purchases.push(Purchase { good, buyer, seller, qty, cost, quality, fifth, from, to, road });
             let sales = &mut self.sales_today[good as usize];
             sales.qty += i128::from(qty);
             sales.revenue += i128::from(cost);
-            self.bots.income_today[seller] += cost as f64;
-            self.bots.sold_today[good as usize][seller] = true;
-            if good == self.bots.profession[seller] {
-                self.bots.price_search[seller].record_sale(qty, cost);
-                self.bots.taken_today[seller] += qty;
-            }
             wanted -= qty;
             left -= cost;
         }
         Ok(budget - left)
+    }
+
+    /// Стоит ли ехать к этому продавцу: за едой – только когда дома её не хватит и на день, за остальным – если
+    /// уже первая вещь оправдает и цену, и дорогу.
+    fn is_worth_the_road(&self, good: Good, buyer: usize, seller: usize, shopper: Option<&Shopper>) -> bool {
+        if good == Good::Food {
+            return self.lacks_food(buyer);
+        }
+        let price = self.full_price(good, buyer, seller, 1.0);
+        match shopper {
+            Some(shopper) => {
+                self.worth_taking(good, shopper, self.goods.shop_quality(good, seller), price) > 0
+            }
+            None if good == Good::Tools => self.is_tool_worth(buyer, price),
+            None => true,
+        }
+    }
+
+    /// Не хватает еды и на день: тогда за ней стоит ехать.
+    fn lacks_food(&self, bot: usize) -> bool {
+        to_units(self.goods.own(Good::Food, bot)) < self.config.consumption.food_per_day
+    }
+
+    /// Что меняет продажа для продавца. У нанятого `taken` – всё его время, вместе с дорогой.
+    pub(crate) fn note_sale(&mut self, good: Good, seller: usize, taken: Qty, cost: Money, fair: &Fair) {
+        fair.note_sold_out(good, !self.has_goods(good, seller));
+        self.bots.income_today[seller] += cost as f64;
+        self.charge_cargo(good, seller, taken);
+        self.note_cargo_sale(good, seller, cost as f64);
+        self.bots.sold_today[good as usize][seller] = true;
+        if self.is_trade_of(good, seller) {
+            self.bots.price_search[seller].record_sale(taken, cost);
+            self.bots.taken_today[seller] += taken;
+        }
     }
 }
 

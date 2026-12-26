@@ -78,7 +78,8 @@ pub struct HomeStats {
 /// Товар и профессия, которая его делает.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct GoodStats {
-    /// Средняя цена проданной единицы, без продаж – последняя известная. `None` – товара в мире ещё нет.
+    /// Средняя цена проданной единицы, без продаж – последняя известная. `None` – товара в мире ещё нет, а у
+    /// торговли своей цены не бывает.
     pub price: Option<f64>,
     /// Цены, которые просят работники профессии в конец дня. `None` – никто не работает.
     pub asked: Option<PriceSpread>,
@@ -336,8 +337,10 @@ impl World {
             let i = good as usize;
             let sales = self.month.sales[i];
             GoodStats {
-                price: self.is_available(good).then(|| sales.average_price().unwrap_or(self.market_price[i])),
-                asked: self.asked_prices(good),
+                // У торговли своей цены нет.
+                price: (self.is_available(good) && good != Good::Trade)
+                    .then(|| sales.average_price().unwrap_or(self.market_price[i])),
+                asked: self.asked_prices(good).filter(|_| good != Good::Trade),
                 output: total_units(self.month.output[i]),
                 sales: total_units(sales.qty),
                 workers: workers[i],
@@ -667,6 +670,9 @@ mod tests {
             cost,
             quality,
             fifth,
+            from: 0,
+            to: 0,
+            road: 0.0,
         };
         let stats =
             QualityStats::of(&[sale(1, 900, 9.0, 4), sale(8, 1600, 2.0, 1), sale(1, 100, 1.0, 1)]).unwrap();

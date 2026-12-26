@@ -15,12 +15,16 @@ impl World {
     /// Заканчивается ещё один день учёбы. После последнего бот выходит на рынок с рыночной ценой.
     pub(crate) fn continue_training(&mut self) {
         for bot in 0..self.bots.len() {
-            if self.is_training(bot) {
+            // Вчерашний торговец доучивается, когда вернётся домой.
+            let is_last_day_away =
+                self.bots.training_left[bot] == 1 && self.village(bot) != self.home_village(bot);
+            if self.is_training(bot) && !is_last_day_away {
                 self.bots.training_left[bot] -= 1;
                 if !self.is_training(bot) {
                     let good = self.bots.profession[bot];
                     let quality = self.goods.shop_quality(good, bot);
-                    self.bots.price[good as usize][bot] = self.fair_price(good, quality);
+                    self.bots.price[good as usize][bot] =
+                        self.fair_price_in(good, self.village(bot), quality);
                 }
             }
         }
@@ -69,6 +73,9 @@ impl World {
             self.goods.hand_over(old, bot, bot, unfinished)?;
         }
         self.dismantle_machines(bot)?;
+        if old == Good::Trade {
+            self.give_up_trade(bot);
+        }
         let bots = &mut self.bots;
         bots.profession[bot] = profession;
         // Кто идёт делать телефоны, тот о них знает.
@@ -92,7 +99,7 @@ impl World {
         let best_income = earnings.iter().flatten().map(|e| e.income).fold(0.0, f64::max);
         // Если нигде ничего не зарабатывают, ориентир – стоимость дневной еды: пустая профессия
         // не должна остаться пустой навсегда.
-        let food_cost = self.config.consumption.food_per_day * self.market_price[Good::Food as usize];
+        let food_cost = self.daily_food_cost(bot);
         let empty = Earnings {
             income: best_income.max(food_cost) * self.config.career.empty_income_factor,
             // Тех, с кем сравнивать, нет, поэтому считаем их обычными новичками.
@@ -103,7 +110,10 @@ impl World {
             .filter(|&good| good != self.bots.profession[bot] && self.is_available(good))
             .filter(|&good| self.can_afford_to_start(bot, good))
             // Там, где никто не работает, новичок ждёт высокий доход.
-            .map(|good| (good, self.expected_income(bot, good, earnings[good as usize].unwrap_or(empty))))
+            .map(|good| {
+                let known = self.known_earnings(bot, good, earnings).unwrap_or(empty);
+                (good, self.expected_income(bot, good, known))
+            })
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .expect("профессий больше одной")
     }
@@ -117,7 +127,7 @@ impl World {
         let days = 1.0 / self.output_in(good, bot);
         let career = &self.config.career;
         let idle = days + f64::from(career.training_days);
-        days <= career.long_work_days || self.money(bot) as f64 >= idle * self.daily_food_cost()
+        days <= career.long_work_days || self.money(bot) as f64 >= idle * self.daily_food_cost(bot)
     }
 
     /// Вероятность перехода растёт с решимостью, выгодой, трудностями и нехваткой до желаемого дохода.
@@ -153,7 +163,7 @@ impl World {
 
     /// Насколько плохи дела, от 0 до 1: товар не продаётся или бот голодает.
     fn trouble(&self, bot: usize) -> f64 {
-        let good = self.bots.profession[bot];
+        let good = self.product(bot);
         let unsold = self.bots.unsold_days[good as usize][bot];
         let stale = f64::from(unsold) / f64::from(self.stale_days(good));
         stale.min(1.0).max(1.0 - self.satiety(bot))
@@ -189,7 +199,8 @@ mod tests {
     #[test]
     fn emptied_profession_refills() {
         for seed in 1..4 {
-            for lost in Good::ALL {
+            // Торговцам без сёл возить некуда.
+            for lost in Good::ALL.into_iter().filter(|&good| good != Good::Trade) {
                 let mut config = WorldConfig { seed, ..mixed_config() };
                 config.phones.available_from = 1;
                 let mut world = World::new(config).unwrap();
@@ -556,7 +567,7 @@ mod tests {
     fn long_work_needs_money_to_live_on() {
         let mut world = world(1);
         world.day = world.config.phones.available_from;
-        let food = world.daily_food_cost();
+        let food = world.daily_food_cost(0);
         let days = 1.0 / world.output_in(Good::Phones, 0) + f64::from(world.config.career.training_days);
         let mut can_start = |money: f64, good: Good| {
             let extra = world.money(0) - money as i64;

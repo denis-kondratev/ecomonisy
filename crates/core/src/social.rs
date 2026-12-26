@@ -17,9 +17,16 @@ fn map_position(bot: usize, population: usize) -> (usize, usize) {
     (bot % side, bot / side)
 }
 
-fn map_side(population: usize) -> usize {
+pub(crate) fn map_side(population: usize) -> usize {
     let side = population.isqrt();
     if side * side < population { side + 1 } else { side }
+}
+
+/// Село бота: карта делится на `per_side` полос вдоль и поперёк. Сёла идут по рядам, как и боты.
+pub(crate) fn map_village(bot: usize, population: usize, per_side: usize) -> usize {
+    let (column, row) = map_position(bot, population);
+    let side = map_side(population);
+    row * per_side / side * per_side + column * per_side / side
 }
 
 /// Квадрат расстояния на карте.

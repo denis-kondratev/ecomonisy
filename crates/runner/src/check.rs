@@ -722,6 +722,7 @@ mod tests {
             care_years: Vec::new(),
             crowding: None,
             idle_years: Vec::new(),
+            trade_years: Vec::new(),
             wealth_years: Vec::new(),
             rich_sellers: Vec::new(),
             fingerprint: 0,

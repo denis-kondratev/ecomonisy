@@ -65,6 +65,7 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
         "rested",
         "lost_days",
         "content",
+        "village",
     ])?;
     for run in runs {
         for bot_year in &run.bot_years {
@@ -107,6 +108,7 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
                 bot_year.rested.to_string(),
                 bot_year.lost_days.to_string(),
                 u8::from(bot_year.is_content).to_string(),
+                view.home_village.to_string(),
             ])?;
         }
     }
@@ -161,6 +163,29 @@ pub fn write_quality_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -
             let idle = run.idle_years.iter().filter(|(other, _)| *other == year);
             let idle = idle.flat_map(|(_, rows)| rows.iter().cloned());
             for (name, value) in measures.named().into_iter().chain(care.named()).chain(idle) {
+                writer.write_record([
+                    run.seed.to_string(),
+                    u32::to_string(&year),
+                    name,
+                    value.to_string(),
+                ])?;
+            }
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
+/// Сёла и торговцы: строка на seed, год и показатель.
+pub fn write_trade_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result<(), AnyError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut writer = csv::Writer::from_path(path)?;
+    writer.write_record(["seed", "year", "name", "value"])?;
+    for run in runs {
+        for (year, measures) in (1..).zip(&run.trade_years) {
+            for (name, value) in measures.named() {
                 writer.write_record([
                     run.seed.to_string(),
                     u32::to_string(&year),

@@ -26,6 +26,8 @@ pub mod rng;
 mod search;
 mod social;
 pub mod stats;
+mod traders;
+mod villages;
 mod work_trial;
 pub mod world;
 
@@ -42,4 +44,5 @@ pub use social::live_nearby;
 pub use stats::{
     GoodStats, HomeStats, PriceSpread, QualityStats, Stats, TRAIT_GROUPS, Tier, TraitStats, WEALTH_GROUPS,
 };
+pub use traders::{CartView, Trip};
 pub use world::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Recovery, World};

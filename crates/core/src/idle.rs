@@ -99,7 +99,11 @@ impl World {
         if !self.is_available(good) {
             Vec::new()
         } else if good.is_service() {
-            vec![Leftover { price: self.market_price(good), quality: 1.0, stock: self.goods.flows(good).lost }]
+            vec![Leftover {
+                price: self.market_price(good),
+                quality: 1.0,
+                stock: self.goods.flows(good).lost,
+            }]
         } else {
             let sellers = (0..self.bots.len()).filter(|&bot| self.has_goods(good, bot));
             let shelf = |bot| Leftover {
@@ -139,9 +143,9 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Goods, Purchase};
     use crate::config::default_config;
     use crate::goods::UNIT;
+    use crate::{Goods, Purchase};
 
     /// Один прилавок с простой одеждой и покупатель 0. Бюджет на день – 2000.
     fn world(price: f64) -> World {
@@ -163,7 +167,19 @@ mod tests {
         assert_eq!(world(300.0).spending_stops()[0], SpendingStop::NotMet);
         let mut spent = world(300.0);
         let (good, cost) = (Good::Clothes, 1500);
-        let bought = Purchase { good, buyer: 0, seller: 1, qty: UNIT, cost, quality: 1.0, fifth: 0 };
+        let (from, to) = (0, 0);
+        let bought = Purchase {
+            good,
+            buyer: 0,
+            seller: 1,
+            qty: UNIT,
+            cost,
+            quality: 1.0,
+            fifth: 0,
+            from,
+            to,
+            road: 0.0,
+        };
         spent.purchases.push(bought);
         assert_eq!(spent.spending_stops()[0], SpendingStop::Budget);
         assert_eq!(world(1e9).spending_stops()[0], SpendingStop::TooDear);

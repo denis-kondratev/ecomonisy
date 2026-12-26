@@ -77,8 +77,8 @@ impl World {
     /// Ограничений нет: голодать рядом с полным складом незачем. Свои вещи он берёт уже на рынке,
     /// из общего бюджета.
     pub(crate) fn take_own_food(&mut self) -> Result<(), SimError> {
-        let price = self.market_price[Good::Food as usize];
         for bot in 0..self.bots.len() {
+            let price = self.local_price(Good::Food, bot);
             let wanted = self.wanted(Good::Food, bot).min(self.goods.shop(Good::Food, bot));
             let qty = self.whole_lots(Good::Food, wanted);
             self.goods.hand_over(Good::Food, bot, bot, qty)?;
@@ -89,6 +89,8 @@ impl World {
             // Свой товар – тоже доход, иначе фермер казался бы беднее, чем он есть.
             let value = to_units(qty) * price;
             self.bots.income_today[bot] += value;
+            self.charge_cargo(Good::Food, bot, qty);
+            self.note_cargo_sale(Good::Food, bot, value);
             self.note_own_use(Good::Food, bot, qty, value);
         }
         Ok(())
@@ -100,7 +102,7 @@ impl World {
         let target = match good {
             Good::Food => to_qty(consumption.food_per_day * consumption.food_stock_days),
             Good::Clothes => to_qty(consumption.wardrobe),
-            Good::Tools => 0,
+            Good::Tools | Good::Trade => 0,
             Good::Shows => to_qty(f64::from(u8::from(self.wants_show(bot)))),
             Good::Phones => to_qty(f64::from(u8::from(self.is_ready_for_phone(bot)))),
             // Сколько чужой работы стоит купить, зависит от цены: это решается у прилавка.
@@ -191,7 +193,7 @@ impl World {
             Good::Lessons => Some((Need::Development, needs.development.effect)),
             Good::Furniture => Some((Need::Comfort, needs.comfort.effect * Self::usefulness(quality))),
             Good::Shows => Some((Need::Pleasure, needs.pleasure.effect * Self::usefulness(quality))),
-            Good::Tools | Good::Housing | Good::Medicine | Good::Phones => None,
+            Good::Tools | Good::Housing | Good::Medicine | Good::Phones | Good::Trade => None,
         }
     }
 
@@ -219,7 +221,10 @@ impl World {
             let lower = lower.filter(|&need| need != Need::Connection && self.can_be_satisfied(need));
             1.0 - needs.order * self.openness(lower, bot)
         };
-        let lone = |need: Need| self.taste(need, bot) * gate(need) * self.satiety(bot);
+        let lone = |need: Need| match self.taste(need, bot) {
+            0.0 => 0.0,
+            taste => taste * gate(need) * self.satiety(bot),
+        };
         let joy = 1.0 - self.after_decay(Need::Pleasure, bot);
         let status = lone(Need::Status);
         // Кому статус не нужен, тот к знакомым и не присматривается.
@@ -287,7 +292,7 @@ impl World {
         let daily_norm = match good {
             Good::Food => consumption.food_per_day,
             Good::Clothes => consumption.wardrobe * consumption.clothes_wear,
-            Good::Tools => return 0.0,
+            Good::Tools | Good::Trade => return 0.0,
             Good::Shows => 1.0,
             // Телефон служит долго, поэтому за день тратится малая его часть.
             Good::Phones => 1.0 / self.config.phones.lifetime,
@@ -323,7 +328,8 @@ impl World {
     pub(crate) fn priority(&self, need: Need, bot: usize) -> f64 {
         let needs = &self.config.needs;
         let priority = self.taste(need, bot) * (1.0 - self.after_decay(need, bot));
-        if need == Need::Food {
+        // Чего бот не хочет, того не захочет и при закрытых нижних потребностях: их можно не считать.
+        if need == Need::Food || priority == 0.0 {
             return priority;
         }
         // Пока телефонов нет, тоска по связи никому не мешает веселиться.

@@ -7,6 +7,8 @@ use crate::needs::Need;
 use crate::rng::{Purpose, Rng};
 use crate::search::PriceSearch;
 use crate::social::acquaint;
+use crate::traders::Cart;
+use crate::villages::homes;
 use crate::work_trial::WorkTrial;
 use crate::{AccountId, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, WorldConfig};
 
@@ -112,6 +114,12 @@ pub(crate) struct Bots {
     pub need_savings: Vec<Savings>,
     /// Копилка на инструменты.
     pub tool_savings: Vec<Savings>,
+    /// Село, где стоит дом, и село, где бот сейчас.
+    pub home_village: Vec<u8>,
+    pub village: Vec<u8>,
+    /// Сколько дня отнимет дорога, в которой бот уже побывал.
+    pub road_owed: Vec<f64>,
+    pub cart: Vec<Cart>,
 }
 
 impl Bots {
@@ -179,6 +187,10 @@ impl Bots {
             work_trial: vec![WorkTrial::default(); count],
             need_savings: vec![Savings::default(); count],
             tool_savings: vec![Savings::default(); count],
+            village: homes(config),
+            home_village: homes(config),
+            road_owed: vec![0.0; count],
+            cart: vec![Cart::default(); count],
             accounts,
         };
         for bot in 0..config.population {

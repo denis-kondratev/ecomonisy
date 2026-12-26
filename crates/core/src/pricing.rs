@@ -21,7 +21,7 @@ impl World {
                 continue;
             }
             let income_days = self.income_days(bot);
-            let capacity = self.full_output(bot) * self.health(bot);
+            let capacity = self.expected_sales(bot);
             let bots = &mut self.bots;
             bots.work_days[bot] += 1;
             // Пока бот работает недавно, это обычное среднее за все дни работы.
@@ -67,9 +67,17 @@ impl World {
             }
         }
         for good in Good::ALL {
-            for bot in 0..self.bots.len() {
-                // Остатки от прошлой профессии: распродажа, пока не купят.
-                if self.has_goods(good, bot) && good != self.bots.profession[bot] {
+            let (lot, professions) = (self.lot(good), &self.bots.profession);
+            let stock = self.goods.shops(good).iter().zip(professions).enumerate();
+            let sellers: Vec<usize> = stock
+                .filter(|&(_, (&stock, &own))| stock >= lot && own != good)
+                .map(|(bot, _)| bot)
+                .collect();
+            for bot in sellers {
+                // Остатки от прошлой профессии и залежавшийся груз: распродажа, пока не купят.
+                let is_leftover =
+                    !self.is_trade_of(good, bot) || (self.is_cargo(good, bot) && self.is_cargo_stale(bot));
+                if self.has_goods(good, bot) && is_leftover {
                     let price = self.price(good, bot) * (1.0 - self.config.pricing.max_step);
                     self.bots.price[good as usize][bot] = price.max(MIN_PRICE);
                     self.stop_sale_at_floor(good, bot)?;
@@ -106,8 +114,14 @@ impl World {
             self.note_own_use(good, bot, kept, to_units(kept) * price);
         }
         let left = stock - kept;
-        if left > 0 && to_units(left) * price < self.daily_food_cost() {
+        let is_worthless = left > 0 && to_units(left) * price < self.daily_food_cost(bot);
+        if is_worthless {
             self.goods.lose(good, bot, left)?;
+        }
+        if self.is_cargo(good, bot) {
+            let gone = if is_worthless { stock } else { kept };
+            let cart = &mut self.bots.cart[bot];
+            cart.written_off += to_units(gone) * cart.unit_paid - to_units(kept) * price;
         }
         Ok(())
     }
@@ -140,13 +154,16 @@ impl World {
         mut wished: f64,
         earnings: &[Option<Earnings>; Good::COUNT],
     ) -> f64 {
-        let good = self.bots.profession[bot];
+        let good = self.product(bot);
         if self.config.switches.cost_floor {
-            let floor = if !self.must_sell(good, bot) {
+            let floor = if good != self.bots.profession[bot] {
+                // Торговец не продаёт дешевле, чем купил, пока его не прижмёт.
+                if self.must_sell(good, bot) { 0.0 } else { self.bots.cart[bot].unit_paid }
+            } else if !self.must_sell(good, bot) {
                 self.unit_cost(bot, earnings)
             } else if self.config.switches.need_floor && !self.lies_stale(good, bot) {
                 // Дешевле нет смысла: и распродав весь дневной выпуск, на еду не заработать.
-                self.daily_food_cost() / self.full_output(bot)
+                self.daily_food_cost(bot) / self.full_output(bot)
             } else {
                 0.0
             };
@@ -159,11 +176,11 @@ impl World {
 
     /// Денег меньше, чем на `food_reserve_days` дней еды.
     fn lacks_food_money(&self, bot: usize) -> bool {
-        (self.money(bot) as f64) < self.config.pricing.food_reserve_days * self.daily_food_cost()
+        (self.money(bot) as f64) < self.config.pricing.food_reserve_days * self.daily_food_cost(bot)
     }
 
-    pub(crate) fn daily_food_cost(&self) -> f64 {
-        self.config.consumption.food_per_day * self.market_price[Good::Food as usize]
+    pub(crate) fn daily_food_cost(&self, bot: usize) -> f64 {
+        self.config.consumption.food_per_day * self.local_price(Good::Food, bot)
     }
 
     /// Готовый товар давно не берут. Услуга не залёживается: завтра продаются уже другие места.
@@ -178,7 +195,7 @@ impl World {
 
     /// Покупателей нет, и есть не на что: держаться за профессию больше незачем.
     pub(crate) fn is_ruined(&self, bot: usize) -> bool {
-        self.lies_stale(self.bots.profession[bot], bot) && self.lacks_food_money(bot)
+        self.lies_stale(self.product(bot), bot) && self.lacks_food_money(bot)
     }
 
     /// Износ инструментов, починка машин и труд за полный рабочий день на единицу выпуска.
@@ -187,7 +204,9 @@ impl World {
         let labor = Good::ALL
             .into_iter()
             .filter(|&other| other != self.bots.profession[bot])
-            .filter_map(|other| Some(self.expected_income(bot, other, earnings[other as usize]?)))
+            .filter_map(|other| {
+                Some(self.expected_income(bot, other, self.known_earnings(bot, other, earnings)?))
+            })
             .fold(0.0, f64::max);
         // На полке может лежать товар другого качества, чем бот делает сейчас.
         let on_shelf = self.goods.shop_quality(self.bots.profession[bot], bot) / self.bots.quality[bot];
@@ -199,7 +218,7 @@ impl World {
         if !self.config.switches.tool_wear || !self.bots.profession[bot].uses_tools() {
             return 0.0;
         }
-        let price = self.market_price[Good::Tools as usize];
+        let price = self.local_price(Good::Tools, bot);
         let tools = to_units(self.goods.own(Good::Tools, bot));
         tools * self.config.production.tool_wear * labor * price + self.daily_repair(bot) * labor * price
     }
@@ -261,7 +280,7 @@ mod tests {
             (world.config.switches.cost_floor, world.config.switches.need_floor) = (true, rule);
             let money = world.money(0);
             world.ledger.transfer(world.bots.accounts[0], world.bots.accounts[1], money).unwrap();
-            let floor = world.daily_food_cost() / world.full_output(0);
+            let floor = world.daily_food_cost(0) / world.full_output(0);
             world.bots.price[Good::Food as usize][0] = floor;
             if stale {
                 world.bots.unsold_days[Good::Food as usize][0] = 10_000;

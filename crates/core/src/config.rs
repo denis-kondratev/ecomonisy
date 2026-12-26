@@ -37,6 +37,9 @@ pub struct WorldConfig {
     pub lessons: Lessons,
     pub reserve: Reserve,
     pub ceiling: Ceiling,
+    pub villages: Villages,
+    pub land: Land,
+    pub traders: Traders,
 }
 
 /// Механики, которые можно отключить, чтобы проверить их вклад.
@@ -97,6 +100,12 @@ pub struct Switches {
     pub reserve: bool,
     /// Личный потолок: выше него бот ничего не хочет.
     pub ceiling: bool,
+    /// Сёла со своими рынками и дорога между ними.
+    pub distance: bool,
+    /// Земля в сёлах разная.
+    pub land: bool,
+    /// Профессия торговца. Без расстояний (`distance`) возить некуда.
+    pub traders: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -125,7 +134,7 @@ impl InitialGoods {
             Good::Food => self.food,
             Good::Clothes => self.clothes,
             Good::Tools => self.tools,
-            Good::Shows | Good::Phones | Good::Medicine | Good::Lessons => 0.0,
+            Good::Shows | Good::Phones | Good::Medicine | Good::Lessons | Good::Trade => 0.0,
             Good::Housing => self.housing,
             Good::Furniture => self.furniture,
         }
@@ -171,6 +180,7 @@ pub struct PerGood<T> {
     pub furniture: T,
     pub medicine: T,
     pub lessons: T,
+    pub trade: T,
 }
 
 impl<T> PerGood<T> {
@@ -185,6 +195,7 @@ impl<T> PerGood<T> {
             Good::Furniture => &self.furniture,
             Good::Medicine => &self.medicine,
             Good::Lessons => &self.lessons,
+            Good::Trade => &self.trade,
         }
     }
 }
@@ -584,6 +595,64 @@ pub struct Ceiling {
     pub deviation: f64,
 }
 
+/// Сёла: карта делится на квадраты.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Villages {
+    /// Сколько сёл вдоль одной стороны карты.
+    pub per_side: u32,
+    /// Какую часть рабочего дня занимает одна клетка пути.
+    pub road_days: f64,
+    /// Сколько дней цена, по которой в селе продавали товар, остаётся ориентиром. Потом смотрят на цену по миру.
+    pub price_memory: u32,
+}
+
+/// Во сколько раз местный выпуск больше обычного: равномерно между границами, своё для каждого села и товара.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Land {
+    pub min: f64,
+    pub max: f64,
+}
+
+/// Торговцы. Сколько груза помещается в повозку новичка, задано в `goods.trade.output`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Traders {
+    /// Клеток пути за день.
+    pub speed: f64,
+    /// Какую долю своих денег торговец тратит на один рейс, не больше.
+    pub max_stake: f64,
+    /// Цены скольких случайных сёл он видит, кроме того, где стоит.
+    pub villages_seen: u32,
+    /// Сколько места в повозке занимает единица товара.
+    pub weights: Weights,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weights {
+    pub food: f64,
+    pub clothes: f64,
+    pub tools: f64,
+    pub phones: f64,
+    pub furniture: f64,
+}
+
+impl Traders {
+    /// Услуги не возят, поэтому места для них не хватит никогда.
+    pub(crate) fn weight(&self, good: Good) -> f64 {
+        match good {
+            Good::Food => self.weights.food,
+            Good::Clothes => self.weights.clothes,
+            Good::Tools => self.weights.tools,
+            Good::Phones => self.weights.phones,
+            Good::Furniture => self.weights.furniture,
+            Good::Shows | Good::Housing | Good::Medicine | Good::Lessons | Good::Trade => f64::INFINITY,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError(String);
 
@@ -797,6 +866,27 @@ impl WorldConfig {
         check("reserve.deviation", reserve.deviation, 0.0, 1.0)?;
         check("ceiling.mean", self.ceiling.mean, LOWEST_CEILING, TOP_LEVEL)?;
         check("ceiling.deviation", self.ceiling.deviation, 0.0, TOP_LEVEL)?;
+        let villages = &self.villages;
+        check("villages.per_side", villages.per_side, 1, 15)?;
+        check("villages.road_days", villages.road_days, 0.0, 1.0)?;
+        check("villages.price_memory", villages.price_memory, 1, MAX_DAYS as u32)?;
+        check("land.min", self.land.min, 0.01, 100.0)?;
+        check("land.max", self.land.max, self.land.min, 100.0)?;
+        let traders = &self.traders;
+        check("traders.speed", traders.speed, TINY, MAX_UNITS)?;
+        check("traders.max_stake", traders.max_stake, 0.0, 1.0)?;
+        check("traders.villages_seen", traders.villages_seen, 0, 224)?;
+        for good in Good::ALL.into_iter().filter(|good| good.is_carried()) {
+            check(&format!("traders.weights.{}", good.key()), traders.weight(good), TINY, MAX_UNITS)?;
+        }
+        if self.switches.traders && !self.switches.distance {
+            return Err(ConfigError(
+                "switches.traders: без расстояний (switches.distance) возить некуда".into(),
+            ));
+        }
+        if self.goods.trade.initial_share > 0.0 && !self.switches.traders {
+            return Err(ConfigError("goods.trade.initial_share: торговцы выключены".into()));
+        }
         if self.switches.furniture && !self.switches.housing {
             return Err(ConfigError(
                 "switches.furniture: без домов (switches.housing) мебель негде держать".into(),
@@ -838,9 +928,22 @@ pub(crate) fn default_config() -> WorldConfig {
         &mut goods.furniture,
         &mut goods.medicine,
         &mut goods.lessons,
+        &mut goods.trade,
     ] {
         good.initial_price /= 1000.0;
     }
+    // Старые правила проще проверять на одном рынке для всех.
+    let switches = &mut config.switches;
+    (switches.distance, switches.land, switches.traders) = (false, false, false);
+    config
+}
+
+/// Мир с сёлами, разной землёй и торговцами.
+#[cfg(test)]
+pub(crate) fn village_config() -> WorldConfig {
+    let mut config = default_config();
+    let switches = &mut config.switches;
+    (switches.distance, switches.land, switches.traders) = (true, true, true);
     config
 }
 

@@ -5,8 +5,11 @@ use serde::{Deserialize, Serialize};
 use crate::bots::Bots;
 use crate::goods::{Qty, to_qty, to_units};
 use crate::market::{Purchase, Sales};
+use crate::pricing::Earnings;
 use crate::rng::{Purpose, Rng};
 use crate::stats::MonthTotals;
+use crate::traders::{CartView, Trip};
+use crate::villages::Villages;
 use crate::{ConfigError, Good, Goods, Ledger, Money, SimError, WorldConfig};
 
 pub const DAYS_PER_MONTH: u32 = 30;
@@ -30,6 +33,16 @@ pub struct World {
     /// Своё, взятое сегодня себе: покупатель и продавец – один бот, цена – та, по которой он это оценил.
     #[serde(skip)]
     pub(crate) own_uses: Vec<Purchase>,
+    /// Сегодняшние покупки торговцев на перепродажу. В показатели мира они не входят.
+    #[serde(skip)]
+    pub(crate) resales: Vec<Purchase>,
+    /// Рейсы, которые закончились сегодня. Только для отчётов.
+    #[serde(skip)]
+    pub(crate) trips: Vec<Trip>,
+    pub(crate) villages: Villages,
+    /// Чем живут профессии в каждом селе, по сегодняшнему вечеру. Считается заново каждый день.
+    #[serde(skip)]
+    pub(crate) village_earnings: Vec<[Option<Earnings>; Good::COUNT]>,
     pub(crate) sales_today: [Sales; Good::COUNT],
     pub(crate) month: MonthTotals,
     /// Инструменты бота и во сколько раз они увеличивают выпуск. Только чтобы не считать степень заново.
@@ -103,6 +116,11 @@ pub struct BotView {
     pub illness: f64,
     pub cured_today: f64,
     pub rested_today: f64,
+    /// Село, где стоит дом, и село, где бот сейчас. В дороге – то, из которого он выехал.
+    pub home_village: usize,
+    pub village: usize,
+    /// Повозка, если бот торгует или ещё не вернулся из последнего рейса.
+    pub cart: Option<CartView>,
 }
 
 impl World {
@@ -126,6 +144,7 @@ impl World {
         });
         let goods = Goods::new(accounts.len(), initial);
         let bots = Bots::new(&config, accounts);
+        let villages = Villages::new(&config);
         let market_price = Good::ALL.map(|good| config.goods.get(good).initial_price);
         Ok(Self {
             config,
@@ -137,6 +156,10 @@ impl World {
             market_quality: [1.0; Good::COUNT],
             purchases: Vec::new(),
             own_uses: Vec::new(),
+            resales: Vec::new(),
+            trips: Vec::new(),
+            villages,
+            village_earnings: Vec::new(),
             sales_today: Default::default(),
             month: MonthTotals::default(),
             known_capital: Vec::new(),
@@ -150,6 +173,7 @@ impl World {
     pub fn step(&mut self) -> Result<(), SimError> {
         self.day += 1;
         self.goods.start_day();
+        self.trips.clear();
         // Прошлые ответы верны, пока не изменились сами настройки: степени от них зависят.
         let powers = (self.config.production.capital_exponent, self.config.production.bare_hands);
         let powers = [powers.0, powers.1, self.config.production.labor_exponent];
@@ -174,6 +198,7 @@ impl World {
         self.note_essential_spending();
         self.update_incomes();
         let earnings = self.earnings();
+        self.village_earnings = self.count_village_earnings();
         self.update_prices(&earnings)?;
         self.review_work();
         self.close_services()?;
@@ -184,6 +209,7 @@ impl World {
         self.reconsider_professions(&earnings)?;
         self.review_goals();
         self.review_machines();
+        self.drive_carts();
         self.record_day();
         self.ledger.verify()?;
         self.goods.verify()?;
@@ -199,7 +225,19 @@ impl World {
         if qty > 0 {
             let (quality, fifth) = (self.goods.shop_quality(good, bot), self.month.fifth_of(bot));
             let cost = value.ceil() as Money;
-            self.own_uses.push(Purchase { good, buyer: bot, seller: bot, qty, cost, quality, fifth });
+            let village = self.bots.village[bot];
+            self.own_uses.push(Purchase {
+                good,
+                buyer: bot,
+                seller: bot,
+                qty,
+                cost,
+                quality,
+                fifth,
+                from: village,
+                to: village,
+                road: 0.0,
+            });
         }
     }
 
@@ -219,6 +257,11 @@ impl World {
     /// Что сегодня купили у других ботов.
     pub fn purchases(&self) -> &[Purchase] {
         &self.purchases
+    }
+
+    /// Что сегодня купили торговцы, чтобы перепродать.
+    pub fn resales(&self) -> &[Purchase] {
+        &self.resales
     }
 
     /// Что сегодня взяли себе из своего товара. Денег за это никто не платил.
@@ -263,7 +306,19 @@ impl World {
             illness: bots.illness[bot],
             cured_today: bots.cured_today[bot],
             rested_today: bots.rested_today[bot],
+            home_village: self.home_village(bot),
+            village: self.village(bot),
+            cart: self.cart(bot),
         }
+    }
+
+    pub fn income_today(&self, bot: usize) -> f64 {
+        self.bots.income_today[bot]
+    }
+
+    /// Сколько единиц товара бот сделал сегодня в своей профессии, даже если их никто не взял.
+    pub fn made_today(&self, bot: usize) -> f64 {
+        to_units(self.bots.made_today[bot])
     }
 
     /// Номера знакомых бота.
@@ -290,6 +345,7 @@ impl World {
             Good::Medicine => self.config.switches.medicine,
             // Без опыта учить нечему.
             Good::Lessons => self.config.switches.lessons && self.config.switches.skill,
+            Good::Trade => self.config.switches.traders,
         }
     }
 

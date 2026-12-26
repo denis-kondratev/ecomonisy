@@ -82,7 +82,7 @@ pub fn output_value(history: &[Stats], prices: &[f64; Good::COUNT]) -> f64 {
                 (good, if good.is_hired() { made.sales } else { made.output })
             })
         })
-        .filter(|&(good, _)| good != Good::Shows)
+        .filter(|&(good, _)| good != Good::Shows && good != Good::Trade)
         .map(|(good, output)| output * prices[good as usize])
         .sum()
 }

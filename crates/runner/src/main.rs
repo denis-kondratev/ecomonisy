@@ -6,6 +6,7 @@ mod growth;
 mod idle;
 mod quality;
 mod table;
+mod trade;
 mod trend;
 mod wealth;
 
@@ -21,6 +22,7 @@ use growth::SkillDiary;
 use idle::IdleDiary;
 use quality::{QualityDiary, QualityYear};
 use rayon::prelude::*;
+use trade::{TradeDiary, TradeYear};
 use trend::{Trend, TrendDiary};
 use wealth::{GroupYear, RichSellers, WealthDiary};
 
@@ -60,6 +62,9 @@ struct Args {
     /// Куда записать, откуда деньги у богатейшей десятой части и на что она их тратит, за каждый год
     #[arg(long)]
     wealth_csv: Option<PathBuf>,
+    /// Куда записать, как живут сёла и торговцы, за каждый год
+    #[arg(long)]
+    trade_csv: Option<PathBuf>,
     /// Проверить критерии готовности этапа 2д.2. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
     #[arg(long)]
     check: bool,
@@ -83,6 +88,8 @@ pub struct Run {
     pub lowest_price: [f64; Good::COUNT],
     /// Болезни, опыт и уровень жизни по годам.
     pub care_years: Vec<CareYear>,
+    /// Сёла и торговцы по годам.
+    pub trade_years: Vec<TradeYear>,
     /// Почему замирают деньги: год и показатели, если их просили.
     pub idle_years: Vec<(u32, Vec<(String, f64)>)>,
     /// Самая большая доля ботов в одной профессии после 5-го года, какая это профессия и в какой день.
@@ -288,6 +295,10 @@ fn main() -> Result<ExitCode, AnyError> {
         table::write_quality_csv(path, results.iter().flatten())?;
         println!("Качество по годам: {}", path.display());
     }
+    if let Some(path) = &args.trade_csv {
+        table::write_trade_csv(path, results.iter().flatten())?;
+        println!("Сёла и торговцы по годам: {}", path.display());
+    }
     if let Some(path) = &args.bots_csv {
         table::write_bots_csv(path, results.iter().flatten())?;
         println!("Боты по годам: {}", path.display());
@@ -384,6 +395,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
     let mut skill = SkillDiary::new(days);
     let mut quality = QualityDiary::new(details.reasons);
     let mut care = CareDiary::default();
+    let mut trade = TradeDiary::default();
     let mut idle = details.reasons.then(IdleDiary::default);
     let mut lowest_price = [f64::INFINITY; Good::COUNT];
     for _ in 0..days {
@@ -392,6 +404,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
         trend.record(&world);
         quality.record(&world);
         care.record(&world);
+        trade.record(&world);
         if let Some(idle) = &mut idle {
             idle.record(&world);
         }
@@ -425,6 +438,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
         lowest_price,
         care_years,
         crowding,
+        trade_years: trade.finish(),
         idle_years: idle.map_or(Vec::new(), IdleDiary::finish),
         wealth_years,
         rich_sellers,
