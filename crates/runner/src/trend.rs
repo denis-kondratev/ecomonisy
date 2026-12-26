@@ -233,14 +233,14 @@ mod tests {
     fn diary_follows_the_world() {
         let mut world = world();
         let mut diary = TrendDiary::new(&world);
-        diary.check_day = 900;
-        for _ in 0..900 {
+        diary.check_day = 990;
+        for _ in 0..990 {
             world.step().unwrap();
             diary.record(&world);
         }
         let spread = diary.finish(&world).spread.unwrap();
         assert_eq!((spread.owners * 1000.0).round() as u32, world.stats().phone_owners);
-        assert!(diary.first_phone.iter().flatten().all(|&day| (721..=900).contains(&day)));
+        assert!(diary.first_phone.iter().flatten().all(|&day| (721..=990).contains(&day)));
     }
 
     /// Телефоны вразброс дают около 1, телефоны сплошным пятном на карте – намного больше.

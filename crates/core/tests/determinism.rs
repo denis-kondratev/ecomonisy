@@ -102,8 +102,13 @@ fn stage_two_c_world_is_unchanged() {
     assert_eq!(history_hash(stage_two_c(), &Good::ALL, 72), include_str!("stage-2c.txt").trim());
 }
 
+/// Настройки этапа 2в: прежняя денежная единица, гардероб не обновляют, шаг пробы вдвое мельче.
 fn stage_two_c() -> WorldConfig {
-    with_old_money(default_world().config().clone())
+    let mut config = with_old_money(default_world().config().clone());
+    config.switches.renewal = false;
+    config.switches.need_floor = false;
+    config.quality.step = 0.25;
+    config
 }
 
 /// Настройки этапа 2б: без качества, концертов и исправления голода.

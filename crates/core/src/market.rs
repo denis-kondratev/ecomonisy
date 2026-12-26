@@ -183,6 +183,7 @@ impl World {
             let cost = ((price * to_units(qty)).ceil() as Money).min(left);
             self.ledger.transfer(self.bots.accounts[buyer], self.bots.accounts[seller], cost)?;
             self.discard_old_phone(good, buyer)?;
+            self.discard_old_clothes(good, buyer, qty)?;
             self.goods.hand_over(good, seller, buyer, qty)?;
             let fifth = self.month.fifth_of(buyer);
             self.purchases.push(Purchase { good, buyer, seller, qty, cost, quality, fifth });

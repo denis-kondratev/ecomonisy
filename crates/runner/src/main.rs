@@ -5,6 +5,7 @@ mod growth;
 mod quality;
 mod table;
 mod trend;
+mod wealth;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ use growth::SkillDiary;
 use quality::{QualityDiary, QualityYear};
 use rayon::prelude::*;
 use trend::{Trend, TrendDiary};
+use wealth::{GroupYear, WealthDiary};
 
 /// Сколько раз замеряем скорость. Берём лучший результат: остальные портит загрузка компьютера.
 const SPEED_RUNS: u32 = 3;
@@ -51,7 +53,10 @@ struct Args {
     /// Куда записать, кто что покупал и сколько мастеров это сделали, за каждый год
     #[arg(long)]
     quality_csv: Option<PathBuf>,
-    /// Проверить критерии готовности этапа 2в. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
+    /// Куда записать, откуда деньги у богатейшей десятой части и на что она их тратит, за каждый год
+    #[arg(long)]
+    wealth_csv: Option<PathBuf>,
+    /// Проверить критерии готовности этапа 2в.1. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
     #[arg(long)]
     check: bool,
 }
@@ -70,7 +75,18 @@ pub struct Run {
     pub skill_gap: Option<f64>,
     /// Покупки по годам: что берут богатые и бедные.
     pub quality_years: Vec<QualityYear>,
+    /// Самая низкая рыночная цена дня с тех пор, как товар появился.
+    pub lowest_price: [f64; Good::COUNT],
+    /// Доходы и траты богатейшей десятой части и остальных по годам, если их просили.
+    pub wealth_years: Vec<[GroupYear; wealth::GROUPS.len()]>,
     fingerprint: u64,
+}
+
+/// Какие подробности о ботах собирать: они замедляют прогон.
+#[derive(Clone, Copy, Default)]
+struct Details {
+    bots: bool,
+    wealth: bool,
 }
 
 /// Бот в конце года.
@@ -189,7 +205,7 @@ fn main() -> Result<ExitCode, AnyError> {
     let single_run = if args.check {
         let measure = || {
             let started = Instant::now();
-            let _ = run(config.clone(), days, false);
+            let _ = run(config.clone(), days, Details::default());
             started.elapsed()
         };
         (0..SPEED_RUNS).map(|_| measure()).min()
@@ -197,10 +213,11 @@ fn main() -> Result<ExitCode, AnyError> {
         None
     };
 
+    let details = Details { bots: args.bots_csv.is_some(), wealth: args.wealth_csv.is_some() };
     let started = Instant::now();
     let results: Vec<Result<Run, String>> = (config.seed..end)
         .into_par_iter()
-        .map(|seed| run(WorldConfig { seed, ..config.clone() }, days, args.bots_csv.is_some()))
+        .map(|seed| run(WorldConfig { seed, ..config.clone() }, days, details))
         .collect();
     for run in results.iter().flatten() {
         let last = run.history.last().expect("есть хотя бы нулевой день");
@@ -233,6 +250,10 @@ fn main() -> Result<ExitCode, AnyError> {
         table::write_bots_csv(path, results.iter().flatten())?;
         println!("Боты по годам: {}", path.display());
     }
+    if let Some(path) = &args.wealth_csv {
+        table::write_wealth_csv(path, results.iter().flatten())?;
+        println!("Богатые и остальные по годам: {}", path.display());
+    }
     if let Some(single_run) = single_run {
         if seeds != check::PLAN_SEEDS || args.years != check::PLAN_YEARS || config.population != 1000 {
             println!("Внимание: план требует 20 seed, 10 лет и 1000 ботов, этот запуск отличается.");
@@ -242,7 +263,7 @@ fn main() -> Result<ExitCode, AnyError> {
         let calm = |seed| {
             let mut config = WorldConfig { seed, ..config.clone() };
             config.switches.envy = false;
-            run(config, calm_days, false).map(|run| run.trend)
+            run(config, calm_days, Details::default()).map(|run| run.trend)
         };
         let calm: Vec<Result<Trend, String>> = (config.seed..end).into_par_iter().map(calm).collect();
         // И те же миры без развития мастеров: с ними сравниваем выпуск.
@@ -250,7 +271,7 @@ fn main() -> Result<ExitCode, AnyError> {
             let mut config = WorldConfig { seed, ..config.clone() };
             let switches = &mut config.switches;
             (switches.skill, switches.machines, switches.reach) = (false, false, false);
-            run(config, days, false)
+            run(config, days, Details::default())
         };
         let plain: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(plain).collect();
         let mut criteria = check::evaluate(&results, single_run);
@@ -260,10 +281,16 @@ fn main() -> Result<ExitCode, AnyError> {
         let simple = |seed| {
             let mut config = WorldConfig { seed, ..config.clone() };
             config.switches.quality = false;
-            run(config, days, false)
+            run(config, days, Details::default())
         };
         let simple: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(simple).collect();
         criteria.extend(check::evaluate_quality(&results, &simple));
+        // И те же миры за 30 лет: не упрутся ли цены в наименьшую единицу.
+        let long = |seed| {
+            run(WorldConfig { seed, ..config.clone() }, check::LONG_YEARS * DAYS_PER_YEAR, Details::default())
+        };
+        let long: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(long).collect();
+        criteria.extend(check::evaluate_money(&results, &long));
         check::print(&criteria);
         let details = check::trend_details(&results, &calm).into_iter();
         for line in details
@@ -284,24 +311,33 @@ fn main() -> Result<ExitCode, AnyError> {
     }
 }
 
-fn run(config: WorldConfig, days: u32, with_bots: bool) -> Result<Run, String> {
+fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> {
     let seed = config.seed;
     let mut warmup = [WARMUP_DAYS; Good::COUNT];
     warmup[Good::Phones as usize] = config.phones.available_from - 1 + PHONE_WAVE_DAYS;
     let mut world = World::new(config).map_err(|e| e.to_string())?;
     let mut history = vec![world.stats()];
     let mut empty = EmptyStreaks::new(warmup);
-    let mut diary = with_bots.then(|| BotDiary::new(&world));
+    let mut diary = details.bots.then(|| BotDiary::new(&world));
+    let mut wealth = details.wealth.then(|| WealthDiary::new(&world));
     let mut trend = TrendDiary::new(&world);
     let mut skill = SkillDiary::new(days);
     let mut quality = QualityDiary::default();
+    let mut lowest_price = [f64::INFINITY; Good::COUNT];
     for _ in 0..days {
         world.step().map_err(|e| format!("seed {seed}, день {}: {e}", world.day()))?;
         empty.record(world.day(), world.workers());
         trend.record(&world);
         quality.record(&world);
+        for good in Good::ALL {
+            let lowest = &mut lowest_price[good as usize];
+            *lowest = lowest.min(world.market_price(good));
+        }
         if let Some(diary) = &mut diary {
             diary.record(&world, &trend);
+        }
+        if let Some(wealth) = &mut wealth {
+            wealth.record(&world);
         }
         if world.day().is_multiple_of(DAYS_PER_MONTH) {
             history.push(world.stats());
@@ -318,6 +354,8 @@ fn run(config: WorldConfig, days: u32, with_bots: bool) -> Result<Run, String> {
         trend: trend.finish(&world),
         skill_gap: skill.finish(),
         quality_years: quality.finish(),
+        lowest_price,
+        wealth_years: wealth.map_or(Vec::new(), |diary| diary.years),
         fingerprint: world.fingerprint(),
     })
 }
@@ -329,7 +367,7 @@ mod tests {
     #[test]
     fn bot_diary_covers_every_year_and_notices_moves() {
         let config = WorldConfig::from_toml(include_str!("../../../configs/default.toml")).unwrap();
-        let run = run(config, 2 * DAYS_PER_YEAR, true).unwrap();
+        let run = run(config, 2 * DAYS_PER_YEAR, Details { bots: true, wealth: false }).unwrap();
         assert_eq!(run.bot_years.len(), 2000);
         for year in &run.bot_years {
             let farmer = year.view.profession == Good::Food;

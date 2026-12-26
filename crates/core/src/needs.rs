@@ -41,7 +41,9 @@ impl World {
                 self.bots.taken_today[bot] += qty;
             }
             // Свой товар – тоже доход, иначе фермер казался бы беднее, чем он есть.
-            self.bots.income_today[bot] += to_units(qty) * price;
+            let value = to_units(qty) * price;
+            self.bots.income_today[bot] += value;
+            self.note_own_use(Good::Food, bot, qty, value);
         }
         Ok(())
     }

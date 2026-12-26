@@ -194,7 +194,10 @@ mod tests {
         assert_eq!(after(0.9).1, 3.0);
         assert!(!after(0.9).2, "после возврата мастер заново меряет обычный доход");
         let (tried, kept, trying) = after(1.1);
-        assert!(trying && kept != 3.0 && (kept / tried - 1.0).abs() < 0.26, "{tried} {kept}");
+        assert!(
+            trying && kept != 3.0 && (kept / tried - 1.0).abs() < default_config().quality.step + 0.01,
+            "{tried} {kept}"
+        );
     }
 
     #[test]

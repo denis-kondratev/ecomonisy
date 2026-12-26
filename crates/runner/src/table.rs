@@ -4,6 +4,7 @@ use std::path::Path;
 
 use economy_core::{Good, PriceSpread, QualityStats, Stats, TRAIT_GROUPS};
 
+use crate::wealth::GROUPS;
 use crate::{AnyError, BotYear, Run};
 
 pub fn write_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result<(), AnyError> {
@@ -134,6 +135,32 @@ pub fn write_quality_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -
                     name,
                     value.to_string(),
                 ])?;
+            }
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
+/// Богатейшая десятая часть и остальные: строка на seed, год, группу и показатель.
+pub fn write_wealth_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result<(), AnyError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut writer = csv::Writer::from_path(path)?;
+    writer.write_record(["seed", "year", "group", "name", "value"])?;
+    for run in runs {
+        for (year, groups) in (1..).zip(&run.wealth_years) {
+            for (group, measures) in GROUPS.iter().zip(groups) {
+                for (name, value) in measures.named() {
+                    writer.write_record([
+                        &run.seed.to_string(),
+                        &u32::to_string(&year),
+                        *group,
+                        &name,
+                        &value.to_string(),
+                    ])?;
+                }
             }
         }
     }
