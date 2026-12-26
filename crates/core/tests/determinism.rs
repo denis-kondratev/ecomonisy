@@ -87,7 +87,9 @@ const WITH_PHONES: u32 = 30;
 
 /// Настройки этапа 2б: без качества, концертов и исправления голода.
 fn stage_two_b() -> WorldConfig {
-    default_world().config().clone()
+    let mut config = default_world().config().clone();
+    config.switches.stale_review = false;
+    config
 }
 
 /// Мир этапа 2б. Шесть лет, чтобы захватить и первые поломки телефонов, и машины у многих мастеров.

@@ -121,7 +121,7 @@ impl World {
     }
 
     /// Готовый товар давно не берут. Услуга не залёживается: завтра продаются уже другие места.
-    fn lies_stale(&self, good: Good, bot: usize) -> bool {
+    pub(crate) fn lies_stale(&self, good: Good, bot: usize) -> bool {
         !good.is_service() && self.bots.unsold_days[good as usize][bot] >= self.stale_days(good)
     }
 

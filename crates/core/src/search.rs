@@ -88,9 +88,15 @@ impl World {
         let search = &self.bots.price_search[bot];
         (self.day + self.bots.price_day[bot]).is_multiple_of(period)
             && search.days >= period
-            && (good == Good::Phones || self.has_enough_sales(bot))
+            && (good == Good::Phones || self.has_enough_sales(bot) || self.waits_in_vain(bot))
             // Если продавать было нечего, покупатели ничего о цене не сказали.
             && (search.sold > 0 || self.has_goods(good, bot))
+    }
+
+    /// Товар давно лежит без единой продажи: ждать, пока их наберётся достаточно для суда о цене, бессмысленно.
+    /// Без этого слабый мастер пересматривал цену раз в несколько месяцев и не успевал за дешевеющим рынком.
+    fn waits_in_vain(&self, bot: usize) -> bool {
+        self.config.switches.stale_review && self.lies_stale(self.bots.profession[bot], bot)
     }
 
     /// Хватает ли обычных продаж за срок, чтобы по их числу судить о цене.
@@ -140,7 +146,7 @@ impl World {
         } else {
             let usual = search.wanted * config.usual_sales;
             let sold = to_units(search.sold);
-            (sold > usual + self.noise(usual), sold < usual - self.noise(usual))
+            (sold > usual + self.noise(usual), sold < usual - self.noise(usual) || self.waits_in_vain(bot))
         };
         let step = if hot {
             config.step + config.rivals_pull * gap.max(0.0)
@@ -314,6 +320,26 @@ mod tests {
         assert_eq!(slow.bots.price_search[0].days, PERIOD, "наблюдения не пропадают");
     }
 
+    /// Слабый мастер, у которого за срок и так не набралось бы продаж, не ждёт месяцами: залежалое дешевеет.
+    #[test]
+    fn stale_goods_get_cheaper_without_waiting_for_sales() {
+        let after = |rule: bool, unsold_days: u32| {
+            let mut world = world(0);
+            world.config.switches.stale_review = rule;
+            // Обычные продажи за срок – меньше десятой доли штуки.
+            world.bots.price_search[0].wanted = 0.0;
+            world.bots.talent[Good::Clothes as usize][0] = 0.3;
+            world.bots.unsold_days[Good::Clothes as usize][0] = unsold_days;
+            // Дохода не хватает: без правила такой мастер, если и пересмотрит цену, то поднимет её.
+            world.bots.income[0] = 0.0;
+            review(&mut world)
+        };
+        let stale = default_config().pricing.stale_days;
+        assert!(after(true, stale) < PRICE);
+        assert_eq!(after(true, stale - 1), PRICE, "ещё не залежалось");
+        assert_eq!(after(false, 10 * stale), PRICE);
+    }
+
     #[test]
     fn cost_floor_and_its_exceptions_stay() {
         let floor = |change: fn(&mut World)| {
@@ -380,6 +406,7 @@ mod tests {
         let mut config = mixed_config();
         config.switches.career_change = false;
         config.pricing.search.min_sales = 1e6;
+        config.switches.stale_review = false;
         let mut world = World::new(config).unwrap();
         let (mut sold, mut revenue) = (0, 0);
         for _ in 0..20 {
