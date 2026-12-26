@@ -145,41 +145,54 @@ const EDGE_SHARE: f64 = 0.1;
 impl QualityStats {
     /// `None` – ничего не купили.
     pub fn of(purchases: &[Purchase]) -> Option<Self> {
-        let mut sorted: Vec<&Purchase> = purchases.iter().filter(|purchase| purchase.qty > 0).collect();
+        // Сортируем короткие записи, а не ссылки: за год покупок сотни тысяч.
+        let bought = purchases.iter().filter(|purchase| purchase.qty > 0);
+        let mut sorted: Vec<Bought> = bought
+            .map(|purchase| Bought {
+                quality: purchase.quality,
+                units: to_units(purchase.qty),
+                cost: purchase.cost as f64,
+                fifth: purchase.fifth,
+            })
+            .collect();
         if sorted.is_empty() {
             return None;
         }
         sorted.sort_by(|a, b| a.quality.total_cmp(&b.quality));
-        let average = |purchases: &mut dyn Iterator<Item = &&Purchase>| {
-            let (mut units, mut quality) = (0.0, 0.0);
-            for purchase in purchases {
-                units += to_units(purchase.qty);
-                quality += to_units(purchase.qty) * purchase.quality;
+        let average = |sums: (f64, f64)| (sums.0 > 0.0).then_some(sums.1 / sums.0);
+        let (mut all, mut fifths) = ((0.0, 0.0), [(0.0, 0.0); WEALTH_GROUPS]);
+        for bought in &sorted {
+            for sums in [&mut all, &mut fifths[usize::from(bought.fifth)]] {
+                sums.0 += bought.units;
+                sums.1 += bought.units * bought.quality;
             }
-            (units > 0.0).then_some(quality / units)
-        };
+        }
         Some(Self {
-            mean: average(&mut sorted.iter())?,
-            simple: Tier::edge(sorted.iter().copied()),
-            fine: Tier::edge(sorted.iter().rev().copied()),
-            fifths: std::array::from_fn(|fifth| {
-                average(&mut sorted.iter().filter(|purchase| usize::from(purchase.fifth) == fifth))
-            }),
+            mean: average(all)?,
+            simple: Tier::edge(sorted.iter(), all.0),
+            fine: Tier::edge(sorted.iter().rev(), sorted.iter().rev().map(|bought| bought.units).sum()),
+            fifths: fifths.map(average),
         })
     }
 }
 
+/// Что нужно знать о покупке, чтобы посчитать средние.
+struct Bought {
+    quality: f64,
+    units: f64,
+    cost: f64,
+    fifth: u8,
+}
+
 impl Tier {
-    /// Среднее по первым `EDGE_SHARE` штук. Покупка на границе входит частью.
-    fn edge<'a>(purchases: impl Iterator<Item = &'a Purchase> + Clone) -> Self {
-        let all: f64 = purchases.clone().map(|purchase| to_units(purchase.qty)).sum();
+    /// Среднее по первым `EDGE_SHARE` штук из `all`. Покупка на границе входит частью.
+    fn edge<'a>(sorted: impl Iterator<Item = &'a Bought>, all: f64) -> Self {
         let wanted = all * EDGE_SHARE;
         let (mut left, mut quality, mut cost) = (wanted, 0.0, 0.0);
-        for purchase in purchases {
-            let units = to_units(purchase.qty);
-            let taken = units.min(left);
-            quality += taken * purchase.quality;
-            cost += taken / units * purchase.cost as f64;
+        for bought in sorted {
+            let taken = bought.units.min(left);
+            quality += taken * bought.quality;
+            cost += taken / bought.units * bought.cost;
             left -= taken;
             if left <= 0.0 {
                 break;

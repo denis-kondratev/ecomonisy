@@ -220,6 +220,11 @@ impl Goods {
         &self.stores[good as usize].shop
     }
 
+    /// Среднее качество товара на продажу у всех ботов.
+    pub(crate) fn shop_qualities(&self, good: Good) -> &[f64] {
+        &self.stores[good as usize].shop_quality
+    }
+
     /// Среднее качество личных вещей бота.
     pub fn own_quality(&self, good: Good, bot: usize) -> f64 {
         self.stores[good as usize].own_quality[bot]

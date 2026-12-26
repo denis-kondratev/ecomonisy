@@ -5,7 +5,7 @@
 //! и деньги, и цены на одно число, выбор не изменится.
 
 use crate::goods::{Qty, UNIT, to_qty, to_units};
-use crate::market::Fair;
+use crate::market::{Fair, Offer};
 use crate::math::pow;
 use crate::needs::Need;
 use crate::rng::{Purpose, Rng};
@@ -314,21 +314,26 @@ impl World {
 
     /// Сколько вещей по такой цене ещё стоит взять: пока польза следующей больше цены.
     pub(crate) fn worth_taking(&self, good: Good, shopper: &Shopper, quality: f64, price: f64) -> Qty {
-        let appetite = self.appetite(good, shopper);
-        let worth = self.worth_of(&appetite, quality);
+        self.worth_taking_with(good, &self.appetite(good, shopper), quality, price)
+    }
+
+    /// То же, когда бот уже оценён.
+    pub(crate) fn worth_taking_with(&self, good: Good, appetite: &Appetite, quality: f64, price: f64) -> Qty {
+        let bot = appetite.bot;
+        let worth = self.worth_of(appetite, quality);
         if worth <= price || !appetite.accepts(quality) {
             return 0;
         }
         match good {
             Good::Clothes | Good::Furniture => {
-                let left = self.room_for(good, shopper.bot);
+                let left = self.room_for(good, bot);
                 if good == Good::Furniture && self.config.switches.furniture_plenty {
-                    return self.furniture_worth_taking(shopper.bot, quality, price, worth, left);
+                    return self.furniture_worth_taking(bot, quality, price, worth, left);
                 }
-                match self.improvement_worth(good, shopper.bot, quality) {
+                match self.improvement_worth(good, bot, quality) {
                     // Лучшей вещью стоит занять все пустые места, а потом менять и старые.
                     Some(better) if better >= price => {
-                        let renewed = self.worth_renewing(good, shopper.bot, quality, price);
+                        let renewed = self.worth_renewing(good, bot, quality, price);
                         (left + renewed) as Qty * UNIT
                     }
                     // Пустым местам остаётся оправдать только ту часть цены, которую не оправдало качество.
@@ -338,11 +343,11 @@ impl World {
             }
             // Дом достраивают до размера, при котором следующая единица стоит ровно свою цену.
             Good::Housing => {
-                let size = self.home_size(shopper.bot);
+                let size = self.home_size(bot);
                 to_qty(size.max(to_units(1)) * worth / price - size)
             }
-            Good::Lessons => to_qty(self.lesson_left(shopper.bot)),
-            Good::Medicine => to_qty(self.medicine_worth_taking(shopper.bot, worth, price)),
+            Good::Lessons => to_qty(self.lesson_left(bot)),
+            Good::Medicine => to_qty(self.medicine_worth_taking(bot, worth, price)),
             _ => UNIT,
         }
     }
@@ -384,12 +389,19 @@ impl World {
     }
 
     /// Выбирает из увиденного самое выгодное, лучшие предложения ставит первыми, невыгодные убирает.
-    pub(crate) fn choose(&self, good: Good, shopper: &Shopper, fair: &mut Fair) -> Option<Choice> {
+    /// `appetite` – если этого бота у этого прилавка уже оценили.
+    pub(crate) fn choose(
+        &self,
+        good: Good,
+        shopper: &Shopper,
+        appetite: Option<Appetite>,
+        fair: &mut Fair,
+    ) -> Option<Choice> {
         let bot = shopper.bot;
         if fair.offers_mut(good).is_empty() && !self.has_goods(good, bot) {
             return None;
         }
-        let appetite = self.appetite(good, shopper);
+        let appetite = appetite.unwrap_or_else(|| self.appetite(good, shopper));
         let surplus = |quality: f64, price: f64, toll: f64| {
             // Считать пользу дорого, а большинство предложений отпадает и без этого.
             if price > shopper.limit || !appetite.accepts(quality) {
@@ -401,22 +413,16 @@ impl World {
         let mut ranked = std::mem::take(&mut fair.ranked);
         ranked.clear();
         let offers = fair.offers_mut(good);
-        ranked.extend(offers.iter().filter_map(|&seller| {
-            let toll = self.toll(good, bot, self.road(good, bot, seller));
-            let quality = self.goods.shop_quality(good, seller);
-            Some((seller, surplus(quality, self.price(good, seller), toll)?))
-        }));
+        ranked.extend(
+            offers
+                .iter()
+                .filter_map(|offer| Some((*offer, surplus(offer.quality, offer.price, offer.toll)?))),
+        );
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
         offers.clear();
-        offers.extend(ranked.iter().map(|&(seller, _)| seller));
-        let best = ranked.first().map(|&(seller, surplus)| {
-            let choice = Choice {
-                price: self.price(good, seller),
-                toll: self.toll(good, bot, self.road(good, bot, seller)),
-                quality: self.goods.shop_quality(good, seller),
-                own: false,
-            };
-            (choice, surplus)
+        offers.extend(ranked.iter().map(|&(offer, _)| offer));
+        let best = ranked.first().map(|&(Offer { price, toll, quality, .. }, surplus)| {
+            (Choice { price, toll, quality, own: false }, surplus)
         });
         fair.ranked = ranked;
         let own = self.has_goods(good, bot).then(|| Choice {
@@ -448,14 +454,13 @@ impl World {
     /// Без качества выступления различаются только ценой.
     pub(crate) fn cheapest_show(&self, bot: usize, fair: &mut Fair) -> Option<Choice> {
         let good = Good::Shows;
-        let full_price = |seller: usize| self.full_price(good, bot, seller, 1.0);
-        fair.offers_mut(good).sort_by(|&a, &b| full_price(a).total_cmp(&full_price(b)));
+        let full_price = |offer: &Offer| offer.full_price(good, 1.0);
+        fair.offers_mut(good).sort_by(|a, b| full_price(a).total_cmp(&full_price(b)));
         if self.has_goods(good, bot) {
             return Some(Choice { price: self.local_price(good, bot), toll: 0.0, quality: 1.0, own: true });
         }
-        let &seller = fair.offers_mut(good).first()?;
-        let toll = self.toll(good, bot, self.road(good, bot, seller));
-        Some(Choice { price: self.price(good, seller), toll, quality: 1.0, own: false })
+        let &Offer { price, toll, .. } = fair.offers_mut(good).first()?;
+        Some(Choice { price, toll, quality: 1.0, own: false })
     }
 
     /// Добавляет к увиденным афишам сегодняшние концерты известных боту артистов.
@@ -465,10 +470,10 @@ impl World {
             if wait == 0
                 && self.has_goods(Good::Shows, artist)
                 && self.can_attend(bot, artist)
-                && !fair.offers_mut(Good::Shows).contains(&artist)
+                && !fair.offers_mut(Good::Shows).iter().any(|offer| offer.seller == artist)
                 && self.knows_artist(bot, artist)
             {
-                fair.offers_mut(Good::Shows).push(artist);
+                fair.offers_mut(Good::Shows).push(self.offer(Good::Shows, bot, artist));
             }
         }
     }

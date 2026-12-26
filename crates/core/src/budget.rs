@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::choice::Shopper;
+use crate::choice::{Appetite, Shopper};
 use crate::goods::{Qty, UNIT, to_qty, to_units};
 use crate::market::Fair;
 use crate::math::pow;
@@ -40,6 +40,11 @@ impl Wish {
     fn plain(good: Good, qty: Qty, price: f64, value: f64, own_price: f64) -> Self {
         Self { good, qty, price, value, quality: 1.0, own_price: Some(own_price), shopper: None }
     }
+
+    /// Товар сегодня не нужен. Цена тогда не важна, и узнавать её незачем.
+    fn nothing(good: Good) -> Self {
+        Self::plain(good, 0, 0.0, 0.0, 0.0)
+    }
 }
 
 impl World {
@@ -68,13 +73,13 @@ impl World {
         };
 
         let pace = self.pace(bot, usual);
-        let mut wishes = PERSONAL.map(|good| {
+        let wishes = PERSONAL.map(|good| {
             let mut qty = self.whole_lots(good, self.wanted(good, bot));
             if good == Good::Phones && self.may_replace_phone(bot) {
                 qty = UNIT;
             }
             if !self.is_available(good) {
-                return Wish::plain(good, 0, self.local_price(good, bot), 0.0, 0.0);
+                return Wish::nothing(good);
             }
             if good.is_hired() {
                 return self.hiring_wish(good, bot, fair);
@@ -85,12 +90,13 @@ impl World {
             }
             // На одном рынке число бросков за едой меняет, каких портных увидит бот: там ищут всегда.
             let always = !self.config.switches.distance;
+            let mut appetite = None;
             let price = match good {
                 Good::Food | Good::Clothes if always => self.find_offers(good, bot, fair, rng),
-                _ if qty == 0 => self.local_price(good, bot),
+                _ if qty == 0 => return Wish::nothing(good),
                 Good::Food => self.find_offers(good, bot, fair, rng),
                 Good::Clothes | Good::Furniture | Good::Phones | Good::Shows
-                    if self.is_hopeless(good, bot, usual, pace, fair) =>
+                    if self.is_hopeless(good, bot, (usual, pace), fair, &mut appetite) =>
                 {
                     fair.offers_mut(good).clear();
                     self.local_price(good, bot)
@@ -109,23 +115,22 @@ impl World {
             };
             let concerts = good == Good::Shows && !fair.concerts.is_empty();
             if qty > 0 && (self.is_judged_by_quality(good) || concerts) {
-                return self.weighed_wish(good, bot, qty, usual, pace, fair);
+                return self.weighed_wish(good, bot, qty, (usual, pace), appetite, fair);
             }
-            let value = if qty > 0 { self.benefit(good, bot) / price } else { 0.0 };
-            Wish::plain(good, qty, price, value, self.local_price(good, bot))
+            if qty == 0 {
+                return Wish::nothing(good);
+            }
+            Wish::plain(good, qty, price, self.benefit(good, bot) / price, self.local_price(good, bot))
         });
         if self.is_review_day(bot) {
             self.bots.need_savings[bot] =
                 self.reviewed(bot, &self.bots.need_savings[bot], &wishes, usual, pace);
         }
-        wishes.sort_by(|a, b| b.value.total_cmp(&a.value));
-        put_food_before_pleasures(&mut wishes);
         let mut spent = 0;
-        for wish in wishes {
+        for place in shopping_order(&wishes).into_iter().flatten() {
+            let wish = &wishes[place];
             let limit = if wish.good == Good::Food { budget } else { usual };
-            if wish.value > 0.0 {
-                spent += self.obtain(bot, wish, limit, (limit - spent).max(0), fair)?;
-            }
+            spent += self.obtain(bot, wish, limit, (limit - spent).max(0), fair)?;
         }
         Ok(())
     }
@@ -141,7 +146,15 @@ impl World {
 
     /// Не нашёл бы ничего подходящего, даже обойдя весь рынок. Телефоны и билеты проверяем, только пока никто не
     /// распродался: иначе пропущенный поиск изменил бы то, что увидят следующие.
-    fn is_hopeless(&self, good: Good, bot: usize, usual: Money, pace: Money, fair: &Fair) -> bool {
+    /// Оценку бота оставляет в `appetite`: она ещё пригодится у прилавка.
+    fn is_hopeless(
+        &self,
+        good: Good,
+        bot: usize,
+        (usual, pace): (Money, Money),
+        fair: &Fair,
+        appetite: &mut Option<Appetite>,
+    ) -> bool {
         // Свою вещь мастер ценит не по той цене, которую просит с других.
         if !self.is_judged_by_quality(good) || self.has_goods(good, bot) {
             return false;
@@ -157,18 +170,21 @@ impl World {
         } else if good != Good::Furniture && !fair.is_fresh(good) {
             return false;
         }
-        !self.may_find(good, &shopper, fair)
+        let appetite = appetite.insert(self.appetite(good, &shopper));
+        !self.may_find(good, &shopper, appetite, fair)
     }
 
     /// Нанять мастера на часть дня: построить дом, вылечиться или взять урок. Голодному не до того.
     fn hiring_wish(&self, good: Good, bot: usize, fair: &mut Fair) -> Wish {
-        let market_price = self.local_price(good, bot);
-        let nothing = Wish::plain(good, 0, market_price, 0.0, 0.0);
         fair.offers_mut(good).clear();
         let shopper = Shopper::plain(bot);
         let is_needed = good != Good::Medicine || self.bots.illness[bot] > 0.0;
-        if !is_needed || self.is_hungry(bot) || !self.may_find(good, &shopper, fair) {
-            return nothing;
+        if !is_needed || self.is_hungry(bot) {
+            return Wish::nothing(good);
+        }
+        let appetite = self.appetite(good, &shopper);
+        if !self.may_find(good, &shopper, &appetite, fair) {
+            return Wish::nothing(good);
         }
         let purpose = match good {
             Good::Medicine => Purpose::MedicineOffers,
@@ -177,15 +193,16 @@ impl World {
         };
         let mut rng = self.rng(bot, purpose);
         let mut price = self.find_offers(good, bot, fair, &mut rng);
+        let market_price = self.local_price(good, bot);
         // Дом себе построить и вылечить себя можно, а выучить самого себя – нет.
         let own_price = (good != Good::Lessons).then_some(market_price);
         if own_price.is_none() {
             let Some(&cheapest) = fair.offers_mut(good).first() else {
-                return nothing;
+                return Wish::nothing(good);
             };
-            price = self.full_price(good, bot, cheapest, 1.0);
+            price = cheapest.full_price(good, 1.0);
         }
-        let qty = self.worth_taking(good, &shopper, 1.0, price);
+        let qty = self.worth_taking_with(good, &appetite, 1.0, price);
         let value = if qty > 0 { self.benefit(good, bot) / price } else { 0.0 };
         Wish { shopper: Some(shopper), own_price, ..Wish::plain(good, qty, price, value, market_price) }
     }
@@ -213,8 +230,8 @@ impl World {
         good: Good,
         bot: usize,
         qty: Qty,
-        usual: Money,
-        pace: Money,
+        (usual, pace): (Money, Money),
+        appetite: Option<Appetite>,
         fair: &mut Fair,
     ) -> Wish {
         let savings = &self.bots.need_savings[bot];
@@ -224,16 +241,17 @@ impl World {
             self.add_known_concerts(bot, fair);
         }
         let judged = self.is_judged_by_quality(good);
-        let choice = if judged { self.choose(good, &shopper, fair) } else { self.cheapest_show(bot, fair) };
+        let choice =
+            if judged { self.choose(good, &shopper, appetite, fair) } else { self.cheapest_show(bot, fair) };
         if good == Good::Shows && self.waits_for_concert(&shopper, choice, fair) {
             fair.offers_mut(good).clear();
-            return Wish::plain(good, 0, self.local_price(good, bot), 0.0, 0.0);
+            return Wish::nothing(good);
         }
         let (price, toll, quality, own) = match choice {
             Some(choice) => (choice.price, choice.toll, choice.quality, choice.own),
             // Сегодня подходящего не видно, но копить бот не бросает.
             None if is_goal => (savings.price, 0.0, savings.quality, false),
-            None => return Wish::plain(good, 0, self.local_price(good, bot), 0.0, 0.0),
+            None => return Wish::nothing(good),
         };
         let benefit = if judged { self.benefit_of(good, bot, quality) } else { self.benefit(good, bot) };
         Wish {
@@ -278,7 +296,7 @@ impl World {
         }
         if qty > 0 {
             let before = self.goods.own(Good::Tools, bot);
-            self.obtain(bot, wish, budget, budget, fair)?;
+            self.obtain(bot, &wish, budget, budget, fair)?;
             self.buy_machine_tools(bot, working, self.goods.own(Good::Tools, bot) - before)?;
         }
         Ok(())
@@ -312,7 +330,7 @@ impl World {
     fn obtain(
         &mut self,
         bot: usize,
-        wish: Wish,
+        wish: &Wish,
         budget: Money,
         left: Money,
         fair: &Fair,
@@ -328,7 +346,7 @@ impl World {
         }
         let saved = if is_goal { self.savings(good, bot).amount } else { 0 };
         let available = left - added + saved;
-        let (taken, taken_cost) = self.take_own(bot, &wish, available, fair)?;
+        let (taken, taken_cost) = self.take_own(bot, wish, available, fair)?;
         let (wanted, left) = (wish.qty - taken, available - taken_cost);
         let cost = taken_cost + self.buy(good, bot, wanted, left, fair, wish.shopper.as_ref())?;
         let from_savings = cost.min(saved);
@@ -484,17 +502,30 @@ impl World {
     }
 }
 
-/// Билеты, телефоны, дом и мебель не покупают вперёд еды, даже если они выгоднее. Одежда спорит с едой на равных,
-/// как и раньше.
-fn put_food_before_pleasures(wishes: &mut [Wish]) {
-    let position = |wanted: fn(Good) -> bool| wishes.iter().position(|wish| wanted(wish.good));
+/// В каком порядке исполнять желания: от самых полезных, ненужное пропуская. Переставляются номера, а не сами
+/// желания: те велики. Билеты, телефоны, дом и мебель не покупают вперёд еды, даже если они выгоднее. Одежда
+/// спорит с едой на равных, как и раньше.
+fn shopping_order(wishes: &[Wish; PERSONAL.len()]) -> [Option<usize>; PERSONAL.len()] {
+    let mut order = [None; PERSONAL.len()];
+    let mut count = 0;
+    for (place, wish) in wishes.iter().enumerate().filter(|(_, wish)| wish.value > 0.0) {
+        let is_better = |other: &Option<usize>| other.is_some_and(|other| wishes[other].value >= wish.value);
+        let before = order[..count].iter().take_while(|other| is_better(other)).count();
+        order.copy_within(before..count, before + 1);
+        order[before] = Some(place);
+        count += 1;
+    }
+    let position = |wanted: fn(Good) -> bool| {
+        order[..count].iter().flatten().position(|&place| wanted(wishes[place].good))
+    };
     let food = position(|good| good == Good::Food);
     let pleasure = position(|good| !matches!(good, Good::Food | Good::Clothes | Good::Tools));
     if let (Some(food), Some(pleasure)) = (food, pleasure)
         && pleasure < food
     {
-        wishes[pleasure..=food].rotate_right(1);
+        order[pleasure..=food].rotate_right(1);
     }
+    order
 }
 
 #[cfg(test)]

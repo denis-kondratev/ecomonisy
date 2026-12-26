@@ -37,8 +37,8 @@
   python3 scripts/calibrate.py care --out out/care-1001 --seed 1001   # то же на других 20 seed
 
 Расстояния и торговцы (план этапа 2г), тоже одной командой:
-  python3 scripts/calibrate.py trade --out out/trade            # пять миров по 30 лет и шесть по 10, около 12 минут
-  python3 scripts/calibrate.py trade --out out/trade-1101 --seed 1101   # то же на других 20 seed
+  python3 scripts/calibrate.py trade --out out/trade            # восемь миров по 30 лет и шесть по 10, около 17 минут
+  python3 scripts/calibrate.py trade --out out/trade-1301 --seed 1301   # то же на других 20 seed
 
 Критерии считает сам `economy --check`. Здесь к ним добавлены абсолютные показатели: критерии сравнивают
 цены со 2-м годом и не заметят мир, который рухнул раньше. Пометка в таблице – подсказка, а не критерий.
@@ -215,6 +215,9 @@ CARE_NUMBERS = {
 TRADE_WORLDS = {
     "base": ("всё включено", {}),
     "trade.no_traders": ("без торговцев", {"switches.traders": False}),
+    "trade.no_discount": ("без правила цены", {"switches.trader_discount": False}),
+    "trade.no_fame": ("без правила заметности", {"switches.trader_fame": False}),
+    "trade.first_traders": ("без обоих правил", {"switches.trader_discount": False, "switches.trader_fame": False}),
     "trade.no_land": ("без земли", {"switches.land": False}),
     "trade.no_distance": ("без расстояний", ONE_MARKET),
     "trade.stage_2d2": ("этап 2д.2", STAGE_2D2),
@@ -1810,6 +1813,9 @@ def command_trade(args, config):
     metrics = {
         "Торговцев": (lambda n, y: yearly(n, y, "trade_workers"), 1, 1),
         "Разброс цен между сёлами": (lambda n, y: once(n, y, "spread"), 3, 1),
+        "Разброс цен одежды": (lambda n, y: once(n, y, "spread_clothes"), 3, 1),
+        "Разброс цен инструментов": (lambda n, y: once(n, y, "spread_tools"), 3, 1),
+        "Перепродажа, % покупок": (lambda n, y: once(n, y, "resold"), 2, 100),
         "Продано за месяц, тыс. монет в ценах 5-го года": (sold, 1, 0.001),
         "Тратят за день, % денег": (lambda n, y: yearly(n, y, "turnover"), 3, 100),
         "У богатых 10%, % денег": (lambda n, y: yearly(n, y, "top10_money_share"), 1, 100),
@@ -1837,8 +1843,18 @@ def command_trade(args, config):
                 rows.append([word, level(old, d, s), *(f"{mean(value(n, year)) * s:.{d}f}: {show_gap(value(n, year), old, d, s)}" for n in names)])
             table(["", title("base"), *map(title, names)], rows)
 
+    print("\n## Что даёт каждое правило торговцев: разница с миром без торговцев\n")
+    gains = ("Разброс цен между сёлами", "Разброс цен одежды", "Разброс цен инструментов", "Продано за месяц, тыс. монет в ценах 5-го года", "Голодных, %")
+    rows = []
+    for year in (10, 30):
+        for name in ("base", "trade.no_discount", "trade.no_fame", "trade.first_traders"):
+            pay = [a / b for a, b in zip(*(annual[name].get((year, key), {}).values() for key in ("trader_income", "other_income")))] if len(known(name, year, "trader_income")) == len(seeds) else []
+            cells = [show_gap(value(name, year), value("trade.no_traders", year), d, s) for value, d, s in map(metrics.get, gains)]
+            rows.append([str(year), title(name), average(name, year, "mean_traders", 1), f"{mean(pay):.2f}" if pay else "–", average(name, year, "trips", 0), average(name, year, "trip_days", 1), average(name, year, "lost_trips", 0, 100), average(name, year, "resold", 2, 100), *cells])
+    table(["Год", "Мир", "Торговцев", "Доход к остальным", "Рейсов за год", "Дней в рейсе", "Убыточных, %", "Перепродажа, %", *gains], rows)
+
     print("\n## Вклад торговцев по годам: полный мир минус тот же без торговцев\n")
-    shown = ("Разброс цен между сёлами", "Продано за месяц, тыс. монет в ценах 5-го года", "Тратят за день, % денег", "Голодных, %")
+    shown = ("Разброс цен между сёлами", "Разброс цен одежды", "Продано за месяц, тыс. монет в ценах 5-го года", "Тратят за день, % денег", "Голодных, %")
     rows = []
     for year in (3, 5, 10, 15, 20, 25, 30):
         pairs = [(metrics[word], word) for word in shown]

@@ -140,16 +140,6 @@ impl World {
         if good.is_hired() { 1.0 + road } else { 1.0 }
     }
 
-    /// Во что обойдётся единица товара у этого продавца. Дорога целиком ложится на одну покупку: из `units` единиц.
-    pub(crate) fn full_price(&self, good: Good, buyer: usize, seller: usize, units: f64) -> f64 {
-        let price = self.price(good, seller);
-        let road = self.road(good, buyer, seller);
-        if road == 0.0 {
-            return price;
-        }
-        price * Self::with_road(good, road) + self.toll(good, buyer, road) / units
-    }
-
     /// Утро: вчерашняя дорога отнимает часть рабочего дня. Возвращает, сколько от него осталось.
     pub(crate) fn time_after_road(&mut self, bot: usize) -> f64 {
         let owed = &mut self.bots.road_owed[bot];
