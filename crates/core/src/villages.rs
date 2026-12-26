@@ -1,4 +1,4 @@
-//! Сёла: у каждого свой рынок и своя земля, а дорога между ними стоит времени (раздел 7 описания).
+//! Сёла: у каждого свой рынок и своя земля, а дорога между ними стоит времени (раздел 6 описания).
 
 use serde::{Deserialize, Serialize};
 
@@ -174,7 +174,7 @@ impl World {
     /// Почём в селе вещь качества 1. `None` – её там давно не продавали.
     pub fn village_price(&self, good: Good, village: usize) -> Option<f64> {
         let stall = &self.villages.stalls[village][good as usize];
-        self.is_remembered(stall).then(|| stall.price / stall.quality)
+        self.is_remembered(stall).then_some(stall.price / stall.quality)
     }
 
     fn is_remembered(&self, stall: &Stall) -> bool {

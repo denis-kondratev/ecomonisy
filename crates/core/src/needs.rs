@@ -128,7 +128,7 @@ impl World {
         (food / self.config.needs.hunger_threshold).clamp(0.0, 1.0)
     }
 
-    pub(crate) fn is_hungry(&self, bot: usize) -> bool {
+    pub fn is_hungry(&self, bot: usize) -> bool {
         self.satiety(bot) < 1.0
     }
 

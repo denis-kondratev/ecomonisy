@@ -36,6 +36,10 @@
   python3 scripts/calibrate.py care --out out/care              # семь миров по 30 лет и шесть по 10, около 10 минут
   python3 scripts/calibrate.py care --out out/care-1001 --seed 1001   # то же на других 20 seed
 
+Расстояния и торговцы (план этапа 2г), тоже одной командой:
+  python3 scripts/calibrate.py trade --out out/trade            # пять миров по 30 лет и шесть по 10, около 12 минут
+  python3 scripts/calibrate.py trade --out out/trade-1101 --seed 1101   # то же на других 20 seed
+
 Критерии считает сам `economy --check`. Здесь к ним добавлены абсолютные показатели: критерии сравнивают
 цены со 2-м годом и не заметят мир, который рухнул раньше. Пометка в таблице – подсказка, а не критерий.
 Нужен Python 3.11 или новее, сторонних пакетов нет.
@@ -166,7 +170,9 @@ LONG_WORLDS = {
 # Опыты этапа 2д.1: каждое правило отдельно и числа дома вдвое больше и меньше.
 NO_HOMES = {"switches.housing": False, "switches.furniture": False}
 CARE = ("furniture_plenty", "medicine", "lessons", "reserve", "ceiling")
-STAGE_2D1 = {f"switches.{name}": False for name in CARE}
+ONE_MARKET = {"switches.distance": False, "switches.land": False, "switches.traders": False}
+STAGE_2D2 = {**ONE_MARKET, "furniture.plenty_power": 1.0}
+STAGE_2D1 = {**STAGE_2D2, **{f"switches.{name}": False for name in CARE}}
 STAGE_2C1 = {**NO_HOMES, **STAGE_2D1, "switches.leftover_floor": False}
 HOME_WORLDS = {
     "base": ("всё включено", {}),
@@ -204,6 +210,22 @@ CARE_NUMBERS = {
     "care.reserve_12": ("запас 12 месяцев", {"reserve.months": 12.0}),
     "care.illness_1": ("1 болезнь в год", {"medicine.illnesses_per_year": 1.0}),
     "care.illness_4": ("4 болезни в год", {"medicine.illnesses_per_year": 4.0}),
+}
+# Опыты этапа 2г: полный мир без каждого правила (30 лет) и числа вдвое больше и меньше (10 лет).
+TRADE_WORLDS = {
+    "base": ("всё включено", {}),
+    "trade.no_traders": ("без торговцев", {"switches.traders": False}),
+    "trade.no_land": ("без земли", {"switches.land": False}),
+    "trade.no_distance": ("без расстояний", ONE_MARKET),
+    "trade.stage_2d2": ("этап 2д.2", STAGE_2D2),
+}
+TRADE_NUMBERS = {
+    "trade.road_001": ("дорога 0,01", {"villages.road_days": 0.01}),
+    "trade.road_004": ("дорога 0,04", {"villages.road_days": 0.04}),
+    "trade.cart_15": ("повозка 15", {"goods.trade.output": 15.0}),
+    "trade.cart_60": ("повозка 60", {"goods.trade.output": 60.0}),
+    "trade.land_wide": ("земля 0,5–1,5", {"land.min": 0.5, "land.max": 1.5}),
+    "trade.land_wide_alone": ("она же без торговцев", {"land.min": 0.5, "land.max": 1.5, "switches.traders": False}),
 }
 # Минимальных единиц в монете, как `COIN` в ядре.
 COIN = 100_000
@@ -1723,6 +1745,202 @@ def command_care(args, config):
     table(["Год урока", "Прибавка дохода за год к цене"], rows)
 
 
+def command_trade(args, config):
+    """Сёла, земля и торговцы: цена расстояний, что возят, кто торгует и богатеют ли сёла."""
+    out = args.out
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = hashlib.sha256(args.binary.read_bytes() + args.config.read_bytes() + str(config["seed"]).encode()).hexdigest()
+    if (out / "stamp.txt").exists() and (out / "stamp.txt").read_text() != stamp:
+        sys.exit(f"{out}: результаты другой сборки или других настроек, выберите новую папку")
+    (out / "stamp.txt").write_text(stamp)
+    worlds = TRADE_WORLDS | TRADE_NUMBERS
+    for name, (_, changes) in worlds.items():
+        path = out / f"{name}.toml"
+        path.write_text(to_toml(changed(config, changes)))
+        files = [part for kind in ("quality", "trade") for part in (f"--{kind}-csv", out / f"{name}-{kind}.csv")]
+        jobs = {f"{name}.csv": ["--years", "30" if name in TRADE_WORLDS else "10", "--seeds", str(SEEDS), "--csv", out / f"{name}.csv", *files]}
+        if name == "base":
+            jobs = {"base.txt": ["--check"], "base-bots.csv": ["--seeds", str(SEEDS), "--bots-csv", out / "base-bots.csv"], **jobs}
+        for result, options in jobs.items():
+            if not (out / result).exists():
+                done = subprocess.run([args.binary, "--config", path, *options], capture_output=True, text=True)
+                if done.returncode and result != "base.txt":
+                    sys.exit(f"{name}: {done.stderr or done.stdout}")
+                if result == "base.txt":
+                    (out / result).write_text(done.stdout + done.stderr)
+                print(f"{result}: готово", file=sys.stderr, flush=True)
+    title = lambda name: worlds[name][0]
+    goods = (*GOODS, "shows", "phones", "housing", "furniture", "medicine", "lessons")
+    words = dict(zip(goods, ("Еда", "Одежда", "Инструменты", "Билеты", "Телефоны", "Дом", "Мебель", "Врачи", "Учителя")))
+    carried = ("food", "clothes", "tools", "phones", "furniture")
+    annual, monthly = {}, {}
+    for name in worlds:
+        found = annual[name] = {}
+        for kind in ("quality", "trade"):
+            for row in read(out / f"{name}-{kind}.csv"):
+                found.setdefault((int(row["year"]), row["name"]), {})[row["seed"]] = row["value"]
+        monthly[name] = by_seed(read(out / f"{name}.csv"))
+    seeds = list(monthly["base"])
+
+    def once(name, year, key):
+        """Годовой показатель каждого мира. Нет записи – в этом году такого не было."""
+        return [annual[name].get((year, key), {}).get(seed) or 0 for seed in seeds]
+
+    def known(name, year, key):
+        """То же, но только миры, где показатель есть."""
+        return list(annual[name].get((year, key), {}).values())
+
+    def yearly(name, year, key):
+        """Среднее по месяцам года."""
+        return [mean([r[key] or 0 for r in rows if (year - 1) * YEAR < r["day"] <= year * YEAR]) for rows in monthly[name].values()]
+
+    def level(values, digits, scale=1):
+        center, half, _ = interval([value * scale for value in values])
+        return f"{center:.{digits}f} ({center - half:.{digits}f}…{center + half:.{digits}f})"
+
+    def average(name, year, key, digits, scale=1):
+        values = known(name, year, key)
+        return f"{mean(values) * scale:.{digits}f}" if values else "–"
+
+    print("Парные разницы на одних и тех же seed, в скобках 95% интервал. Жирным – интервал не включает ноль.\n\n## Критерии (10 лет)\n")
+    text = (out / "base.txt").read_text()
+    print("\n".join(line for line in text.splitlines() if re.match(r"^(да|нет|НЕТ)\s|^дополнительно|^Внимание|^Выполнено", line)))
+    prices = {good: mean(yearly("trade.no_traders", 5, f"{good}_price")) for good in goods}
+    sold = lambda n, y: [sum(values) / COIN for values in zip(*([price * x for x in yearly(n, y, f"{good}_sales")] for good, price in prices.items()))]
+    metrics = {
+        "Торговцев": (lambda n, y: yearly(n, y, "trade_workers"), 1, 1),
+        "Разброс цен между сёлами": (lambda n, y: once(n, y, "spread"), 3, 1),
+        "Продано за месяц, тыс. монет в ценах 5-го года": (sold, 1, 0.001),
+        "Тратят за день, % денег": (lambda n, y: yearly(n, y, "turnover"), 3, 100),
+        "У богатых 10%, % денег": (lambda n, y: yearly(n, y, "top10_money_share"), 1, 100),
+        "Джини": (lambda n, y: yearly(n, y, "money_gini"), 3, 1),
+        "Голодных, %": (lambda n, y: yearly(n, y, "hungry_share"), 2, 100),
+        "Уровень жизни": (lambda n, y: once(n, y, "level"), 2, 1),
+        "Средний опыт": (lambda n, y: once(n, y, "skill"), 3, 1),
+        "С телефоном у беднейших 20%, %": (lambda n, y: once(n, y, "phone_owners_fifth1"), 1, 100),
+        "Артистов": (lambda n, y: yearly(n, y, "shows_workers"), 1, 1),
+        "Билетов в месяц": (lambda n, y: yearly(n, y, "shows_sales"), 0, 1),
+        "Самый большой зал, мест": (lambda n, y: yearly(n, y, "largest_hall"), 0, 1),
+        "Фермеров": (lambda n, y: yearly(n, y, "food_workers"), 0, 1),
+        "Фермеров на 80% еды": (lambda n, y: yearly(n, y, "food_main_makers"), 1, 1),
+        "Портных на 80% одежды": (lambda n, y: yearly(n, y, "clothes_main_makers"), 1, 1),
+        "Времени в дороге, % рабочего": (lambda n, y: once(n, y, "lost_days"), 2, 100),
+        "Цена еды, монет": (lambda n, y: yearly(n, y, "food_price"), 4, 1 / COIN),
+        "Цена одежды, монет": (lambda n, y: yearly(n, y, "clothes_price"), 3, 1 / COIN),
+    }
+    for names, years in ((list(TRADE_WORLDS)[1:], (10, 30)), (list(TRADE_NUMBERS), (10,))):
+        for year in years:
+            print(f"\n## {year}-й год: значение и разница с миром «{title('base')}»\n")
+            rows = []
+            for word, (value, d, s) in metrics.items():
+                old = value("base", year)
+                rows.append([word, level(old, d, s), *(f"{mean(value(n, year)) * s:.{d}f}: {show_gap(value(n, year), old, d, s)}" for n in names)])
+            table(["", title("base"), *map(title, names)], rows)
+
+    print("\n## Вклад торговцев по годам: полный мир минус тот же без торговцев\n")
+    shown = ("Разброс цен между сёлами", "Продано за месяц, тыс. монет в ценах 5-го года", "Тратят за день, % денег", "Голодных, %")
+    rows = []
+    for year in (3, 5, 10, 15, 20, 25, 30):
+        pairs = [(metrics[word], word) for word in shown]
+        rows.append([str(year), *(show_gap(value("base", year), value("trade.no_traders", year), d, s) for (value, d, s), _ in pairs)])
+    table(["Год", *shown], rows)
+    print("\nТо же на 10-й год, когда земля отличается сильнее, 0,5–1,5.\n")
+    table(list(shown), [[show_gap(value("trade.land_wide", 10), value("trade.land_wide_alone", 10), d, s) for value, d, s in map(metrics.get, shown)]])
+
+    years = (1, 2, 3, 5, 10, 15, 20, 25, 30)
+    print("\n## Тридцать лет, всё включено\n")
+    late = {"Тратят за день, %": ("turnover", 3, 100), "У богатых 10%, %": ("top10_money_share", 1, 100), "Джини": ("money_gini", 3, 1), "Голодных, %": ("hungry_share", 2, 100)}
+    table(["Год", *(f"{word}, {who}" for word in late for who in ("сейчас", "2д.2"))], [[str(y), *(f"{mean(yearly(n, y, key)) * s:.{d}f}" for key, d, s in late.values() for n in ("base", "trade.stage_2d2"))] for y in years])
+    print("\nСредние цены, монет.\n")
+    table(["Год", *words.values()], [[str(y), *(f"{mean(yearly('base', y, f'{g}_price')) / COIN:.3g}" for g in goods)] for y in years])
+    print("\nСколько ботов в каждой профессии.\n")
+    table(["Год", *words.values(), "Торговля"], [[str(y), *(f"{mean(yearly('base', y, f'{g}_workers')):.0f}" for g in (*goods, "trade"))] for y in years])
+
+    print("\n## Почему деньги лежат\n\nПервые три строки – доли денег пятой части за день, %. Остальные – что остановило владельцев этих денег, вместе 100%.\n")
+    stops = {
+        "можно потратить": "limit", "потрачено": "spent", "на инструменты": "tools", "дневной предел выбран": "budget", "копит на крупное": "saving", "не встретил подходящего": "not_met",
+        "дороже ценности": "too_dear", "личный потолок": "ceiling", "бережливость": "frugality", "нечего купить": "empty_market",
+    }
+    for y in (10, 20, 30):
+        print(f"\n{y}-й год.")
+        table(["Что с деньгами", *(f"{i}-я пятая" for i in range(1, 6))], [[word, *(average("base", y, f"idle_{key}_fifth{i}", 1, 100) for i in range(1, 6))] for word, key in stops.items()])
+    print("\n## Рейсы\n")
+    kinds = {
+        "Торговцев": ("mean_traders", 1, 1), "Без дела, % дней": ("idle_traders", 0, 100), "Рейсов за год": ("trips", 0, 1), "Дней в рейсе": ("trip_days", 1, 1),
+        "Расстояние, клеток": ("trip_distance", 1, 1), "Убыточных, %": ("lost_trips", 0, 100), "Брошенных, %": ("abandoned", 0, 100), "Выручка к закупке": ("markup", 2, 1),
+        "Перепродажа, % покупок": ("resold", 2, 100), "Голодают, % дней": ("hungry_traders", 1, 100), "Торговцы среди голодных, %": ("hungry_who_trade", 0, 100),
+    }
+    rows = []
+    for y in years:
+        pay = [a / b for a, b in zip(*(known("base", y, key) for key in ("trader_income", "other_income")))] if len(known("base", y, "trader_income")) == len(seeds) else []
+        rows.append([str(y), *(average("base", y, key, d, s) for key, d, s in kinds.values()), f"{mean(pay):.2f}" if pay else "–"])
+    table(["Год", *kinds, "Доход торговца к остальным"], rows)
+    print("\nЧто возят: доля рейсов, %.\n")
+    table(["Год", *(words[g] for g in carried)], [[str(y), *(average("base", y, f"trips_{g}", 1, 100) for g in carried)] for y in years])
+    print("\nРазброс цен между сёлами: с торговцами / без них.\n")
+    table(["Год", *(words[g] for g in carried)], [[str(y), *(f"{average('base', y, f'spread_{g}', 3)} / {average('trade.no_traders', y, f'spread_{g}', 3)}" for g in carried)] for y in years])
+
+    print("\n## Кто что делает: сёла и земля\n\nСвязь выпуска села с его землёй – от -1 до 1. Неровность – разброс выпуска сёл к среднему.\n")
+    parts = {"Завезли торговцы, %": ("carried", 2, 100), "Съездили сами, %": ("fetched", 2, 100), "Связь с землёй": ("land", 2, 1), "Неровность": ("uneven", 2, 1)}
+    for y in (3, 10, 30):
+        print(f"\n{y}-й год.")
+        table(["Товар", *parts], [[words[g], *(average("base", y, f"{key}_{g}", d, s) for key, d, s in parts.values())] for g in carried])
+
+    print("\n## Богатеют ли сёла\n\nДеньги на жителя. Связь – по 16 сёлам каждого мира, от -1 до 1.\n")
+    count = config["villages"]["per_side"] ** 2
+    village = lambda y, key, seed: [annual["base"][y, f"village_{key}_{i}"][seed] for i in range(count)]
+    link = lambda a, b: statistics.correlation(a, b)
+    rows = []
+    for y in years:
+        money = [village(y, "money", seed) for seed in seeds]
+        ends = [max(m) / min(m) for m in money]
+        rows.append([
+            str(y), average("base", y, "village_gap", 2), average("trade.no_traders", y, "village_gap", 2), average("trade.no_land", y, "village_gap", 2), f"{statistics.median(ends):.1f}",
+            level([link(m, village(1, "money", seed)) for m, seed in zip(money, seeds)], 2) if y > 1 else "–",
+            level([link(m, village(y, "land", seed)) for m, seed in zip(money, seeds)], 2),
+        ])
+    table(["Год", "Разброс к среднему", "без торговцев", "без земли", "Богатейшее к беднейшему, медиана", "Связь с деньгами 1-го года", "Связь со средней землёй"], rows)
+    late_pairs = [(link(village(10, "money", seed), village(20, "money", seed)), link(village(20, "money", seed), village(30, "money", seed))) for seed in seeds]
+    print(f"\nСвязь денег сёл 10-го и 20-го года: {level([a for a, _ in late_pairs], 2)}, 20-го и 30-го: {level([b for _, b in late_pairs], 2)}.")
+
+    bots = {}
+    for row in read(out / "base-bots.csv"):
+        bots.setdefault((row["seed"], int(row["year"])), []).append(row)
+    print("\n## Кто становится торговцем\n\nСредние по всем мирам. Деньги – место по богатству в своём мире год назад, от 0 до 1. Черты – от 0 до 1.\n")
+    traits = ("resolve", "ambition", "envy", "frugality")
+    rows = []
+    for y in (2, 3, 5, 10):
+        fresh, rest = [], []
+        for seed in seeds:
+            before = sorted(bots[seed, y - 1], key=lambda r: r["money"])
+            rank = {r["bot"]: i / (len(before) - 1) for i, r in enumerate(before)}
+            old = {r["bot"]: r for r in before}
+            for r in bots[seed, y]:
+                past = old[r["bot"]]
+                if past["profession"] != "trade":
+                    (fresh if r["profession"] == "trade" else rest).append([rank[r["bot"]], r["talent"], past["career_changes"], *(r[t] for t in traits)])
+        for who, group in (("новые торговцы", fresh), ("остальные", rest)):
+            rows.append([str(y), who, str(len(group)), *(f"{mean(column):.2f}" for column in zip(*group))] if group else [str(y), who, "0"])
+    table(["Год", "Кто", "Ботов", "Деньги", "Талант", "Менял дело раньше, раз", "Решимость", "Амбициозность", "Завистливость", "Бережливость"], rows)
+
+    print("\nЧто с ними через 10 лет: деньги к среднему в мире.\n")
+    traded, rich = {}, []
+    for seed in seeds:
+        for y in range(1, 11):
+            for r in bots[seed, y]:
+                if r["profession"] == "trade":
+                    traded[seed, r["bot"]] = traded.get((seed, r["bot"]), 0) + 1
+    groups = {"ни разу не застали торговцем": lambda n, now: n == 0, "торговал 1 год": lambda n, now: n == 1, "2–3 года": lambda n, now: 2 <= n <= 3, "4 года и дольше": lambda n, now: n >= 4, "торгует сейчас": lambda n, now: now}
+    for who, belongs in groups.items():
+        found = []
+        for seed in seeds:
+            world = bots[seed, 10]
+            average_money = mean([r["money"] for r in world])
+            found += [r["money"] / average_money for r in world if belongs(traded.get((seed, r["bot"]), 0), r["profession"] == "trade")]
+        rich.append([who, str(len(found)), f"{mean(found):.2f}", f"{statistics.median(found):.2f}"] if found else [who, "0", "–", "–"])
+    table(["Кто", "Ботов", "В среднем", "Медиана"], rich)
+
+
 def command_neighbours(args, config):
     """Разведочные меры: критерий 10 они не заменяют, а помогают понять его результат."""
     side = math.ceil(math.sqrt(config["population"]))
@@ -1770,7 +1988,7 @@ def command_neighbours(args, config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers", "trends", "neighbours", "rework", "growth", "quality", "money", "home", "care"))
+    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers", "trends", "neighbours", "rework", "growth", "quality", "money", "home", "care", "trade"))
     parser.add_argument("--out", type=Path, default=ROOT / "out/calibration", help="папка результатов")
     parser.add_argument("--config", type=Path, default=ROOT / "configs/default.toml")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/economy")
@@ -1797,6 +2015,7 @@ def main():
         "money": command_money,
         "home": command_home,
         "care": command_care,
+        "trade": command_trade,
     }
     commands[args.command](args, config)
 

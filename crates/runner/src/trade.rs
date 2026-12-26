@@ -35,6 +35,9 @@ struct Totals {
     other_days: f64,
     other_income: f64,
     idle_days: f64,
+    /// Голодные дни торговцев и всех ботов.
+    hungry_trader_days: f64,
+    hungry_days: f64,
     spent: f64,
     resold: f64,
     lost_days: f64,
@@ -139,6 +142,8 @@ impl TradeDiary {
 
     fn record_incomes(&mut self, world: &World) {
         for (bot, &profession) in world.bot_professions().iter().enumerate() {
+            let hungry = f64::from(u8::from(world.is_hungry(bot)));
+            self.totals.hungry_days += hungry;
             if world.is_training(bot) {
                 continue;
             }
@@ -147,6 +152,7 @@ impl TradeDiary {
             if profession == Good::Trade {
                 totals.trader_days += 1.0;
                 totals.trader_income += income;
+                totals.hungry_trader_days += hungry;
                 let is_idle =
                     world.cart(bot).is_none_or(|cart| cart.cargo.is_none() && cart.heading.is_none());
                 totals.idle_days += f64::from(u8::from(is_idle));
@@ -177,7 +183,7 @@ impl TradeDiary {
         let villages = std::mem::replace(&mut self.villages, vec![Default::default(); world.village_count()]);
         let mut year = std::mem::take(&mut self.year);
         year.traders = f64::from(world.workers()[Good::Trade as usize]);
-        year.trader_income = (totals.trader_days > 0.0).then(|| totals.trader_income / totals.trader_days);
+        year.trader_income = (totals.trader_days > 0.0).then_some(totals.trader_income / totals.trader_days);
         year.other_income = totals.other_income / totals.other_days.max(1.0);
         let spreads: Vec<f64> =
             totals.spread.iter().filter(|spread| spread.1 > 0.0).map(|spread| spread.0 / spread.1).collect();
@@ -188,6 +194,8 @@ impl TradeDiary {
         let mut add = |name: &str, value: f64| year.rows.push((name.to_string(), value));
         add("mean_traders", totals.trader_days / days);
         add("idle_traders", share(totals.idle_days, totals.trader_days));
+        add("hungry_traders", share(totals.hungry_trader_days, totals.trader_days));
+        add("hungry_who_trade", share(totals.hungry_trader_days, totals.hungry_days));
         add("resold", share(totals.resold, totals.spent));
         add("lost_days", totals.lost_days / days / bots);
         add("trips", totals.trips);
@@ -254,7 +262,7 @@ fn correlation(a: &[f64], b: &[f64]) -> Option<f64> {
     let spread = deviation(a) * deviation(b);
     let (mean_a, mean_b) = (mean(a), mean(b));
     let product = a.iter().zip(b).map(|(a, b)| (a - mean_a) * (b - mean_b)).sum::<f64>() / a.len() as f64;
-    (spread > 0.0).then(|| product / spread)
+    (spread > 0.0).then_some(product / spread)
 }
 
 #[cfg(test)]
@@ -289,6 +297,7 @@ mod tests {
         assert!(year.traders > 0.0 && year.trader_income.is_some() && year.spread.unwrap() > 0.0);
         assert!(value(year, "trips") > 0.0 && value(year, "resold") > 0.0);
         assert!((0.0..=1.0).contains(&value(year, "lost_trips")));
+        assert!((0.0..=1.0).contains(&value(year, "hungry_who_trade")));
         assert!(value(year, "trip_distance") >= 8.0, "ближе соседнего села ехать некуда");
         let shares: f64 = CARRIED.iter().map(|good| value(year, &format!("trips_{}", good.key()))).sum();
         assert!((shares - 1.0).abs() < 1e-9);
