@@ -38,7 +38,7 @@ async function start(): Promise<void> {
   let counts: Text[] = [];
 
   const showView = () => {
-    view = paint.value === "phones" ? VIEWS.phones : VIEWS.professions;
+    view = VIEWS[paint.value as keyof typeof VIEWS];
     const items = view.kinds.map(({ name, color }) => legendItem(name, color));
     element("legend").replaceChildren(...items.map(({ item }) => item));
     counts = items.map(({ value }) => value);
