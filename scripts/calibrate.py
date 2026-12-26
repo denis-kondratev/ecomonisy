@@ -17,12 +17,16 @@
   python3 scripts/calibrate.py rework --out out/rework          # голод мастеров и новость от знакомых
 
 Развитие мастеров (план этапа 2б), тоже одной командой:
-  python3 scripts/calibrate.py growth --out out/growth          # шесть миров, около 4 минут
+  python3 scripts/calibrate.py growth --out out/growth          # шесть миров, около 10 минут
   python3 scripts/calibrate.py growth --out out/growth-401 --seed 401   # то же на других 20 seed
 
 Качество (план этапа 2в), тоже одной командой:
   python3 scripts/calibrate.py quality --out out/quality        # десять миров, около 4 минут
   python3 scripts/calibrate.py quality --out out/quality-601 --seed 601   # то же на других 20 seed
+
+Почему деньги скапливаются (план этапа 2в.1), тоже одной командой:
+  python3 scripts/calibrate.py money --out out/money            # десять миров по 10 лет и четыре по 30, около 8 минут
+  python3 scripts/calibrate.py money --out out/money-801 --seed 801   # то же на других 20 seed
 
 Критерии считает сам `economy --check`. Здесь к ним добавлены абсолютные показатели: критерии сравнивают
 цены со 2-м годом и не заметят мир, который рухнул раньше. Пометка в таблице – подсказка, а не критерий.
@@ -124,12 +128,32 @@ QUALITY_WORLDS = {
     "quality.no_quality": ("без качества", NO_QUALITY),
     "quality.no_concerts": ("без концертов", NO_CONCERTS),
     "quality.neither": ("без обоих", {**NO_QUALITY, **NO_CONCERTS}),
-    "quality.stage_2b": ("этап 2б", {**NO_QUALITY, **NO_CONCERTS, "switches.stale_review": False}),
+    "quality.stage_2b": ("этап 2б", {**NO_QUALITY, **NO_CONCERTS, "switches.stale_review": False, "switches.need_floor": False}),
     "quality.choice_only": ("новый выбор, но всё простое", {"quality.max": 1, "quality.novice": 1}),
     "quality.fast": ("пробы вдвое короче", {"quality.trial_days": 45, "quality.settle_days": 15}),
     "quality.slow": ("пробы вдвое длиннее", {"quality.trial_days": 180, "quality.settle_days": 60}),
     "quality.no_stale_review": ("без правки голода", {"switches.stale_review": False}),
     "quality.plain": ("без качества, концертов и развития", {**NO_QUALITY, **NO_CONCERTS, **GROWTH_WORLDS["growth.none"][1]}),
+}
+# Опыты этапа 2в.1. Предположения проверяются на правилах этапа 2в: каждый мир отличается от него одним.
+STAGE_2C = {"switches.renewal": False, "switches.need_floor": False, "quality.step": 0.25}
+MONEY_WORLDS = {
+    "base": ("всё включено", {}),
+    "money.stage_2c": ("правила 2в", STAGE_2C),
+    "money.budget": ("бюджет вдвое больше", {**STAGE_2C, "market.daily_share": 0.04}),
+    "money.wardrobe": ("гардероб 1000", {**STAGE_2C, "consumption.wardrobe": 1000}),
+    "money.slow_wardrobe": ("гардероб 1000, носится столько же вещей", {**STAGE_2C, "consumption.wardrobe": 1000, "consumption.clothes_wear": 0.001}),
+    "money.renewal": ("гардероб обновляют", {**STAGE_2C, "switches.renewal": True}),
+    "money.step": ("шаг пробы 0,5", {**STAGE_2C, "quality.step": 0.5}),
+    "money.no_need_floor": ("без дна у цены в нужде", {"switches.need_floor": False}),
+    "money.step_double": ("шаг пробы 1", {"quality.step": 1.0}),
+    "money.base_budget": ("бюджет вдвое больше, новые правила", {"market.daily_share": 0.04}),
+}
+LONG_WORLDS = {
+    "base": "всё включено",
+    "money.stage_2c": "правила 2в",
+    "money.renewal": "2в и обновление гардероба",
+    "money.no_need_floor": "без дна у цены в нужде",
 }
 # Минимальных единиц в монете, как `COIN` в ядре.
 COIN = 100_000
@@ -188,6 +212,9 @@ def variants(config):
     for name, (_, changes) in QUALITY_WORLDS.items():
         if name != "base":
             yield name, changes
+    for name, (_, changes) in MONEY_WORLDS.items():
+        if name != "base":
+            yield name, changes
     for path, value in leaves(config):
         # Числа старого правила цены при новом ни на что не влияют.
         if path in ("seed", "population") or path.startswith("pricing.stock.") or path.endswith((".inputs", ".initial_share", ".rule")):
@@ -227,8 +254,10 @@ def command_run(args, config):
         command = [args.binary, "--check", "--config", path, "--csv", out / f"{name}.csv", "--trends-csv", out / f"{name}-trend.csv"]
         if args.command in ("growth", "quality"):
             command += ["--bots-csv", out / f"{name}-bots.csv"]
-        if args.command == "quality":
+        if args.command in ("quality", "money"):
             command += ["--quality-csv", out / f"{name}-quality.csv"]
+            if args.command == "money":
+                command += ["--wealth-csv", out / f"{name}-wealth.csv"]
             if name != "base":
                 # Критерии нужны только основному миру, без них прогон втрое короче.
                 command[1:2] = ["--seeds", str(SEEDS)]
@@ -1188,6 +1217,98 @@ def command_quality(args, config):
     table(["Мир", "Год", "Траты", "Продажи", "Уровень цен"], rows)
 
 
+def command_money(args, config):
+    """Почему деньги скапливаются: на что тратят богатые, что их держит и что меняет каждое правило."""
+    args.only, args.seconds = ",".join(MONEY_WORLDS), None
+    command_run(args, config)
+    for name in LONG_WORLDS:
+        path = args.out / f"{name}-long.csv"
+        if not path.exists():
+            command = [args.binary, "--config", args.out / f"{name}.toml", "--years", "30", "--seeds", str(SEEDS), "--csv", path]
+            subprocess.run(command, check=True, capture_output=True)
+    title = lambda name: MONEY_WORLDS[name][0]
+    goods = (*GOODS, "shows", "phones")
+    monthly = {name: by_seed(read(args.out / f"{name}.csv")) for name in MONEY_WORLDS}
+    long = {name: by_seed(read(args.out / f"{name}-long.csv")) for name in LONG_WORLDS}
+    annual = {}
+    for name in MONEY_WORLDS:
+        for row in read(args.out / f"{name}-quality.csv"):
+            annual.setdefault((name, int(row["year"]), row["name"]), []).append(row["value"])
+        for row in read(args.out / f"{name}-wealth.csv"):
+            annual.setdefault((name, int(row["year"]), row["group"], row["name"]), []).append(row["value"])
+
+    def yearly(worlds, key, year):
+        """Среднее по месяцам года, отдельно для каждого seed."""
+        return [mean([r[key] for r in rows if (year - 1) * YEAR < r["day"] <= year * YEAR and r[key] is not None] or [0]) for rows in worlds.values()]
+
+    def level(values, digits, scale=1):
+        center, half, _ = interval([value * scale for value in values])
+        return f"{center:.{digits}f} ({center - half:.{digits}f}…{center + half:.{digits}f})"
+
+    print("Парные разницы на одних и тех же seed, в скобках 95% интервал. Жирным – интервал не включает ноль.")
+    print("\n## Критерии\n")
+    text = (args.out / "base.txt").read_text()
+    print("\n".join(line for line in text.splitlines() if re.match(r"^(да|нет|НЕТ)\s|^дополнительно|^Внимание|^Выполнено", line)))
+
+    print("\n## Богатейшая десятая часть и остальные\n\nДеньги, покупки и продажи – в % всех денег за день. «Своё» взято у себя без оплаты.")
+    shown = {
+        "Денег, % всех": (("money",), 1, 100), "Портных, %": (("tailors",), 0, 100),
+        "Покупают": (tuple(f"bought_{g}" for g in goods), 3, 100), "из них одежду": (("bought_clothes",), 3, 100),
+        "Берут своё": (tuple(f"own_{g}" for g in goods), 3, 100),
+        "Продают": (tuple(f"sold_{g}" for g in goods), 3, 100), "из них богатым": (("sold_to_rich",), 3, 100),
+        "Бюджет израсходован, %": (("budget_used",), 0, 100), "Гардероб полон, %": (("wardrobe",), 0, 100),
+        "Качество гардероба": (("wardrobe_quality",), 2, 1),
+        "Держит бюджет, %": (("held_by_budget",), 0, 100), "полный гардероб, %": (("held_by_full_wardrobe",), 0, 100),
+        "цена, %": (("held_by_price",), 0, 100), "нет подходящего, %": (("held_by_offers",), 0, 100),
+    }
+    for name in ("money.stage_2c", "base"):
+        for group, words in (("rich", "богатейшие 10%"), ("others", "остальные")):
+            print(f"\n{title(name).capitalize()}, {words}.")
+            rows = [[str(year), *(f"{sum(mean(annual[name, year, group, key]) for key in keys) * scale:.{digits}f}" for keys, digits, scale in shown.values())] for year in (1, 2, 3, 5, 7, 10)]
+            table(["Год", *shown], rows)
+
+    metrics = {
+        "Тратят за день, % денег": (lambda n, y: annual[n, y, "turnover"], 3, 100),
+        "У богатых 10%, % денег": (lambda n, y: yearly(monthly[n], "top10_money_share", y), 1, 100),
+        "Голодных, %": (lambda n, y: yearly(monthly[n], "hungry_share", y), 2, 100),
+        "Качество одежды": (lambda n, y: annual[n, y, "clothes_quality"], 2, 1),
+        "Качество телефонов": (lambda n, y: annual[n, y, "phones_quality"], 2, 1),
+        "Одежды в год": (lambda n, y: annual[n, y, "clothes_sold"], 0, 1),
+        "Богатые тратят бюджета, %": (lambda n, y: annual[n, y, "rich", "budget_used"], 1, 100),
+    }
+    def compare(base, names, years):
+        for year in years:
+            print(f"\n{year}-й год: значение и разница с миром «{title(base)}».")
+            rows = []
+            for text, (value, d, s) in metrics.items():
+                old = value(base, year)
+                rows.append([text, level(old, d, s), *(f"{mean(value(n, year)) * s:.{d}f}: {show_gap(value(n, year), old, d, s)}" for n in names)])
+            table(["", title(base), *map(title, names)], rows)
+
+    print("\n## Три предположения на правилах этапа 2в")
+    compare("money.stage_2c", ("money.budget", "money.wardrobe", "money.slow_wardrobe", "money.renewal", "money.step", "base"), (3, 5, 10))
+    print("\n## От чего зависит итоговый мир")
+    compare("base", ("money.no_need_floor", "money.step_double", "money.base_budget"), (5, 10))
+
+    print("\n## Тридцать лет: значение и разница с миром «всё включено»")
+    late = {"Тратят за день, % денег": ("turnover", 3, 100), "У богатых 10%, % денег": ("top10_money_share", 1, 100), "Голодных, %": ("hungry_share", 2, 100)}
+    for text, (key, d, s) in late.items():
+        rows = []
+        for year in (5, 10, 15, 20, 25, 30):
+            base = yearly(long["base"], key, year)
+            rows.append([str(year), level(base, d, s), *(f"{mean(yearly(long[n], key, year)) * s:.{d}f}: {show_gap(yearly(long[n], key, year), base, d, s)}" for n in list(LONG_WORLDS)[1:])])
+        print(f"\n{text}.")
+        table(["Год", *LONG_WORLDS.values()], rows)
+    print("\nСамая низкая цена дня в конце месяца за 30 лет по всем мирам, минимальных единиц, и в скольких мирах она ниже 2.")
+    rows = []
+    for name, words in LONG_WORLDS.items():
+        lows = {g: [min(r[f"{g}_price"] for r in rows if r["day"] and r[f"{g}_price"] is not None) for rows in long[name].values()] for g in goods}
+        rows.append([words, *(f"{min(low):.1f}, {sum(v < 2 for v in low)}" for low in lows.values())])
+    table(["Мир", *goods], rows)
+    print("\nСредние цены по годам, монет.")
+    table(["Год", *goods], [[str(y), *(f"{mean(yearly(long['base'], f'{g}_price', y)) / COIN:.4g}" for g in goods)] for y in (2, 5, 10, 15, 20, 25, 30)])
+
+
 def command_neighbours(args, config):
     """Разведочные меры: критерий 10 они не заменяют, а помогают понять его результат."""
     side = math.ceil(math.sqrt(config["population"]))
@@ -1235,7 +1356,7 @@ def command_neighbours(args, config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers", "trends", "neighbours", "rework", "growth", "quality"))
+    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers", "trends", "neighbours", "rework", "growth", "quality", "money"))
     parser.add_argument("--out", type=Path, default=ROOT / "out/calibration", help="папка результатов")
     parser.add_argument("--config", type=Path, default=ROOT / "configs/default.toml")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/economy")
@@ -1259,6 +1380,7 @@ def main():
         "rework": command_rework,
         "growth": command_growth,
         "quality": command_quality,
+        "money": command_money,
     }
     commands[args.command](args, config)
 
