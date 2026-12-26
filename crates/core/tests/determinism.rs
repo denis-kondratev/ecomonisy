@@ -61,11 +61,40 @@ fn matches_golden_fingerprint() {
     assert_eq!(actual, std::fs::read_to_string(path).unwrap().trim());
 }
 
+/// Отпечаток денег, профессий, складов и цен по указанным товарам за 30 месяцев. Новые поля мира он не видит,
+/// поэтому годится для сравнения с миром прошлых этапов.
+fn history_hash(config: WorldConfig, goods: &[Good]) -> String {
+    let mut world = World::new(config).unwrap();
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    let mut add = |value: u64| hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01B3);
+    // Третий год нужен, чтобы захватить и появление новинок.
+    for _ in 0..30 {
+        live(&mut world, 30);
+        for (bot, &money) in world.bot_money().iter().enumerate() {
+            add(money as u64);
+            add(world.bot_professions()[bot] as u64);
+            for &good in goods {
+                add(world.goods().own(good, bot) as u64);
+                add(world.goods().shop(good, bot) as u64);
+            }
+        }
+        goods.iter().for_each(|&good| add(world.market_price(good).to_bits()));
+    }
+    format!("{hash:016x}")
+}
+
+/// Мир этапа 2а: без развития мастера в нём не меняется ни одна монета и ни один товар.
+/// Файл снят с ядра этапа 2а и больше не обновляется.
+#[test]
+fn stage_two_a_world_is_unchanged() {
+    let config = default_world().config().clone();
+    assert_eq!(history_hash(config, &Good::ALL), include_str!("stage-2a.txt").trim());
+}
+
 /// Мир этапа 1: выключенные новинки не должны менять в нём ни одной монеты и ни одного товара.
 /// Файл снят с ядра этапа 1 и больше не обновляется.
 #[test]
 fn stage_one_world_is_unchanged() {
-    const OLD_GOODS: [Good; 3] = [Good::Food, Good::Clothes, Good::Tools];
     let mut config = default_world().config().clone();
     config.switches.entertainment = false;
     config.switches.phones = false;
@@ -76,23 +105,8 @@ fn stage_one_world_is_unchanged() {
     config.switches.hunger_budget_for_food = false;
     config.switches.ruined_leave = false;
     config.switches.living_reserve = false;
-    let mut world = World::new(config).unwrap();
-    let mut hash = 0xCBF2_9CE4_8422_2325u64;
-    let mut add = |value: u64| hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01B3);
-    // Третий год нужен, чтобы захватить и появление новинок.
-    for _ in 0..30 {
-        live(&mut world, 30);
-        for (bot, &money) in world.bot_money().iter().enumerate() {
-            add(money as u64);
-            add(world.bot_professions()[bot] as u64);
-            for good in OLD_GOODS {
-                add(world.goods().own(good, bot) as u64);
-                add(world.goods().shop(good, bot) as u64);
-            }
-        }
-        OLD_GOODS.into_iter().for_each(|good| add(world.market_price(good).to_bits()));
-    }
-    assert_eq!(format!("{hash:016x}"), include_str!("stage-1.txt").trim());
+    let hash = history_hash(config, &[Good::Food, Good::Clothes, Good::Tools]);
+    assert_eq!(hash, include_str!("stage-1.txt").trim());
 }
 
 #[test]
