@@ -105,7 +105,7 @@ impl QualityStats {
                 units += to_units(purchase.qty);
                 quality += to_units(purchase.qty) * purchase.quality;
             }
-            (units > 0.0).then(|| quality / units)
+            (units > 0.0).then_some(quality / units)
         };
         Some(Self {
             mean: average(&mut sorted.iter())?,

@@ -282,7 +282,16 @@ pub fn quality_details(results: &[Result<Run, String>], simple: &[Result<Run, St
     let without_poor = worlds.filter(|run| {
         run.quality_years.last().and_then(|year| year.of(Good::Phones)?.fifth_quality[0]).is_none()
     });
+    // Без бедных покупателей сравнивать нечего, и критерий не измерен. Здесь – только миры, где они были.
+    let pairs = results.iter().flatten().filter_map(|run| {
+        let bought = run.quality_years.last()?.of(Good::Phones)?;
+        Some(bought.fifth_quality[WEALTH_GROUPS - 1]? - bought.fifth_quality[0]?)
+    });
     vec![
+        format!(
+            "качество телефонов, богатая пятая часть минус бедная, где покупали обе: {}",
+            show(Interval::of(Some(pairs.collect())), 2)
+        ),
         format!("тратят за день, % всех денег: {}, без качества: {}", turnover(results), turnover(simple)),
         format!(
             "качество телефонов у бедной пятой части: {}, у богатой: {}",

@@ -8,15 +8,15 @@ impl World {
     /// Каждый бот работает по своей профессии. Товар поступает на продажу.
     pub(crate) fn produce(&mut self) -> Result<(), SimError> {
         for bot in 0..self.bots.len() {
-            let labor = self.labor(bot);
+            let full_output = self.full_output(bot);
+            let labor = self.labor(bot, full_output);
             self.bots.labor[bot] = labor;
             self.bots.income_today[bot] = -self.wear_cost(bot, labor);
             (self.bots.made_today[bot], self.bots.taken_today[bot]) = (0, 0);
             if labor == 0.0 {
                 continue;
             }
-            let output =
-                self.full_output(bot) * self.health(bot) * pow(labor, self.config.production.labor_exponent);
+            let output = full_output * self.health(bot) * pow(labor, self.config.production.labor_exponent);
             let profession = self.bots.profession[bot];
             let output = if profession.is_service() { self.rehearse(bot, output) } else { output };
             let done =
@@ -115,13 +115,13 @@ impl World {
     }
 
     /// Доля рабочего дня: чем полнее склад, тем она меньше. Ученик не производит ничего.
-    fn labor(&self, bot: usize) -> f64 {
+    fn labor(&self, bot: usize, full_output: f64) -> f64 {
         if self.is_training(bot) {
             return 0.0;
         }
         let profession = self.bots.profession[bot];
         let stock = self.goods.shop(profession, bot);
-        let usual_stock = self.config.production.max_stock_days * self.full_output(bot);
+        let usual_stock = self.config.production.max_stock_days * full_output;
         let (stock, max_stock) = match profession {
             // Недоделанный телефон – не запас, иначе мастер бросал бы работу на середине.
             Good::Phones => {

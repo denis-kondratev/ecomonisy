@@ -151,11 +151,14 @@ fn summarize(purchases: &[Purchase], money: f64) -> QualityYear {
 
 /// Сколько самых крупных мастеров вместе продали 80% подходящих вещей и сколько всего таких вещей.
 fn main_makers(purchases: &[Purchase], suits: fn(f64) -> bool) -> (u32, f64) {
-    let mut sold: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut sold = Vec::new();
     for purchase in purchases.iter().filter(|purchase| suits(purchase.quality)) {
-        *sold.entry(purchase.seller).or_default() += units(purchase);
+        if sold.len() <= purchase.seller {
+            sold.resize(purchase.seller + 1, 0.0);
+        }
+        sold[purchase.seller] += units(purchase);
     }
-    let mut sold: Vec<f64> = sold.into_values().collect();
+    sold.retain(|&units| units > 0.0);
     sold.sort_by(|a, b| b.total_cmp(a));
     let all: f64 = sold.iter().sum();
     let mut total = 0.0;
