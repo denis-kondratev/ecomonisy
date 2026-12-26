@@ -20,11 +20,15 @@ pub enum Good {
     /// Развлечения: билет на выступление артиста.
     Shows,
     Phones,
+    /// Работа строителя. Вложенная в дом, она и есть его размер.
+    Housing,
+    Furniture,
 }
 
 impl Good {
-    pub const COUNT: usize = 5;
-    pub const ALL: [Self; Self::COUNT] = [Self::Food, Self::Clothes, Self::Tools, Self::Shows, Self::Phones];
+    pub const COUNT: usize = 7;
+    pub const ALL: [Self; Self::COUNT] =
+        [Self::Food, Self::Clothes, Self::Tools, Self::Shows, Self::Phones, Self::Housing, Self::Furniture];
 
     /// Имя в настройках и CSV.
     pub fn key(self) -> &'static str {
@@ -34,17 +38,29 @@ impl Good {
             Self::Tools => "tools",
             Self::Shows => "shows",
             Self::Phones => "phones",
+            Self::Housing => "housing",
+            Self::Furniture => "furniture",
         }
     }
 
-    /// Бывает ли вещь простой и дорогой. У еды и инструментов качества нет.
+    /// Бывает ли вещь простой и дорогой. У еды и инструментов качества нет, а дом лучше тот, который больше.
     pub fn has_quality(self) -> bool {
-        matches!(self, Self::Clothes | Self::Shows | Self::Phones)
+        matches!(self, Self::Clothes | Self::Shows | Self::Phones | Self::Furniture)
+    }
+
+    /// Вещи, которых держат много сразу: каждая следующая нужна меньше, а надоевшие меняют на лучшие.
+    pub(crate) fn is_collected(self) -> bool {
+        matches!(self, Self::Clothes | Self::Furniture)
     }
 
     /// Услуга – это время продавца: впрок её не сделать, а непроданное к вечеру пропадает.
     pub fn is_service(self) -> bool {
-        self == Self::Shows
+        matches!(self, Self::Shows | Self::Housing)
+    }
+
+    /// Помогают ли в этом деле инструменты и машины. Артисту – нет.
+    pub(crate) fn uses_tools(self) -> bool {
+        self != Self::Shows
     }
 }
 
@@ -115,9 +131,10 @@ pub struct Flows {
     pub foraged: Qty,
     pub consumed: Qty,
     pub worn: Qty,
-    /// Пропало непроданным: пустые места в зале, недоделанный телефон ушедшего мастера.
+    /// Пропало непроданным: пустые места в зале, время строителя без заказа, недоделанный телефон ушедшего
+    /// мастера, остатки, которые уже не стоит продавать.
     pub lost: Qty,
-    /// Выброшено ещё целым: телефон, который сменили на лучший.
+    /// Выброшено ещё целым: сменили на лучшее.
     pub discarded: Qty,
 }
 
@@ -130,7 +147,7 @@ impl Flows {
 /// Запасы одного товара у всех ботов.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Store {
-    /// Личные вещи: запас еды, гардероб, рабочие инструменты. Их не продают.
+    /// Личные вещи: запас еды, гардероб, рабочие инструменты, дом, мебель. Их не продают.
     own: Vec<Qty>,
     /// Товар на продажу.
     shop: Vec<Qty>,
@@ -166,6 +183,11 @@ impl Goods {
 
     pub fn shop(&self, good: Good, bot: usize) -> Qty {
         self.stores[good as usize].shop[bot]
+    }
+
+    /// Товар на продажу у всех ботов.
+    pub(crate) fn shops(&self, good: Good) -> &[Qty] {
+        &self.stores[good as usize].shop
     }
 
     /// Среднее качество личных вещей бота.

@@ -1,8 +1,9 @@
 //! Доход, себестоимость и пересмотр цен (разделы 5 и 6 описания).
 
+use crate::choice::Shopper;
 use crate::config::PriceRule;
 use crate::goods::to_units;
-use crate::{Good, World};
+use crate::{Good, SimError, World};
 
 /// Чем живёт средний работник профессии.
 #[derive(Clone, Copy, Debug)]
@@ -53,7 +54,10 @@ impl World {
         earnings.income * self.strength(profession, bot) / earnings.strength
     }
 
-    pub(crate) fn update_prices(&mut self, earnings: &[Option<Earnings>; Good::COUNT]) {
+    pub(crate) fn update_prices(
+        &mut self,
+        earnings: &[Option<Earnings>; Good::COUNT],
+    ) -> Result<(), SimError> {
         for bot in 0..self.bots.len() {
             for good in Good::ALL {
                 let lies_unsold = self.has_goods(good, bot) && !self.bots.sold_today[good as usize][bot];
@@ -65,6 +69,7 @@ impl World {
                 if good != self.bots.profession[bot] && self.has_goods(good, bot) {
                     let price = self.price(good, bot) * (1.0 - self.config.pricing.max_step);
                     self.bots.price[good as usize][bot] = price.max(MIN_PRICE);
+                    self.stop_sale_at_floor(good, bot)?;
                 }
             }
         }
@@ -72,6 +77,36 @@ impl World {
             PriceRule::Search => self.search_prices(earnings),
             PriceRule::Stock => self.follow_stock(earnings),
         }
+        Ok(())
+    }
+
+    /// Дно распродажи. Когда вещь самому боту дороже новой цены, он оставляет её себе. Когда всё оставшееся
+    /// не стоит и одного дня еды, продавать его незачем – он его выбрасывает. Еду он просто съест сам.
+    fn stop_sale_at_floor(&mut self, good: Good, bot: usize) -> Result<(), SimError> {
+        if !self.config.switches.leftover_floor || good == Good::Food {
+            return Ok(());
+        }
+        let (price, quality) = (self.price(good, bot), self.goods.shop_quality(good, bot));
+        let usual = self.budget(bot, self.config.market.daily_share);
+        let shopper = Shopper { pace: self.pace(bot, usual) as f64, ..Shopper::plain(bot) };
+        let stock = self.whole_lots(good, self.goods.shop(good, bot));
+        let worthwhile = match good {
+            Good::Tools => self.whole_lots(good, self.profitable_tools(bot, price)),
+            Good::Phones if !self.is_ready_for_phone(bot) => 0,
+            _ => self.worth_taking(good, &shopper, quality, price),
+        };
+        let kept = worthwhile.min(stock);
+        if kept > 0 {
+            self.discard_old_phone(good, bot)?;
+            self.discard_old_things(good, bot, kept)?;
+            self.goods.hand_over(good, bot, bot, kept)?;
+            self.note_own_use(good, bot, kept, to_units(kept) * price);
+        }
+        let left = stock - kept;
+        if left > 0 && to_units(left) * price < self.daily_food_cost() {
+            self.goods.lose(good, bot, left)?;
+        }
+        Ok(())
     }
 
     /// Старое правило: каждый день цена меняется по остатку на складе.
@@ -158,7 +193,7 @@ impl World {
 
     /// Во сколько обходятся износ инструментов и починка машин за рабочий день.
     pub(crate) fn wear_cost(&self, bot: usize, labor: f64) -> f64 {
-        if !self.config.switches.tool_wear || self.bots.profession[bot].is_service() {
+        if !self.config.switches.tool_wear || !self.bots.profession[bot].uses_tools() {
             return 0.0;
         }
         let price = self.market_price[Good::Tools as usize];
@@ -177,8 +212,8 @@ mod tests {
     use super::*;
     use crate::Goods;
     use crate::config::default_config;
-    use crate::goods::basics;
-    use crate::goods::to_qty;
+    use crate::goods::{UNIT, basics, to_qty};
+    use crate::needs::Need;
 
     /// Мир, где у бота 0 запас на `stock_days` дней своего выпуска.
     fn world(stock_days: f64) -> World {
@@ -245,11 +280,11 @@ mod tests {
         let good = world.bots.profession[0];
         let before = world.price(good, 0);
         let earnings = world.earnings();
-        world.update_prices(&earnings);
+        world.update_prices(&earnings).unwrap();
         assert_eq!(world.price(good, 0), before);
 
         world.bots.sold_today[good as usize][0] = true;
-        world.update_prices(&earnings);
+        world.update_prices(&earnings).unwrap();
         assert!(world.price(good, 0) > before, "всё распродано");
     }
 
@@ -258,11 +293,11 @@ mod tests {
         let mut world = world(5.0);
         let good = world.bots.profession[0];
         let earnings = world.earnings();
-        world.update_prices(&earnings);
-        world.update_prices(&earnings);
+        world.update_prices(&earnings).unwrap();
+        world.update_prices(&earnings).unwrap();
         assert_eq!(world.bots.unsold_days[good as usize][0], 2);
         world.bots.sold_today[good as usize][0] = true;
-        world.update_prices(&earnings);
+        world.update_prices(&earnings).unwrap();
         assert_eq!(world.bots.unsold_days[good as usize][0], 0);
     }
 
@@ -298,7 +333,7 @@ mod tests {
         world.bots.price_speed[..2].copy_from_slice(&[0.01, 0.04]);
         world.bots.sold_today[good as usize][..2].fill(true);
         let earnings = world.earnings();
-        world.update_prices(&earnings);
+        world.update_prices(&earnings).unwrap();
         assert!(world.price(good, 1) > world.price(good, 0));
     }
 
@@ -333,6 +368,32 @@ mod tests {
 
         world.config.switches.cost_floor = false;
         assert!(change(&world, earnings) < 1.0);
+    }
+
+    /// Бывший портной с десятью вещами и пустым гардеробом: дешевле, чем они нужны ему самому, он их не отдаёт.
+    #[test]
+    fn leftovers_are_not_sold_below_their_worth_to_the_owner() {
+        let after = |rule: bool, wardrobe: i64, price: f64| {
+            let mut world = World::new(default_config()).unwrap();
+            world.config.switches.leftover_floor = rule;
+            let good = Good::Clothes;
+            world.goods = Goods::new(world.bots.len(), basics(0, wardrobe * UNIT, 0));
+            world.goods.produce(good, 0, 10 * UNIT).unwrap();
+            world.bots.satisfaction[Need::Food as usize].fill(1.0);
+            world.bots.profession[0] = Good::Food;
+            world.bots.price[good as usize][0] = price;
+            world.update_prices(&[None; Good::COUNT]).unwrap();
+            world.goods.verify().unwrap();
+            let lost = world.goods.flows(good).lost;
+            (world.goods.own(good, 0) - wardrobe * UNIT, world.goods.shop(good, 0), lost)
+        };
+        let usual = default_config().goods.clothes.initial_price;
+        assert_eq!(after(false, 0, usual / 10.0), (0, 10 * UNIT, 0), "без правила распродажа идёт дальше");
+        assert_eq!(after(true, 0, usual * 10.0), (0, 10 * UNIT, 0), "пока дорого, выгоднее продать");
+        assert_eq!(after(true, 0, usual / 10.0), (10 * UNIT, 0, 0), "дёшево – оставил себе");
+        // Гардероб полон, и вещи не лучше прежних: себе они не нужны.
+        assert_eq!(after(true, 100, usual / 10.0), (0, 10 * UNIT, 0), "ещё есть что выручить");
+        assert_eq!(after(true, 100, 1.0), (0, 0, 10 * UNIT), "всё вместе дешевле дня еды – выбросил");
     }
 
     #[test]

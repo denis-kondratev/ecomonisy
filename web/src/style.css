@@ -133,6 +133,41 @@ select {
   padding: 6px 20px 0;
 }
 
+.card {
+  padding: 10px 20px 0;
+  font-size: 13px;
+}
+
+.card input {
+  width: 14em;
+  min-height: 32px;
+  padding: 2px 8px;
+  font: inherit;
+}
+
+.card dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 2px 20px;
+  margin: 8px 0 0;
+}
+
+.card dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.card dt {
+  color: var(--muted);
+}
+
+.card dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 .legend strong {
   color: var(--ink);
   font-variant-numeric: tabular-nums;
@@ -310,6 +345,7 @@ td:first-child {
   }
 
   .paint,
+  .card,
   .world > .legend,
   .world > .hint {
     padding-inline: 14px;

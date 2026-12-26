@@ -1,7 +1,8 @@
 import configToml from "../../configs/default.toml?raw";
+import { BotCard } from "./card";
 import { Dashboard } from "./dashboard";
 import { element, legendItem } from "./dom";
-import { advance, readStats, type Stats } from "./economy";
+import { advance, readBot, readStats, type Stats } from "./economy";
 import { formatDate, whole } from "./format";
 import { WorldScene } from "./scene";
 import "./style.css";
@@ -27,7 +28,11 @@ async function start(): Promise<void> {
   await init();
   const simulation = new Simulation(configToml);
   const history: Stats[] = [readStats(simulation)];
-  const scene = new WorldScene(element("scene"), simulation.botProfessions().length);
+  const population = simulation.botProfessions().length;
+  const card = new BotCard(element("bot"), element("facts"), population, (bot) =>
+    readBot(simulation, bot),
+  );
+  const scene = new WorldScene(element("scene"), population, (bot) => card.show(bot));
   const dashboard = new Dashboard(element("charts"), history[0] as Stats);
   const toggle = element<HTMLButtonElement>("toggle");
   const speed = element<HTMLSelectElement>("speed");
@@ -55,6 +60,7 @@ async function start(): Promise<void> {
     counts.forEach((text, kind) => {
       text.data = whole(totals[kind] ?? 0);
     });
+    card.update();
   };
 
   let running = false;

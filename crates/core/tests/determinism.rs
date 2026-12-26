@@ -90,21 +90,47 @@ fn with_old_money(mut config: WorldConfig) -> WorldConfig {
     config.initial_money.mean /= 1000;
     config.initial_money.deviation /= 1000;
     let goods = &mut config.goods;
-    for good in [&mut goods.food, &mut goods.clothes, &mut goods.tools, &mut goods.shows, &mut goods.phones] {
+    for good in [
+        &mut goods.food,
+        &mut goods.clothes,
+        &mut goods.tools,
+        &mut goods.shows,
+        &mut goods.phones,
+        &mut goods.housing,
+        &mut goods.furniture,
+    ] {
         good.initial_price /= 1000.0;
     }
+    config
+}
+
+/// Товары, которые были в мире до этапа 2д.1.
+const BEFORE_HOMES: [Good; 5] = [Good::Food, Good::Clothes, Good::Tools, Good::Shows, Good::Phones];
+
+/// Мир этапа 2в.1, шесть лет. Файл снят с ядра этапа 2в.1 и больше не обновляется.
+#[test]
+fn stage_two_c_one_world_is_unchanged() {
+    assert_eq!(history_hash(stage_two_c_one(), &BEFORE_HOMES, 72), include_str!("stage-2c1.txt").trim());
+}
+
+/// Настройки этапа 2в.1.
+fn stage_two_c_one() -> WorldConfig {
+    let mut config = default_world().config().clone();
+    config.switches.leftover_floor = false;
+    config.switches.housing = false;
+    config.switches.furniture = false;
     config
 }
 
 /// Мир этапа 2в, шесть лет. Файл снят с ядра этапа 2в и больше не обновляется.
 #[test]
 fn stage_two_c_world_is_unchanged() {
-    assert_eq!(history_hash(stage_two_c(), &Good::ALL, 72), include_str!("stage-2c.txt").trim());
+    assert_eq!(history_hash(stage_two_c(), &BEFORE_HOMES, 72), include_str!("stage-2c.txt").trim());
 }
 
 /// Настройки этапа 2в: прежняя денежная единица, гардероб не обновляют, шаг пробы вдвое мельче.
 fn stage_two_c() -> WorldConfig {
-    let mut config = with_old_money(default_world().config().clone());
+    let mut config = with_old_money(stage_two_c_one());
     config.switches.renewal = false;
     config.switches.need_floor = false;
     config.quality.step = 0.25;
@@ -124,7 +150,7 @@ fn stage_two_b() -> WorldConfig {
 /// Файл снят с ядра этапа 2б и больше не обновляется.
 #[test]
 fn stage_two_b_world_is_unchanged() {
-    assert_eq!(history_hash(stage_two_b(), &Good::ALL, 72), include_str!("stage-2b.txt").trim());
+    assert_eq!(history_hash(stage_two_b(), &BEFORE_HOMES, 72), include_str!("stage-2b.txt").trim());
 }
 
 fn without_growth() -> WorldConfig {
@@ -139,7 +165,10 @@ fn without_growth() -> WorldConfig {
 /// Файл снят с ядра этапа 2а и больше не обновляется.
 #[test]
 fn stage_two_a_world_is_unchanged() {
-    assert_eq!(history_hash(without_growth(), &Good::ALL, WITH_PHONES), include_str!("stage-2a.txt").trim());
+    assert_eq!(
+        history_hash(without_growth(), &BEFORE_HOMES, WITH_PHONES),
+        include_str!("stage-2a.txt").trim()
+    );
 }
 
 /// Мир этапа 1: выключенные новинки не должны менять в нём ни одной монеты и ни одного товара.

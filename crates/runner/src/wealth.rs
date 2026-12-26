@@ -28,17 +28,52 @@ pub struct GroupYear {
     holds: [f64; HOLDS.len()],
 }
 
+/// Кому достаются траты богатейшей десятой части, за год. Доли – от всего, что она купила.
+#[derive(Clone, Default)]
+pub struct RichSellers {
+    /// Сколько мастеров вместе получили 80% и какую долю получил первый.
+    main: f64,
+    first: f64,
+    /// Доля, которую получили мастера из той же десятой части.
+    rich: f64,
+    /// Доля всех денег у богатейшей сотой части в конце года.
+    hundredth: f64,
+    /// Сколько ботов из десятой части год назад остались в ней.
+    stayed: f64,
+    /// Чистый приток денег в десятую часть, в долях всех денег за день: продажи минус покупки.
+    inflow: f64,
+    by_good: [f64; Good::COUNT],
+}
+
+/// Какую часть покупок должны вместе дать «главные» мастера, как в показателях мира.
+const MAIN_SHARE: f64 = 0.8;
+
 pub struct WealthDiary {
     is_rich: Vec<bool>,
     totals: [GroupYear; GROUPS.len()],
     morning: Vec<i64>,
+    /// Богатейшие в начале года.
+    was_rich: Vec<bool>,
+    /// Сколько каждый мастер получил от богатейших и сколько они отдали за каждый товар.
+    from_rich: Vec<f64>,
+    from_rich_by_good: [f64; Good::COUNT],
     pub years: Vec<[GroupYear; GROUPS.len()]>,
+    pub sellers: Vec<RichSellers>,
 }
 
 impl WealthDiary {
     pub fn new(world: &World) -> Self {
         let morning = world.bot_money();
-        Self { is_rich: richest(&morning), totals: Default::default(), morning, years: Vec::new() }
+        Self {
+            is_rich: richest(&morning),
+            totals: Default::default(),
+            was_rich: richest(&morning),
+            from_rich: vec![0.0; morning.len()],
+            from_rich_by_good: Default::default(),
+            morning,
+            years: Vec::new(),
+            sellers: Vec::new(),
+        }
     }
 
     /// Вызывается каждый вечер. Группы – по деньгам на начало месяца.
@@ -55,6 +90,10 @@ impl WealthDiary {
             seller.sold[good] += cost / supply;
             seller.sold_to_rich += if is_rich[purchase.buyer] { cost / supply } else { 0.0 };
             spent[purchase.buyer] += if personal(purchase) { cost } else { 0.0 };
+            if is_rich[purchase.buyer] {
+                self.from_rich[purchase.seller] += cost / supply;
+                self.from_rich_by_good[good] += cost / supply;
+            }
         }
         for purchase in world.own_uses() {
             let cost = purchase.cost as f64;
@@ -96,8 +135,62 @@ impl WealthDiary {
             self.is_rich = richest(&self.morning);
         }
         if world.day().is_multiple_of(DAYS_PER_YEAR) {
+            let sellers = self.sum_up_sellers();
+            self.sellers.push(sellers);
             self.years.push(std::mem::take(&mut self.totals));
         }
+    }
+}
+
+impl WealthDiary {
+    fn sum_up_sellers(&mut self) -> RichSellers {
+        let mut received = std::mem::replace(&mut self.from_rich, vec![0.0; self.is_rich.len()]);
+        received.sort_by(|a, b| b.total_cmp(a));
+        let all = received.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+        let mut total = 0.0;
+        let main = received.iter().take_while(|&&sum| {
+            let missing = total < all * MAIN_SHARE;
+            total += sum;
+            missing
+        });
+        let main = main.count() as f64;
+        let was_rich = std::mem::replace(&mut self.was_rich, self.is_rich.clone());
+        let count = was_rich.iter().filter(|&&rich| rich).count().max(1) as f64;
+        let stayed = was_rich.iter().zip(&self.is_rich).filter(|&(&was, &is)| was && is).count();
+        let rich = &self.totals[0];
+        let (sold, bought): (f64, f64) = (rich.sold.iter().sum(), rich.bought.iter().sum());
+        RichSellers {
+            main,
+            first: received.first().map_or(0.0, |sum| sum / all),
+            rich: rich.sold_to_rich / all,
+            hundredth: {
+                let mut money = self.morning.clone();
+                money.sort_by_key(|&money| std::cmp::Reverse(money));
+                let all: f64 = money.iter().map(|&money| money as f64).sum();
+                let first = &money[..money.len().div_ceil(100)];
+                first.iter().map(|&money| money as f64).sum::<f64>() / all.max(1.0)
+            },
+            stayed: stayed as f64 / count,
+            inflow: (sold - bought) / f64::from(DAYS_PER_YEAR),
+            by_good: std::mem::take(&mut self.from_rich_by_good).map(|sum| sum / all),
+        }
+    }
+}
+
+impl RichSellers {
+    pub fn named(&self) -> Vec<(String, f64)> {
+        let mut rows: Vec<(String, f64)> = [
+            ("sellers_main", self.main),
+            ("sellers_first", self.first),
+            ("sellers_rich", self.rich),
+            ("hundredth", self.hundredth),
+            ("stayed", self.stayed),
+            ("inflow", self.inflow),
+        ]
+        .map(|(name, value)| (name.to_string(), value))
+        .to_vec();
+        rows.extend(Good::ALL.map(|good| (format!("sellers_{}", good.key()), self.by_good[good as usize])));
+        rows
     }
 }
 
@@ -157,6 +250,14 @@ mod tests {
             assert!((year.holds.iter().sum::<f64>() / 360.0 - 1.0).abs() < 1e-9);
         }
         assert!(rich.money > others.money / 9.0);
+
+        // Всё, что купили богатые, кто-то им продал.
+        let sellers = &diary.sellers[0];
+        assert!((sellers.by_good.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        assert!(sellers.main >= 1.0 && sellers.first <= 1.0 && sellers.rich <= 1.0);
+        let flow = (rich.sold.iter().sum::<f64>() - rich.bought.iter().sum::<f64>()) / 360.0;
+        assert!((sellers.inflow - flow).abs() < 1e-12);
+        assert!(sellers.stayed > 0.0 && sellers.stayed <= 1.0);
     }
 
     #[test]

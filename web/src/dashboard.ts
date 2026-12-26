@@ -2,7 +2,9 @@ import { MonthlyChart, type Series } from "./chart";
 import { create, section } from "./dom";
 import {
   CLOTHES,
+  FURNITURE,
   GOODS,
+  type HomeStats,
   PHONES,
   type PriceSpread,
   type QualityStats,
@@ -83,6 +85,13 @@ export class Dashboard {
       "Среднее качество купленного за месяц. Все боты по деньгам поделены на пять равных частей, " +
         "чем светлее линия, тем они богаче. Разрыв в линии – за месяц эта часть ничего не купила.",
     );
+    const homes = add(
+      "Дом и мебель",
+      "Дом чинят и достраивают строители, без ремонта он теряет 5% в год. 1 – обычный дом, год работы одного " +
+        "строителя. Чем больше дом, тем больше мест для мебели: в обычном – десять. Все боты по деньгам " +
+        "поделены на пять равных частей, чем светлее линия, тем они богаче.",
+    );
+    homes.classList.add("wide");
     const prices = add(
       "Цены",
       "Средняя цена единицы товара за месяц, в монетах. У каждого товара своя шкала.",
@@ -94,7 +103,8 @@ export class Dashboard {
     );
     const output = add(
       "Выпуск",
-      "Сколько единиц товара сделано за месяц. У каждого товара своя шкала.",
+      "Сколько единиц товара сделано за месяц. У дома это дни работы строителей, вместе с простоем: " +
+        "непроданный день пропадает. У каждого товара своя шкала.",
     );
     const people = add(
       "Голод и неравенство",
@@ -189,6 +199,19 @@ export class Dashboard {
         axisFormat: compact,
         height: SMALL,
         minTop: 2,
+      });
+    const homeChart = (title: string, key: keyof HomeStats, minTop: number) =>
+      new MonthlyChart(homes, {
+        title,
+        series: WEALTH_NAMES.map((name, i) => ({
+          name,
+          color: WEALTH_COLORS[i] ?? NEUTRAL,
+          value: ({ homes }) => homes?.[i]?.[key] ?? null,
+        })),
+        format: twoDigits,
+        axisFormat: compact,
+        height: SMALL,
+        minTop,
       });
     const share = (title: string, unit: string, minTop: number, value: Series["value"]) =>
       new MonthlyChart(people, {
@@ -287,11 +310,13 @@ export class Dashboard {
             minTop: 1,
           }),
       ),
-      ...[CLOTHES, PHONES, SHOWS].flatMap((good) => [
+      ...[CLOTHES, PHONES, SHOWS, FURNITURE].flatMap((good) => [
         tierChart(good, "quality"),
         tierChart(good, "price"),
       ]),
-      ...[CLOTHES, PHONES, SHOWS].map(buyerChart),
+      ...[CLOTHES, PHONES, SHOWS, FURNITURE].map(buyerChart),
+      homeChart("Размер дома, обычных", "size", 2),
+      homeChart("Мебели на бота, штук", "furniture", 10),
       ...perGood(prices, "price", "монет"),
       ...spreads,
       ...perGood(output, "output", "единиц"),

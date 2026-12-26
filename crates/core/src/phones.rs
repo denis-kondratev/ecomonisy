@@ -379,7 +379,7 @@ mod tests {
         for _ in 0..DAYS_PER_YEAR {
             world.day += 1;
             let earnings = world.earnings();
-            world.update_prices(&earnings);
+            world.update_prices(&earnings).unwrap();
         }
         assert!(world.price(Good::Phones, 0) < 0.95 * 1e7, "{}", world.price(Good::Phones, 0));
     }

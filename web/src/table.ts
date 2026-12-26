@@ -1,5 +1,14 @@
 import { create } from "./dom";
-import { CLOTHES, GOODS, PHONES, SHOWS, type Stats, TRAINING, traineeCount } from "./economy";
+import {
+  CLOTHES,
+  FURNITURE,
+  GOODS,
+  PHONES,
+  SHOWS,
+  type Stats,
+  TRAINING,
+  traineeCount,
+} from "./economy";
 import { formatMonth, percent, price, smallPercent, twoDigits, whole } from "./format";
 
 /** Телефонов в первые годы ещё нет, и ноль был бы неправдой. */
@@ -39,7 +48,7 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
     title: `${good.name}: машин`,
     value: (stats: Stats) => whole(stats.goods[GOODS.indexOf(good)]?.machines ?? 0),
   })),
-  ...[CLOTHES, SHOWS, PHONES].map((good) => ({
+  ...[CLOTHES, SHOWS, PHONES, FURNITURE].map((good) => ({
     title: `${GOODS[good]?.name}: качество простых и дорогих 10%`,
     value: ({ goods }: Stats) => {
       const quality = goods[good]?.quality;
@@ -48,6 +57,19 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
         : "–";
     },
   })),
+  ...[
+    { title: "бедных", fifth: 0 },
+    { title: "богатых", fifth: 4 },
+  ].flatMap(({ title, fifth }) => [
+    {
+      title: `Дом ${title} 20%, обычных`,
+      value: ({ homes }: Stats) => optional(homes?.[fifth]?.size, twoDigits),
+    },
+    {
+      title: `Мебель ${title} 20%, штук`,
+      value: ({ homes }: Stats) => optional(homes?.[fifth]?.furniture, twoDigits),
+    },
+  ]),
   { title: "Сменили целый телефон", value: (stats) => whole(stats.phonesReplaced) },
   { title: "Тратят за день", value: (stats) => smallPercent(stats.turnover) },
   { title: "Самый большой зал", value: (stats) => whole(stats.largestHall) },

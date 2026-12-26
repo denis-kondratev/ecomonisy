@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use economy_core::{DAYS_PER_YEAR, Good, Purchase, QualityStats, Tier, WEALTH_GROUPS, World};
+use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Purchase, QualityStats, Tier, WEALTH_GROUPS, World};
 
 /// До этого качества вещь простая: столько умеет и новичок. Со второго она вдвое полезнее простой.
 const SIMPLE_BELOW: f64 = 2.0;
@@ -15,7 +15,19 @@ pub struct QualityDiary {
     purchases: Vec<Purchase>,
     /// Работающие телефоны, которые сменили на лучшие.
     replaced: f64,
+    homes: [Home; WEALTH_GROUPS],
     years: Vec<QualityYear>,
+}
+
+/// Как живёт пятая часть ботов, в среднем по концам месяцев. Размер дома – в долях обычного.
+#[derive(Clone, Copy, Default)]
+pub struct Home {
+    pub size: f64,
+    pub furniture: f64,
+    /// Среднее по тем, у кого мебель есть.
+    pub furniture_quality: f64,
+    pub months: f64,
+    pub furnished: f64,
 }
 
 /// Покупки за год.
@@ -26,6 +38,8 @@ pub struct QualityYear {
     pub phones_replaced: f64,
     /// Всё потраченное каждой пятой частью ботов по деньгам, от бедных к богатым.
     pub fifth_spent: [f64; WEALTH_GROUPS],
+    /// `None` – домов в этом мире нет.
+    pub homes: Option<[Home; WEALTH_GROUPS]>,
     /// По ключу товара. Нет товара – его не покупали.
     pub goods: BTreeMap<&'static str, GoodYear>,
 }
@@ -64,6 +78,14 @@ impl QualityYear {
             (1..).zip(values).filter_map(move |(fifth, value)| Some((format!("{name}{fifth}"), value?)))
         };
         rows.extend(fifths("spent_fifth".into(), self.fifth_spent.map(Some)));
+        if let Some(homes) = &self.homes {
+            rows.extend(fifths("home_fifth".into(), homes.map(|home| Some(home.size))));
+            rows.extend(fifths("furniture_fifth".into(), homes.map(|home| Some(home.furniture))));
+            rows.extend(fifths(
+                "furniture_quality_fifth".into(),
+                homes.map(|home| (home.furnished > 0.0).then_some(home.furniture_quality)),
+            ));
+        }
         for (key, good) in &self.goods {
             let plain = [
                 ("sold", good.sold),
@@ -93,11 +115,38 @@ impl QualityDiary {
     pub fn record(&mut self, world: &World) {
         self.purchases.extend(world.purchases());
         self.replaced += world.goods().flows(Good::Phones).discarded as f64 / 1000.0;
+        if world.day().is_multiple_of(DAYS_PER_MONTH) && world.is_available(Good::Housing) {
+            self.visit_homes(world);
+        }
         if world.day().is_multiple_of(DAYS_PER_YEAR) {
             let money: f64 = world.bot_money().iter().map(|&money| money as f64).sum();
             let mut year = summarize(&std::mem::take(&mut self.purchases), money);
             year.phones_replaced = std::mem::take(&mut self.replaced);
+            year.homes = world.is_available(Good::Housing).then(|| {
+                std::mem::take(&mut self.homes).map(|sum| Home {
+                    size: sum.size / sum.months,
+                    furniture: sum.furniture / sum.months,
+                    furniture_quality: sum.furniture_quality / sum.furnished.max(1.0),
+                    ..sum
+                })
+            });
             self.years.push(year);
+        }
+    }
+
+    fn visit_homes(&mut self, world: &World) {
+        let money = world.bot_money();
+        let mut order: Vec<usize> = (0..money.len()).collect();
+        order.sort_by_key(|&bot| money[bot]);
+        for (place, &bot) in order.iter().enumerate() {
+            let (view, home) = (world.bot(bot), &mut self.homes[place * WEALTH_GROUPS / order.len()]);
+            home.size += view.home / world.config().housing.usual_size;
+            home.furniture += view.furniture;
+            home.months += 1.0;
+            if view.furniture > 0.0 {
+                home.furniture_quality += view.furniture_quality;
+                home.furnished += 1.0;
+            }
         }
     }
 

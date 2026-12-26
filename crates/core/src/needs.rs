@@ -8,23 +8,34 @@ use crate::{Good, SimError, World};
 pub(crate) enum Need {
     Food,
     Clothes,
+    Housing,
     /// Связь с другими.
     Connection,
+    /// Удобство.
+    Comfort,
     Pleasure,
     Status,
 }
 
 impl Need {
-    pub const COUNT: usize = 5;
-    pub const ALL: [Self; Self::COUNT] =
-        [Self::Food, Self::Clothes, Self::Connection, Self::Pleasure, Self::Status];
+    pub const COUNT: usize = 7;
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Food,
+        Self::Clothes,
+        Self::Housing,
+        Self::Connection,
+        Self::Comfort,
+        Self::Pleasure,
+        Self::Status,
+    ];
 }
 
 /// Прирост удовлетворённости по каждой потребности. Одна вещь может закрывать несколько.
 pub(crate) type Effects = [f64; Need::COUNT];
 
 /// Товары, которые бот покупает для себя.
-pub(crate) const PERSONAL: [Good; 4] = [Good::Food, Good::Clothes, Good::Shows, Good::Phones];
+pub(crate) const PERSONAL: [Good; 6] =
+    [Good::Food, Good::Clothes, Good::Shows, Good::Phones, Good::Housing, Good::Furniture];
 
 impl World {
     /// Производитель еды сначала ест своё и продаёт остальное, в том числе остатки от прошлой профессии.
@@ -57,6 +68,9 @@ impl World {
             Good::Tools => 0,
             Good::Shows => to_qty(f64::from(u8::from(self.wants_show(bot)))),
             Good::Phones => to_qty(f64::from(u8::from(self.is_ready_for_phone(bot)))),
+            // Сколько работы стоит вложить в дом, зависит от цены: это решается у прилавка.
+            Good::Housing => 0,
+            Good::Furniture => to_qty(self.room_for(good, bot)),
         };
         (target - self.goods.own(good, bot)).max(0)
     }
@@ -98,6 +112,8 @@ impl World {
             let worn = ((clothes as f64 * consumption.clothes_wear).ceil() as Qty).min(clothes);
             self.goods.wear(Good::Clothes, bot, worn)?;
 
+            self.live_at_home(bot, &mut gains)?;
+
             // Билет действует в день покупки.
             let tickets = self.goods.own(Good::Shows, bot);
             self.goods.consume(Good::Shows, bot, tickets)?;
@@ -113,11 +129,13 @@ impl World {
         Ok(())
     }
 
-    /// Вечером непроданные места пропадают.
-    pub(crate) fn close_shows(&mut self) -> Result<(), SimError> {
-        for bot in 0..self.bots.len() {
-            let empty_seats = self.goods.shop(Good::Shows, bot);
-            self.goods.lose(Good::Shows, bot, empty_seats)?;
+    /// Вечером непроданные места в зале и непроданное время строителя пропадают.
+    pub(crate) fn close_services(&mut self) -> Result<(), SimError> {
+        for good in [Good::Shows, Good::Housing] {
+            for bot in 0..self.bots.len() {
+                let unsold = self.goods.shop(good, bot);
+                self.goods.lose(good, bot, unsold)?;
+            }
         }
         Ok(())
     }
@@ -135,7 +153,8 @@ impl World {
         match good {
             Good::Food => effects[Need::Food as usize] = needs.food.effect,
             Good::Clothes => effects[Need::Clothes as usize] = needs.clothes.effect * useful,
-            Good::Tools => {}
+            Good::Tools | Good::Housing => {}
+            Good::Furniture => effects[Need::Comfort as usize] = needs.comfort.effect * useful,
             Good::Shows => effects[Need::Pleasure as usize] = needs.pleasure.effect * useful,
             Good::Phones => {
                 effects[Need::Connection as usize] = needs.connection.effect * useful;
@@ -152,10 +171,11 @@ impl World {
         let effects = self.effects_of(Good::Phones, bot, quality);
         let needs = &self.config.needs;
         let gate = |need: Need| {
-            let lower = Need::ALL[..need as usize].iter().filter(|&&need| need != Need::Connection);
-            1.0 - needs.order * self.openness(lower.copied(), bot)
+            let lower = Need::ALL[..need as usize].iter().copied();
+            let lower = lower.filter(|&need| need != Need::Connection && self.can_be_satisfied(need));
+            1.0 - needs.order * self.openness(lower, bot)
         };
-        let lone = |need: Need| needs.get(need).preference * gate(need) * self.satiety(bot);
+        let lone = |need: Need| needs.preference(need) * gate(need) * self.satiety(bot);
         let joy = 1.0 - self.after_decay(Need::Pleasure, bot);
         effects[Need::Connection as usize] * lone(Need::Connection)
             + effects[Need::Pleasure as usize] * lone(Need::Pleasure) * joy
@@ -166,6 +186,9 @@ impl World {
     pub(crate) fn benefit_of(&self, good: Good, bot: usize, quality: f64) -> f64 {
         if good == Good::Phones {
             return self.phone_gain(bot, quality) * self.config.phones.lifetime;
+        }
+        if good == Good::Furniture {
+            return self.home_benefit(good, bot, quality);
         }
         self.benefit(good, bot) * Self::usefulness(quality)
             / Self::usefulness(self.goods.own_quality(good, bot))
@@ -196,7 +219,7 @@ impl World {
     /// Удовлетворённость убывает каждый день и растёт от всего, чем бот сегодня пользовался.
     fn satisfy(&mut self, bot: usize, gains: &Effects) {
         for need in Need::ALL {
-            let decay = self.config.needs.get(need).decay;
+            let decay = self.config.needs.decay(need);
             let value = &mut self.bots.satisfaction[need as usize][bot];
             *value = (*value - decay + gains[need as usize]).clamp(0.0, 1.0);
         }
@@ -212,6 +235,7 @@ impl World {
             Good::Shows => 1.0,
             // Телефон служит долго, поэтому за день тратится малая его часть.
             Good::Phones => 1.0 / self.config.phones.lifetime,
+            Good::Housing | Good::Furniture => return self.home_benefit(good, bot, 1.0),
         };
         let effects = self.effects(good, bot);
         let used = Need::ALL.into_iter().filter(|&need| effects[need as usize] > 0.0);
@@ -222,6 +246,8 @@ impl World {
     fn can_be_satisfied(&self, need: Need) -> bool {
         match need {
             Need::Food | Need::Clothes => true,
+            Need::Housing => self.is_available(Good::Housing),
+            Need::Comfort => self.is_available(Good::Furniture),
             Need::Connection | Need::Status => self.is_available(Good::Phones),
             Need::Pleasure => self.is_available(Good::Shows) || self.is_available(Good::Phones),
         }
@@ -231,7 +257,7 @@ impl World {
     /// а сильный голод перебивает всё.
     pub(crate) fn priority(&self, need: Need, bot: usize) -> f64 {
         let needs = &self.config.needs;
-        let priority = needs.get(need).preference * (1.0 - self.after_decay(need, bot));
+        let priority = needs.preference(need) * (1.0 - self.after_decay(need, bot));
         if need == Need::Food {
             return priority;
         }
@@ -244,7 +270,7 @@ impl World {
 
     /// Товар нужен на завтра, поэтому считаем, что сегодняшний спад уже случился.
     fn after_decay(&self, need: Need, bot: usize) -> f64 {
-        let decay = self.config.needs.get(need).decay;
+        let decay = self.config.needs.decay(need);
         (self.bots.satisfaction[need as usize][bot] - decay).clamp(0.0, 1.0)
     }
 
@@ -371,7 +397,7 @@ mod tests {
         world.enjoy(0, &mut gains, Good::Tools, 1.0);
         world.satisfy(0, &gains);
         let needs = &world.config.needs;
-        let mut expected = Need::ALL.map(|need| 0.5 - needs.get(need).decay);
+        let mut expected = Need::ALL.map(|need| 0.5 - needs.decay(need));
         expected[Need::Food as usize] += 0.6 * needs.food.effect;
         expected[Need::Clothes as usize] += needs.clothes.effect;
         for need in Need::ALL {
@@ -398,7 +424,7 @@ mod tests {
             world.produce().unwrap();
             assert_eq!(world.goods.shop(Good::Shows, 0), 20 * UNIT);
             world.trade().unwrap();
-            world.close_shows().unwrap();
+            world.close_services().unwrap();
             world.goods.verify().unwrap();
             assert_eq!(world.goods.shop(Good::Shows, 0), 0);
             assert_eq!(world.goods.flows(Good::Shows).lost, 20 * UNIT, "все веселы, никто не пришёл");

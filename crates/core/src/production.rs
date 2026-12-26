@@ -11,30 +11,66 @@ impl World {
             let full_output = self.full_output(bot);
             let labor = self.labor(bot, full_output);
             self.bots.labor[bot] = labor;
-            self.bots.income_today[bot] = -self.wear_cost(bot, labor);
+            let worked = if self.bots.profession[bot] == Good::Housing { 0.0 } else { labor };
+            self.bots.income_today[bot] = -self.wear_cost(bot, worked);
             (self.bots.made_today[bot], self.bots.taken_today[bot]) = (0, 0);
             if labor == 0.0 {
                 continue;
             }
             let output = full_output * self.health(bot) * pow(labor, self.config.production.labor_exponent);
             let profession = self.bots.profession[bot];
-            let output = if profession.is_service() { self.rehearse(bot, output) } else { output };
+            let output = if profession == Good::Shows { self.rehearse(bot, output) } else { output };
             let done =
                 if profession == Good::Phones { self.phone_progress(bot, output) } else { to_qty(output) };
-            // Считаем до износа: после него на починку последней машины может уже не хватить.
-            let repair = to_qty(self.daily_repair(bot) * labor);
             self.stock_up(profession, bot, done)?;
             self.bots.made_today[bot] = done;
-            if self.config.switches.tool_wear && !self.bots.profession[bot].is_service() {
-                let tools = self.goods.own(Good::Tools, bot);
-                // Округляем вверх, иначе остатки инструментов служили бы вечно.
-                let worn = (tools as f64 * self.config.production.tool_wear * labor).ceil() as i64;
-                // У огромных чисел `f64` теряет младшие знаки, износ не должен превысить запас.
-                let worn = worn.saturating_add(repair).min(tools);
-                self.goods.wear(Good::Tools, bot, worn)?;
+            // Наймут ли сегодня строителя, утром ещё не известно.
+            if profession != Good::Housing {
+                self.wear_tools(bot, labor)?;
             }
         }
         Ok(())
+    }
+
+    /// Инструменты изнашиваются от работы, а машины чинят из них же.
+    fn wear_tools(&mut self, bot: usize, labor: f64) -> Result<(), SimError> {
+        if self.config.switches.tool_wear && self.bots.profession[bot].uses_tools() {
+            // Считаем до износа: после него на починку последней машины может уже не хватить.
+            let repair = to_qty(self.daily_repair(bot) * labor);
+            let tools = self.goods.own(Good::Tools, bot);
+            // Округляем вверх, иначе остатки инструментов служили бы вечно.
+            let worn = (tools as f64 * self.config.production.tool_wear * labor).ceil() as i64;
+            // У огромных чисел `f64` теряет младшие знаки, износ не должен превысить запас.
+            let worn = worn.saturating_add(repair).min(tools);
+            self.goods.wear(Good::Tools, bot, worn)?;
+        }
+        Ok(())
+    }
+
+    /// Вечером видно, какую часть дня строитель работал. Без заказов он не изнашивает инструменты и не учится.
+    pub(crate) fn finish_building(&mut self) -> Result<(), SimError> {
+        if !self.is_available(Good::Housing) {
+            return Ok(());
+        }
+        for bot in 0..self.bots.len() {
+            if self.bots.profession[bot] != Good::Housing || self.bots.made_today[bot] == 0 {
+                continue;
+            }
+            let labor = self.bots.taken_today[bot] as f64 / self.bots.made_today[bot] as f64;
+            self.bots.labor[bot] = labor;
+            self.bots.income_today[bot] -= self.wear_cost(bot, labor);
+            self.wear_tools(bot, labor)?;
+        }
+        Ok(())
+    }
+
+    /// Насколько бот загружен. Время строителя не копится на складе, поэтому о загрузке говорят только заказы.
+    pub(crate) fn workload(&self, bot: usize) -> f64 {
+        if self.bots.profession[bot] == Good::Housing {
+            let capacity = self.bots.capacity[bot];
+            return if capacity > 0.0 { (self.bots.sales[bot] / capacity).min(1.0) } else { 0.0 };
+        }
+        self.bots.labor[bot]
     }
 
     /// Кладёт сделанное на полку. Цена идёт за качеством: если вещь лучше, на неё ушло больше труда.
@@ -93,7 +129,7 @@ impl World {
     pub(crate) fn full_output(&self, bot: usize) -> f64 {
         let profession = self.bots.profession[bot];
         let output = self.output_in(profession, bot) / self.bots.quality[bot];
-        if !profession.is_service() {
+        if profession != Good::Shows {
             return output;
         }
         let days = f64::from(self.bots.show_every[bot]);
@@ -102,16 +138,32 @@ impl World {
 
     /// То же в любой профессии, с нынешними инструментами бота.
     pub(crate) fn output_in(&self, profession: Good, bot: usize) -> f64 {
-        let production = &self.config.production;
         let base = self.config.goods.get(profession).output * self.strength(profession, bot);
-        if profession.is_service() {
+        if !profession.uses_tools() {
             // Инструменты не помогут обслужить больше людей за день, а зал не бывает больше мира.
             // С концертами работу сверх зала можно вложить в качество, поэтому её предел – в `full_output`.
             let limited = self.config.switches.reach && !self.config.switches.concerts;
             return if limited { base.min(self.bots.len() as f64) } else { base };
         }
-        let capital = production.bare_hands + to_units(self.goods.own(Good::Tools, bot));
-        base * pow(capital, production.capital_exponent)
+        base * self.capital_factor(bot)
+    }
+
+    /// Во сколько раз инструменты увеличивают выпуск. За день об этом спрашивают много раз, а степень считать
+    /// долго, поэтому последний ответ запоминается вместе с числом инструментов.
+    pub(crate) fn capital_factor(&self, bot: usize) -> f64 {
+        let production = &self.config.production;
+        let tools = self.goods.own(Good::Tools, bot);
+        let count = || pow(production.bare_hands + to_units(tools), production.capital_exponent);
+        let Some(known) = self.known_capital.get(bot) else {
+            return count();
+        };
+        let (known_tools, factor) = known.get();
+        if known_tools == tools {
+            return factor;
+        }
+        let factor = count();
+        known.set((tools, factor));
+        factor
     }
 
     /// Доля рабочего дня: чем полнее склад, тем она меньше. Ученик не производит ничего.
@@ -294,7 +346,7 @@ mod tests {
                     world.produce().unwrap();
                     let seats = output_of(&world, 0) / UNIT;
                     assert_eq!(world.days_to_show(0) == 0, seats > 0);
-                    world.close_shows().unwrap();
+                    world.close_services().unwrap();
                     seats
                 })
                 .collect::<Vec<_>>()
@@ -331,7 +383,7 @@ mod tests {
                 let tickets = world.goods.own(Good::Shows, bot);
                 world.goods.consume(Good::Shows, bot, tickets).unwrap();
             }
-            world.close_shows().unwrap();
+            world.close_services().unwrap();
             world.spread_fame();
             hall = hall.max(world.hall(0));
         }

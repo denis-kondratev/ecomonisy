@@ -12,12 +12,15 @@ export const GOODS = [
   { name: "Инструменты", worker: "Инструментальщики", color: "#00a888" },
   { name: "Развлечения", worker: "Артисты", color: "#d65fb0" },
   { name: "Телефоны", worker: "Мастера по телефонам", color: "#d9a514" },
+  { name: "Дом", worker: "Строители", color: "#9887ef" },
+  { name: "Мебель", worker: "Столяры", color: "#86b83c" },
 ] as const;
 
 /** Номера в `GOODS`. */
 export const CLOTHES = 1;
 export const SHOWS = 3;
 export const PHONES = 4;
+export const FURNITURE = 6;
 
 export const TRAINING = { name: "Учатся", color: "#8b939e" } as const;
 
@@ -95,6 +98,38 @@ export interface GoodStats {
   quality: QualityStats | null;
 }
 
+/** Среднее на бота. */
+export interface HomeStats {
+  /** Размер дома, 1 – обычный. */
+  size: number;
+  /** Вещей. */
+  furniture: number;
+}
+
+/** Один бот. */
+export interface Bot {
+  /** Номер в `GOODS`. */
+  profession: number;
+  training: boolean;
+  /** Монет. */
+  money: number;
+  /** Монет в день, в среднем за последнее время. */
+  income: number;
+  /** Опыт в нынешнем деле, от 0 до 1. */
+  skill: number;
+  machines: number;
+  careerChanges: number;
+  /** Качество работающего телефона. `null` – телефона нет. */
+  phone: number | null;
+  /** Размер дома, 1 – обычный. */
+  home: number;
+  furniture: number;
+  /** `null` – мебели нет. */
+  furnitureQuality: number | null;
+  /** Черты характера, от 0 до 1. */
+  traits: Record<Trait, number>;
+}
+
 export interface TraitStats {
   bots: number;
   /** Монет на бота. */
@@ -128,6 +163,8 @@ export interface Stats {
   largestHall: number;
   /** Зрителей в день у самого популярного артиста. */
   largestAudience: number;
+  /** Пять равных частей ботов по деньгам, от бедных к богатым. `null` – домов в этом мире нет. */
+  homes: HomeStats[] | null;
   goods: GoodStats[];
   traits: Record<Trait, TraitStats[]>;
 }
@@ -154,6 +191,7 @@ interface CoreStats {
   phone_known: number;
   largest_hall: number;
   largest_audience: number;
+  homes: HomeStats[] | null;
   goods: {
     price: number | null;
     asked: PriceSpread | null;
@@ -209,6 +247,7 @@ export function readStats(simulation: Simulation): Stats {
     phoneKnownShare: phonesExist ? core.phone_known / population : null,
     largestHall: core.largest_hall,
     largestAudience: core.largest_audience,
+    homes: core.homes,
     goods: core.goods.map((good) => ({
       price: good.price === null ? null : good.price / MINOR_UNITS,
       asked: good.asked && readSpread(good.asked),
@@ -225,6 +264,39 @@ export function readStats(simulation: Simulation): Stats {
       ambition: core.ambition_groups.map(readGroup),
       envy: core.envy_groups.map(readGroup),
     },
+  };
+}
+
+interface CoreBot {
+  money: number;
+  income: number;
+  skill: number;
+  machines: number;
+  career_changes: number;
+  has_phone: boolean;
+  phone_quality: number;
+  furniture: number;
+  furniture_quality: number;
+  resolve: number;
+  ambition: number;
+  envy: number;
+}
+
+export function readBot(simulation: Simulation, bot: number): Bot {
+  const core: CoreBot = JSON.parse(simulation.botJson(bot));
+  return {
+    profession: simulation.botProfessions()[bot] ?? 0,
+    training: simulation.botTraining()[bot] === 1,
+    money: core.money / MINOR_UNITS,
+    income: core.income / MINOR_UNITS,
+    skill: core.skill,
+    machines: core.machines,
+    careerChanges: core.career_changes,
+    phone: core.has_phone ? core.phone_quality : null,
+    home: (simulation.botHomes()[bot] ?? 0) / 100,
+    furniture: core.furniture,
+    furnitureQuality: core.furniture > 0 ? core.furniture_quality : null,
+    traits: { resolve: core.resolve, ambition: core.ambition, envy: core.envy },
   };
 }
 

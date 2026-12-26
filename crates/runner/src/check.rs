@@ -1,6 +1,6 @@
 //! Критерии готовности: 1–7 из `docs/plans/stage-1.md`, 8–10 из `docs/plans/stage-2a.md`,
 //! 11–13 из `docs/plans/stage-2b.md`, 14–16 из `docs/plans/stage-2c.md`,
-//! 17–18 из `docs/plans/stage-2c1.md`. Пороги меняются только вместе с планом.
+//! 17–18 из `docs/plans/stage-2c1.md`, 19–20 из `docs/plans/stage-2d1.md`. Пороги меняются только вместе с планом.
 
 use std::time::Duration;
 
@@ -28,6 +28,8 @@ const LARGE_HALL: f64 = 500.0;
 const MIN_LARGE_HALL_WORLDS: f64 = 0.5;
 const MIN_QUALITY_RATIO: f64 = 1.5;
 const MIN_TURNOVER: f64 = 0.25;
+/// В долях обычного дома.
+const MIN_POOR_HOME: f64 = 0.5;
 /// Малые покупки округляются вверх, поэтому у самой границы средняя цена бывает чуть выше неё.
 const AT_FLOOR: f64 = 2.0 * MIN_PRICE;
 
@@ -294,6 +296,28 @@ pub fn evaluate_money(results: &[Result<Run, String>], long: &[Result<Run, Strin
     ]
 }
 
+/// Критерии дома, оба за последний год. `homeless` – те же миры без домов и мебели.
+pub fn evaluate_home(results: &[Result<Run, String>], homeless: &[Result<Run, String>]) -> Vec<Criterion> {
+    let home = Interval::of(last_years(results, |year| Some(year.homes?[0].size)));
+    let turnover = Interval::of(turnover_gains(results, homeless));
+    vec![
+        Criterion {
+            name: "У бедных есть крыша: средний дом бедной пятой части, в долях обычного",
+            threshold: format!("среднее ≥ {MIN_POOR_HOME}"),
+            measured: show(home, 2),
+            passed: home.is_some_and(|home| home.mean >= MIN_POOR_HOME),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Дом и мебель ускоряют деньги: % денег, которые тратят за день, минус то же без них",
+            threshold: "интервал выше нуля".into(),
+            measured: show(turnover, 3),
+            passed: is_positive(turnover),
+            for_reference: false,
+        },
+    ]
+}
+
 fn last_year_hungry(run: &Run) -> f64 {
     let months = (DAYS_PER_YEAR / DAYS_PER_MONTH) as usize;
     mean(run.history.iter().rev().take(months).map(|stats| stats.hungry_share))
@@ -488,7 +512,7 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
 
 pub fn print(criteria: &[Criterion]) {
     println!(
-        "\nКритерии готовности этапа 2в.1. 1–7 и 17 – худшее значение по всем seed, 8–16 и 18 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
+        "\nКритерии готовности этапа 2д.1. 1–7 и 17 – худшее значение по всем seed, 8–16 и 18–20 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
     );
     for (number, criterion) in (1..).zip(criteria) {
         println!(
@@ -585,6 +609,7 @@ fn mean(values: impl Iterator<Item = f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quality::Home;
 
     /// Три ровных года, в которых все критерии выполнены.
     fn good_run() -> Run {
@@ -606,6 +631,7 @@ mod tests {
             quality_years: Vec::new(),
             lowest_price: [50.0; Good::COUNT],
             wealth_years: Vec::new(),
+            rich_sellers: Vec::new(),
             fingerprint: 0,
         }
     }
@@ -832,8 +858,9 @@ mod tests {
         criteria.extend(evaluate_growth(&worlds, &worlds));
         criteria.extend(evaluate_quality(&worlds, &worlds));
         criteria.extend(evaluate_money(&worlds, &worlds));
+        criteria.extend(evaluate_home(&worlds, &worlds));
         let marks: Vec<bool> = criteria.iter().map(|criterion| criterion.for_reference).collect();
-        assert_eq!(marks, (1..=18).map(|number| number == 10).collect::<Vec<_>>());
+        assert_eq!(marks, (1..=20).map(|number| number == 10).collect::<Vec<_>>());
     }
 
     /// Дно ищем по всем мирам, голод – в среднем, а сорванный прогон или год без замера – не успех.
@@ -856,6 +883,28 @@ mod tests {
         assert_eq!(passed(vec![Ok(good_run()), at_floor()], 0.0023), [false, false]);
         assert_eq!(passed(vec![Ok(good_run()), Err("сбой".into())], 0.0025), [false, true]);
         assert_eq!(passed(Vec::new(), 0.0025), [false, true]);
+    }
+
+    /// Миры с домами сравниваются попарно с теми же мирами без них, а мир без домов крыши не меряет.
+    #[test]
+    fn home_criteria_judge_each_measure_alone() {
+        let year = |home: Option<f64>, turnover: f64| {
+            let homes = home.map(|size| [Home { size, ..Home::default() }; WEALTH_GROUPS]);
+            let years = vec![QualityYear { homes, turnover, ..QualityYear::default() }];
+            Ok(Run { quality_years: years, ..good_run() })
+        };
+        let passed = |home: Option<f64>, gain: f64| {
+            let base = |i: u32| 0.002 + f64::from(i) * 0.001;
+            let small = |i: u32| f64::from(i) * 0.00001;
+            let worlds: Vec<_> = (0..5).map(|i| year(home, base(i) + gain + small(i))).collect();
+            let homeless: Vec<_> = (0..5).map(|i| year(None, base(i))).collect();
+            let criteria = evaluate_home(&worlds, &homeless);
+            [criteria[0].passed, criteria[1].passed]
+        };
+        assert_eq!(passed(Some(0.5), 0.0002), [true, true]);
+        assert_eq!(passed(Some(0.49), 0.0002), [false, true]);
+        assert_eq!(passed(Some(0.5), -0.0002), [true, false]);
+        assert_eq!(passed(None, 0.0002), [false, true]);
     }
 
     #[test]

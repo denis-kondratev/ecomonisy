@@ -111,7 +111,7 @@ fn professions_emerge_from_an_all_farmer_start() {
             "seed {seed}: {workers:?}"
         );
         assert!(world.stats().goods[..4].iter().all(|good| good.sales > 0.0));
-        assert_eq!(without_change.workers(), [1000, 0, 0, 0, 0]);
+        assert_eq!(without_change.workers(), [1000, 0, 0, 0, 0, 0, 0]);
     }
 }
 

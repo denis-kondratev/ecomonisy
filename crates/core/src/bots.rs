@@ -87,6 +87,9 @@ pub(crate) struct Bots {
     pub rehearsed: Vec<f64>,
     /// Радость сверх полной от хорошего концерта: сначала проходит она.
     pub afterglow: Vec<f64>,
+    /// Износ дома и мебели, который меньше тысячной доли единицы и ещё не списан.
+    pub home_rest: Vec<f64>,
+    pub furniture_rest: Vec<f64>,
     /// Проба качества или частоты выступлений.
     pub work_trial: Vec<WorkTrial>,
     /// Копилка на вещь для себя.
@@ -102,7 +105,13 @@ impl Bots {
         let mut bots = Self {
             profession: Vec::with_capacity(count),
             talent: std::array::from_fn(|_| Vec::with_capacity(count)),
-            satisfaction: std::array::from_fn(|_| vec![config.needs.initial; count]),
+            satisfaction: Need::ALL.map(|need| {
+                let start = match need {
+                    Need::Housing => config.initial_goods.housing / config.housing.usual_size,
+                    _ => config.needs.initial,
+                };
+                vec![start.min(1.0); count]
+            }),
             labor: vec![0.0; count],
             price: Good::ALL.map(|good| vec![config.goods.get(good).initial_price; count]),
             sold_today: std::array::from_fn(|_| vec![false; count]),
@@ -139,6 +148,8 @@ impl Bots {
             rehearsal_days: vec![0; count],
             rehearsed: vec![0.0; count],
             afterglow: vec![0.0; count],
+            home_rest: vec![0.0; count],
+            furniture_rest: vec![0.0; count],
             work_trial: vec![WorkTrial::default(); count],
             need_savings: vec![Savings::default(); count],
             tool_savings: vec![Savings::default(); count],

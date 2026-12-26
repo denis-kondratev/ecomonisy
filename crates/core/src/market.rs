@@ -1,5 +1,7 @@
 //! Рынок: покупатель видит несколько случайных продавцов и берёт самое дешёвое (раздел 6 описания).
 
+use std::cell::Cell;
+
 use crate::choice::Shopper;
 use crate::goods::{Qty, UNIT, to_units, total_units};
 use crate::growth::Crowd;
@@ -28,6 +30,12 @@ pub(crate) struct Fair {
     crowds: [Crowd; Good::COUNT],
     /// Предложения для текущего покупателя, от дешёвых к дорогим.
     offers: [Vec<usize>; Good::COUNT],
+    /// Цены предложений, которые сейчас раскладываются по порядку.
+    prices: Vec<f64>,
+    /// Лучшее на рынке утром: цены по возрастанию и качество, которого дешевле не найти.
+    best: [Vec<(f64, f64)>; Good::COUNT],
+    /// Сколько продавцов уже всё распродали, но ещё не вычеркнуты из очереди.
+    sold_out: [Cell<u32>; Good::COUNT],
     /// Артисты, которые собирают концерты, и сколько дней до следующего. 0 – сегодня.
     pub concerts: Vec<(usize, u32)>,
 }
@@ -35,6 +43,21 @@ pub(crate) struct Fair {
 impl Fair {
     pub fn offers_mut(&mut self, good: Good) -> &mut Vec<usize> {
         &mut self.offers[good as usize]
+    }
+
+    pub fn cheapest(&self, good: Good) -> f64 {
+        self.best[good as usize].first().map_or(f64::INFINITY, |&(price, _)| price)
+    }
+
+    /// После каждой продажи: осталось ли у продавца что продать.
+    pub fn note_sold_out(&self, good: Good, is_sold_out: bool) {
+        let count = &self.sold_out[good as usize];
+        count.set(count.get() + u32::from(is_sold_out));
+    }
+
+    /// Все ли в очереди ещё торгуют. Тогда поиск никого не вычёркивает, и лишний можно пропустить.
+    pub fn is_fresh(&self, good: Good) -> bool {
+        self.sold_out[good as usize].get() == 0
     }
 }
 
@@ -94,7 +117,42 @@ impl World {
         } else {
             Vec::new()
         };
-        Fair { sellers, crowds, offers: Default::default(), concerts }
+        let best = Good::ALL.map(|good| self.best_offers(good, &sellers[good as usize]));
+        Fair {
+            sellers,
+            crowds,
+            offers: Default::default(),
+            prices: Vec::new(),
+            best,
+            sold_out: Default::default(),
+            concerts,
+        }
+    }
+
+    fn best_offers(&self, good: Good, sellers: &[usize]) -> Vec<(f64, f64)> {
+        // Где заранее не смотрят, хорошо ли искать, хватает самой низкой цены.
+        if matches!(good, Good::Food | Good::Clothes | Good::Shows) {
+            return Vec::new();
+        }
+        let offers = sellers.iter().map(|&bot| (self.price(good, bot), self.goods.shop_quality(good, bot)));
+        let mut offers: Vec<(f64, f64)> = offers.collect();
+        offers.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(b.1.total_cmp(&a.1)));
+        let mut best = 0.0;
+        offers.retain(|&(_, quality)| {
+            let is_best = quality > best;
+            best = quality.max(best);
+            is_best
+        });
+        offers
+    }
+
+    /// Есть ли сегодня на всём рынке хоть одна вещь, которую боту стоит купить. Если нет, искать незачем.
+    pub(crate) fn may_find(&self, good: Good, shopper: &Shopper, fair: &Fair) -> bool {
+        fair.best[good as usize].iter().take_while(|&&(price, _)| price <= shopper.limit).any(
+            |&(price, quality)| {
+                self.is_better(good, shopper, quality) && self.worth(good, shopper, quality) > price
+            },
+        )
     }
 
     /// Каждый день новый порядок, иначе у первых по списку было бы постоянное преимущество.
@@ -125,29 +183,50 @@ impl World {
         let by_reach = self.config.switches.reach;
         let offers = &mut fair.offers[good as usize];
         let limit = self.config.market.offers as usize;
+        let prices = &mut fair.prices;
+        let (lot, stock, asked) = (self.lot(good), self.goods.shops(good), &self.bots.price[good as usize]);
         offers.clear();
+        prices.clear();
+        // У еды и одежды случайность общая: число бросков за едой меняет, каких портных увидит бот.
+        let may_stop_early = !matches!(good, Good::Food | Good::Clothes);
+        let own = usize::from(stock[buyer] >= lot);
+        let sold_out = &fair.sold_out[good as usize];
         // Повторы, распроданные и сам покупатель расходуют попытки, поэтому берём их с запасом.
         for _ in 0..limit * 4 {
             let nobody = if by_reach { crowd.total() == 0 } else { sellers.is_empty() };
             if nobody || offers.len() == limit {
                 break;
             }
+            let present = if by_reach { crowd.present() } else { sellers.len() };
+            if may_stop_early && offers.len() + own == present {
+                // Больше встретить некого.
+                break;
+            }
             let pick =
                 if by_reach { crowd.pick(rng.below_u64(crowd.total())) } else { rng.below(sellers.len()) };
             let seller = sellers[pick];
-            if !self.has_goods(good, seller) {
+            if stock[seller] < lot {
+                sold_out.set(sold_out.get() - 1);
                 if by_reach {
                     crowd.remove(pick);
                 } else {
                     sellers.swap_remove(pick);
                 }
             } else if seller != buyer && !offers.contains(&seller) {
+                // Предложений мало, поэтому ставим каждое сразу на место.
+                let price = asked[seller];
+                prices.push(price);
                 offers.push(seller);
+                let mut place = prices.len() - 1;
+                while place > 0 && prices[place - 1] > price {
+                    prices.swap(place - 1, place);
+                    offers.swap(place - 1, place);
+                    place -= 1;
+                }
             }
         }
-        offers.sort_by(|&a, &b| self.price(good, a).total_cmp(&self.price(good, b)));
-        match offers.first() {
-            Some(&cheapest) if !self.has_goods(good, buyer) => self.price(good, cheapest),
+        match prices.first() {
+            Some(&cheapest) if !self.has_goods(good, buyer) => cheapest,
             _ => self.market_price[good as usize],
         }
     }
@@ -183,8 +262,9 @@ impl World {
             let cost = ((price * to_units(qty)).ceil() as Money).min(left);
             self.ledger.transfer(self.bots.accounts[buyer], self.bots.accounts[seller], cost)?;
             self.discard_old_phone(good, buyer)?;
-            self.discard_old_clothes(good, buyer, qty)?;
+            self.discard_old_things(good, buyer, qty)?;
             self.goods.hand_over(good, seller, buyer, qty)?;
+            fair.note_sold_out(good, !self.has_goods(good, seller));
             let fifth = self.month.fifth_of(buyer);
             self.purchases.push(Purchase { good, buyer, seller, qty, cost, quality, fifth });
             let sales = &mut self.sales_today[good as usize];

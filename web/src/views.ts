@@ -21,7 +21,16 @@ const QUALITY_KINDS = [
   { from: 6, name: "Лучший, от 6", color: "#fff2c4" },
 ];
 
-export const VIEWS: Record<"professions" | "phones" | "quality" | "skill", View> = {
+/** Верхние границы размера дома в процентах от обычного, от тесных к огромным. */
+const HOME_KINDS = [
+  { to: 50, name: "Меньше половины обычного", color: "#4a4263", low: true },
+  { to: 100, name: "Меньше обычного", color: "#6a5cae" },
+  { to: 300, name: "До трёх обычных", color: "#9887ef" },
+  { to: 1000, name: "До десяти обычных", color: "#c5bbff" },
+  { to: Number.POSITIVE_INFINITY, name: "Ещё больше", color: "#f4f1ff" },
+];
+
+export const VIEWS: Record<"professions" | "phones" | "quality" | "skill" | "homes", View> = {
   professions: {
     about: "Один кубик – один бот. Низкий серый кубик учится новой профессии.",
     kinds: [
@@ -66,5 +75,13 @@ export const VIEWS: Record<"professions" | "phones" | "quality" | "skill", View>
         .map((skill) =>
           Math.min(Math.floor((skill * SKILL_COLORS.length) / 100), SKILL_COLORS.length - 1),
         ),
+  },
+  homes: {
+    about:
+      "Один кубик – один бот. Чем светлее кубик, тем больше у бота дом. Обычный дом – это год работы " +
+      "строителя, такой был у каждого в первый день. За год дом изнашивается на 5%.",
+    kinds: HOME_KINDS,
+    read: (simulation) =>
+      Uint8Array.from(simulation.botHomes(), (size) => HOME_KINDS.findIndex(({ to }) => size < to)),
   },
 };
