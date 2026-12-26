@@ -44,7 +44,7 @@ pub struct PhoneGroup {
 impl PhoneGroup {
     /// Среднее качество телефонов, которыми группа владеет в конце года.
     pub fn owned_quality(&self) -> Option<f64> {
-        (self.last_owners > 0.0).then(|| self.last_quality / self.last_owners)
+        (self.last_owners > 0.0).then_some(self.last_quality / self.last_owners)
     }
 
     #[cfg(test)]

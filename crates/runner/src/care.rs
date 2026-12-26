@@ -44,7 +44,7 @@ impl CareGroup {
     /// Какую часть болезней сняли врачи. `None` – никто не болел.
     pub fn cured_share(&self) -> Option<f64> {
         let all = self.cured + self.rested;
-        (all > 0.0).then(|| self.cured / all)
+        (all > 0.0).then_some(self.cured / all)
     }
 }
 
