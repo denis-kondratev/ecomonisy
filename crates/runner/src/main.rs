@@ -1,6 +1,7 @@
 //! Консоль: серия прогонов с разными seed, выгрузка показателей в CSV и проверка критериев этапа.
 
 mod check;
+mod growth;
 mod table;
 mod trend;
 
@@ -10,7 +11,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::Parser;
-use economy_core::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Stats, World, WorldConfig};
+use economy_core::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Money, Stats, World, WorldConfig};
+use growth::SkillDiary;
 use rayon::prelude::*;
 use trend::{Trend, TrendDiary};
 
@@ -44,7 +46,7 @@ struct Args {
     /// Куда записать показатели моды на телефон, одна строка на seed
     #[arg(long)]
     trends_csv: Option<PathBuf>,
-    /// Проверить критерии готовности этапа 2а. Код выхода 1, если хотя бы один не выполнен
+    /// Проверить критерии готовности этапа 2б. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
     #[arg(long)]
     check: bool,
 }
@@ -59,6 +61,8 @@ pub struct Run {
     /// Данные ботов по годам, если их просили.
     pub bot_years: Vec<BotYear>,
     pub trend: Trend,
+    /// На сколько больше неопытных зарабатывают опытные в той же профессии, в день. `None` – опыта в мире нет.
+    pub skill_gap: Option<f64>,
     fingerprint: u64,
 }
 
@@ -73,13 +77,19 @@ pub struct BotYear {
     pub view: BotView,
     /// Средний дневной доход за год.
     pub income: f64,
+    /// Сделано за год в профессии, которая у бота сейчас. У артиста – проданные билеты.
+    pub output: f64,
+    /// Деньги, с которых бот начинал.
+    pub start_money: Money,
 }
 
 /// Следит за каждым ботом отдельно.
 struct BotDiary {
     start: Vec<Good>,
+    start_money: Vec<Money>,
     first_move: Vec<Option<u32>>,
     income: Vec<f64>,
+    output: Vec<(Good, f64)>,
     years: Vec<BotYear>,
 }
 
@@ -87,7 +97,14 @@ impl BotDiary {
     fn new(world: &World) -> Self {
         let start = world.bot_professions().to_vec();
         let count = start.len();
-        Self { start, first_move: vec![None; count], income: vec![0.0; count], years: Vec::new() }
+        Self {
+            output: start.iter().map(|&good| (good, 0.0)).collect(),
+            start,
+            start_money: world.bot_money(),
+            first_move: vec![None; count],
+            income: vec![0.0; count],
+            years: Vec::new(),
+        }
     }
 
     fn record(&mut self, world: &World, trend: &TrendDiary) {
@@ -98,11 +115,27 @@ impl BotDiary {
                 self.first_move[bot] = Some(day);
             }
             self.income[bot] += view.income_today;
+            let output = &mut self.output[bot];
+            if output.0 != view.profession {
+                *output = (view.profession, 0.0);
+            }
+            output.1 += view.output_today;
             if day.is_multiple_of(DAYS_PER_YEAR) {
                 let income = std::mem::take(&mut self.income[bot]) / f64::from(DAYS_PER_YEAR);
+                let output = std::mem::take(&mut self.output[bot].1);
                 let year = day / DAYS_PER_YEAR;
                 let (first_move, first_phone) = (self.first_move[bot], trend.first_phone(bot));
-                self.years.push(BotYear { year, bot, first_move, first_phone, view, income });
+                let start_money = self.start_money[bot];
+                self.years.push(BotYear {
+                    year,
+                    bot,
+                    first_move,
+                    first_phone,
+                    view,
+                    income,
+                    output,
+                    start_money,
+                });
             }
         }
     }
@@ -201,16 +234,26 @@ fn main() -> Result<ExitCode, AnyError> {
             run(config, calm_days, false).map(|run| run.trend)
         };
         let calm: Vec<Result<Trend, String>> = (config.seed..end).into_par_iter().map(calm).collect();
+        // И те же миры без развития мастеров: с ними сравниваем выпуск.
+        let plain = |seed| {
+            let mut config = WorldConfig { seed, ..config.clone() };
+            let switches = &mut config.switches;
+            (switches.skill, switches.machines, switches.reach) = (false, false, false);
+            run(config, days, false)
+        };
+        let plain: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(plain).collect();
         let mut criteria = check::evaluate(&results, single_run);
         criteria.extend(check::evaluate_trend(&results, &calm));
+        criteria.extend(check::evaluate_growth(&results, &plain));
         check::print(&criteria);
-        for line in check::trend_details(&results, &calm) {
+        let details = check::trend_details(&results, &calm).into_iter();
+        for line in details.chain(check::growth_details(&results, &plain)) {
             println!("дополнительно: {line}");
         }
         for warning in check::price_floor_warnings(results.iter().flatten()) {
             println!("{warning}");
         }
-        let passed = criteria.iter().all(|criterion| criterion.passed);
+        let passed = criteria.iter().all(|criterion| criterion.passed || criterion.for_reference);
         return Ok(if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     match results.into_iter().find_map(Result::err) {
@@ -228,6 +271,7 @@ fn run(config: WorldConfig, days: u32, with_bots: bool) -> Result<Run, String> {
     let mut empty = EmptyStreaks::new(warmup);
     let mut diary = with_bots.then(|| BotDiary::new(&world));
     let mut trend = TrendDiary::new(&world);
+    let mut skill = SkillDiary::new(days);
     for _ in 0..days {
         world.step().map_err(|e| format!("seed {seed}, день {}: {e}", world.day()))?;
         empty.record(world.day(), world.workers());
@@ -237,6 +281,7 @@ fn run(config: WorldConfig, days: u32, with_bots: bool) -> Result<Run, String> {
         }
         if world.day().is_multiple_of(DAYS_PER_MONTH) {
             history.push(world.stats());
+            skill.record(&world);
         }
     }
     let bot_years = diary.map_or(Vec::new(), |diary| diary.years);
@@ -247,6 +292,7 @@ fn run(config: WorldConfig, days: u32, with_bots: bool) -> Result<Run, String> {
         longest_empty: empty.longest,
         bot_years,
         trend: trend.finish(&world),
+        skill_gap: skill.finish(),
         fingerprint: world.fingerprint(),
     })
 }

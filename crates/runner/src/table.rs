@@ -39,9 +39,18 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
         "profession",
         "money",
         "income",
+        "output",
+        "start_money",
+        "talent",
+        "skill",
+        "machines",
+        "reach",
+        "career_changes",
     ])?;
     for run in runs {
-        for BotYear { year, bot, first_move, first_phone, view, income } in &run.bot_years {
+        for BotYear { year, bot, first_move, first_phone, view, income, output, start_money } in
+            &run.bot_years
+        {
             writer.write_record([
                 run.seed.to_string(),
                 year.to_string(),
@@ -54,6 +63,13 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
                 view.profession.key().to_string(),
                 view.money.to_string(),
                 income.to_string(),
+                output.to_string(),
+                start_money.to_string(),
+                view.talent.to_string(),
+                view.skill.to_string(),
+                view.machines.to_string(),
+                view.reach.to_string(),
+                view.career_changes.to_string(),
             ])?;
         }
     }
@@ -100,6 +116,21 @@ fn optional(value: Option<impl ToString>) -> String {
     value.map_or(String::new(), |value| value.to_string())
 }
 
+const GOOD_COLUMNS: [&str; 12] = [
+    "price",
+    "asked_low",
+    "asked_median",
+    "asked_high",
+    "output",
+    "sales",
+    "workers",
+    "trainees",
+    "main_makers",
+    "machines",
+    "skill",
+    "reach",
+];
+
 /// Показатели группы ботов с похожим характером.
 const GROUP_COLUMNS: [&str; 10] = [
     "bots",
@@ -125,12 +156,12 @@ fn header() -> Vec<String> {
         "foraged_food",
         "phone_owners",
         "phone_known",
+        "largest_hall",
+        "largest_audience",
     ];
     let mut names = common.map(String::from).to_vec();
     for good in Good::ALL {
-        for column in
-            ["price", "asked_low", "asked_median", "asked_high", "output", "sales", "workers", "trainees"]
-        {
+        for column in GOOD_COLUMNS {
             names.push(format!("{}_{column}", good.key()));
         }
     }
@@ -156,6 +187,8 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
         stats.foraged_food.to_string(),
         stats.phone_owners.to_string(),
         stats.phone_known.to_string(),
+        stats.largest_hall.to_string(),
+        stats.largest_audience.to_string(),
     ];
     for good in &stats.goods {
         // Пустая ячейка – товара ещё нет или его пока никто не делает.
@@ -163,7 +196,10 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
         let asked = |pick: fn(PriceSpread) -> f64| optional(good.asked.map(pick));
         values.extend([asked(|p| p.low), asked(|p| p.median), asked(|p| p.high)]);
         values.extend([good.output, good.sales].map(|value| value.to_string()));
-        values.extend([good.workers, good.trainees].map(|value| value.to_string()));
+        values.extend(
+            [good.workers, good.trainees, good.main_makers, good.machines].map(|value| value.to_string()),
+        );
+        values.extend([good.skill, good.reach].map(|value| value.to_string()));
     }
     for group in stats.resolve_groups.iter().chain(&stats.ambition_groups).chain(&stats.envy_groups) {
         let cells: [String; GROUP_COLUMNS.len()] = [
