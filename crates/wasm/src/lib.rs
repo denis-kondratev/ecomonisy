@@ -51,6 +51,17 @@ impl Simulation {
         (0..self.world.bot_professions().len()).map(|bot| u8::from(self.world.is_training(bot))).collect()
     }
 
+    /// 0 – бот не знает о телефоне, 1 – знает, но его нет, 2 – есть работающий телефон.
+    #[wasm_bindgen(js_name = botPhones)]
+    pub fn bot_phones(&self) -> Vec<u8> {
+        let kind = |bot| match (self.world.has_phone(bot), self.world.knows_phone(bot)) {
+            (true, _) => 2,
+            (false, true) => 1,
+            (false, false) => 0,
+        };
+        (0..self.world.bot_professions().len()).map(kind).collect()
+    }
+
     pub fn fingerprint(&self) -> String {
         format!("{:016x}", self.world.fingerprint())
     }

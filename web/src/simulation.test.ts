@@ -3,12 +3,14 @@ import { beforeAll, expect, test } from "vitest";
 import {
   advance,
   DAYS_PER_MONTH,
+  PHONES,
   readStats,
   type Stats,
   summarizeGroups,
   traineeCount,
 } from "./economy";
 import { formatDate, formatMonth } from "./format";
+import { VIEWS } from "./views";
 import { initSync, Simulation } from "./wasm/economy_wasm.js";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url));
@@ -20,7 +22,7 @@ beforeAll(() => {
 
 test("браузерная сборка даёт тот же мир, что и консоль", () => {
   const simulation = new Simulation(config);
-  simulation.step(360);
+  simulation.step(1080);
   const golden = read("../../crates/core/tests/golden.txt").toString().trim();
   expect(simulation.fingerprint()).toBe(golden);
 });
@@ -45,7 +47,7 @@ test("показатели переведены в монеты и сходят�
   expect(start.money).toBe(core.money_supply / 100);
   // Цена первого дня – из настроек: 250 минимальных единиц.
   expect(start.goods[0]?.price).toBe(core.goods[0].price / 100);
-  for (const groups of [start.traits.resolve, start.traits.ambition]) {
+  for (const groups of Object.values(start.traits)) {
     const bots = groups.reduce((sum, group) => sum + group.bots, 0);
     const money = groups.reduce((sum, group) => sum + group.money * group.bots, 0);
     expect(bots).toBe(simulation.botProfessions().length);
@@ -88,6 +90,26 @@ test("месяц записывается в последний день, ско
   expect(run(47)).toEqual(months);
 });
 
+test("телефоны на карте и в показателях – одни и те же, а до 3-го года их нет", () => {
+  const simulation = new Simulation(config);
+  simulation.step(720);
+  expect(readStats(simulation).phoneShare).toBeNull();
+  expect(readStats(simulation).goods[PHONES]?.price).toBeNull();
+  simulation.step(180);
+  const stats = readStats(simulation);
+  const kinds = VIEWS.phones.read(simulation);
+  const owners = kinds.filter((kind) => kind === 2).length;
+  const known = kinds.filter((kind) => kind > 0).length;
+  expect(owners).toBeGreaterThan(0);
+  expect(stats.phoneShare).toBe(owners / 1000);
+  expect(known).toBeGreaterThan(owners);
+  expect(known).toBeLessThan(1000);
+  expect(stats.phoneKnownShare).toBe(known / 1000);
+  for (const groups of Object.values(stats.traits)) {
+    expect(groups.reduce((sum, group) => sum + group.phoneOwners, 0)).toBe(owners);
+  }
+});
+
 test("без запаса времени проживается ровно один день", () => {
   const simulation = new Simulation(config);
   expect(advance(simulation, 100, 0, () => {})).toBe(1);
@@ -101,6 +123,7 @@ test("группы сводятся за последний год по свое
       money,
       income,
       satisfaction: 0.5,
+      phoneOwners: 50,
       careerChanges: 1,
     }));
   const month = (day: number, income: number): Stats => ({
@@ -109,8 +132,14 @@ test("группы сводятся за последний год по свое
     gini: 0,
     top10Share: 0,
     hungryShare: 0,
+    phoneShare: 0.25,
+    phoneKnownShare: 0.5,
     goods: [],
-    traits: { resolve: groups(income, day), ambition: groups(2 * income, day) },
+    traits: {
+      resolve: groups(income, day),
+      ambition: groups(2 * income, day),
+      envy: groups(0, day),
+    },
   });
   const months = Array.from({ length: 24 }, (_, i) => month((i + 1) * 30, i < 12 ? 100 : 7));
   expect(summarizeGroups(months, "ambition")[4]?.income).toBe(14);
@@ -119,6 +148,7 @@ test("группы сводятся за последний год по свое
     income: 7,
     money: 720,
     satisfaction: 0.5,
+    phoneShare: 0.25,
     changesPer100: 12,
   });
 });

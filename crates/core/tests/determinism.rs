@@ -52,12 +52,47 @@ fn fork_and_saved_state_continue_identically() {
 fn matches_golden_fingerprint() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden.txt");
     let mut world = default_world();
-    live(&mut world, DAYS_PER_YEAR);
+    // Третий год нужен, чтобы захватить телефоны.
+    live(&mut world, 3 * DAYS_PER_YEAR);
     let actual = format!("{:016x}", world.fingerprint());
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         std::fs::write(path, format!("{actual}\n")).unwrap();
     }
     assert_eq!(actual, std::fs::read_to_string(path).unwrap().trim());
+}
+
+/// Мир этапа 1: выключенные новинки не должны менять в нём ни одной монеты и ни одного товара.
+/// Файл снят с ядра этапа 1 и больше не обновляется.
+#[test]
+fn stage_one_world_is_unchanged() {
+    const OLD_GOODS: [Good; 3] = [Good::Food, Good::Clothes, Good::Tools];
+    let mut config = default_world().config().clone();
+    config.switches.entertainment = false;
+    config.switches.phones = false;
+    config.switches.standing_out = false;
+    config.switches.envy = false;
+    config.switches.caution = false;
+    config.switches.news = false;
+    config.switches.hunger_budget_for_food = false;
+    config.switches.ruined_leave = false;
+    config.switches.living_reserve = false;
+    let mut world = World::new(config).unwrap();
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    let mut add = |value: u64| hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01B3);
+    // Третий год нужен, чтобы захватить и появление новинок.
+    for _ in 0..30 {
+        live(&mut world, 30);
+        for (bot, &money) in world.bot_money().iter().enumerate() {
+            add(money as u64);
+            add(world.bot_professions()[bot] as u64);
+            for good in OLD_GOODS {
+                add(world.goods().own(good, bot) as u64);
+                add(world.goods().shop(good, bot) as u64);
+            }
+        }
+        OLD_GOODS.into_iter().for_each(|good| add(world.market_price(good).to_bits()));
+    }
+    assert_eq!(format!("{hash:016x}"), include_str!("stage-1.txt").trim());
 }
 
 #[test]

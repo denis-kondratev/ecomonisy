@@ -33,20 +33,24 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
         "bot",
         "resolve",
         "ambition",
+        "envy",
         "first_move",
+        "first_phone",
         "profession",
         "money",
         "income",
     ])?;
     for run in runs {
-        for BotYear { year, bot, first_move, view, income } in &run.bot_years {
+        for BotYear { year, bot, first_move, first_phone, view, income } in &run.bot_years {
             writer.write_record([
                 run.seed.to_string(),
                 year.to_string(),
                 bot.to_string(),
                 view.resolve.to_string(),
                 view.ambition.to_string(),
-                first_move.map_or(String::new(), |day| day.to_string()),
+                view.envy.to_string(),
+                optional(*first_move),
+                optional(*first_phone),
                 view.profession.key().to_string(),
                 view.money.to_string(),
                 income.to_string(),
@@ -57,9 +61,71 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
     Ok(())
 }
 
+/// Одна строка на seed. Пустые ячейки – телефонов не покупали или прогон кончился раньше проверки.
+pub fn write_trends_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result<(), AnyError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut writer = csv::Writer::from_path(path)?;
+    writer.write_record([
+        "seed",
+        "buyers",
+        "leaders_ambition",
+        "leaders_resolve",
+        "leaders_envy",
+        "owners",
+        "envious_owners",
+        "calm_owners",
+        "near",
+        "far",
+        "near_180",
+        "circle_6",
+        "circle_12",
+    ])?;
+    for run in runs {
+        let mut row = vec![run.seed.to_string(), run.trend.buyers.to_string()];
+        let leaders = run.trend.leaders.map(|first| [first.ambition, first.resolve, first.envy]);
+        row.extend((0..3).map(|i| optional(leaders.map(|values| values[i]))));
+        let spread = run.trend.spread;
+        let spread = spread.map(|s| [s.owners, s.envious_owners, s.calm_owners, s.near, s.far, s.near_long]);
+        row.extend((0..6).map(|i| optional(spread.map(|values| values[i]))));
+        row.extend(run.trend.circles.map(optional));
+        writer.write_record(row)?;
+    }
+    writer.flush()?;
+    Ok(())
+}
+
+fn optional(value: Option<impl ToString>) -> String {
+    value.map_or(String::new(), |value| value.to_string())
+}
+
+/// Показатели группы ботов с похожим характером.
+const GROUP_COLUMNS: [&str; 10] = [
+    "bots",
+    "money",
+    "income",
+    "satisfaction",
+    "pleasure",
+    "connection",
+    "status",
+    "hungry_share",
+    "phone_owners",
+    "career_changes",
+];
+
 fn header() -> Vec<String> {
-    let common =
-        ["seed", "day", "money_supply", "money_gini", "top10_money_share", "hungry_share", "foraged_food"];
+    let common = [
+        "seed",
+        "day",
+        "money_supply",
+        "money_gini",
+        "top10_money_share",
+        "hungry_share",
+        "foraged_food",
+        "phone_owners",
+        "phone_known",
+    ];
     let mut names = common.map(String::from).to_vec();
     for good in Good::ALL {
         for column in
@@ -68,10 +134,10 @@ fn header() -> Vec<String> {
             names.push(format!("{}_{column}", good.key()));
         }
     }
-    // Группа 1 – самые нерешительные или скромные, 5 – самые решительные или амбициозные.
-    for name in ["resolve", "ambition"] {
+    // В группе 1 черта слабее всего, в группе 5 – сильнее всего.
+    for name in ["resolve", "ambition", "envy"] {
         for group in 1..=TRAIT_GROUPS {
-            for column in ["bots", "money", "income", "satisfaction", "career_changes"] {
+            for column in GROUP_COLUMNS {
                 names.push(format!("{name}{group}_{column}"));
             }
         }
@@ -88,19 +154,31 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
         stats.top10_money_share.to_string(),
         stats.hungry_share.to_string(),
         stats.foraged_food.to_string(),
+        stats.phone_owners.to_string(),
+        stats.phone_known.to_string(),
     ];
     for good in &stats.goods {
-        values.push(good.price.to_string());
-        // Пустая ячейка – товар пока никто не делает.
-        let asked = |pick: fn(PriceSpread) -> f64| good.asked.map_or(String::new(), |p| pick(p).to_string());
+        // Пустая ячейка – товара ещё нет или его пока никто не делает.
+        values.push(optional(good.price));
+        let asked = |pick: fn(PriceSpread) -> f64| optional(good.asked.map(pick));
         values.extend([asked(|p| p.low), asked(|p| p.median), asked(|p| p.high)]);
         values.extend([good.output, good.sales].map(|value| value.to_string()));
         values.extend([good.workers, good.trainees].map(|value| value.to_string()));
     }
-    for group in stats.resolve_groups.iter().chain(&stats.ambition_groups) {
-        values.push(group.bots.to_string());
-        values.extend([group.money, group.income, group.satisfaction].map(|value| value.to_string()));
-        values.push(group.career_changes.to_string());
+    for group in stats.resolve_groups.iter().chain(&stats.ambition_groups).chain(&stats.envy_groups) {
+        let cells: [String; GROUP_COLUMNS.len()] = [
+            group.bots.to_string(),
+            group.money.to_string(),
+            group.income.to_string(),
+            group.satisfaction.to_string(),
+            group.pleasure.to_string(),
+            group.connection.to_string(),
+            group.status.to_string(),
+            group.hungry_share.to_string(),
+            group.phone_owners.to_string(),
+            group.career_changes.to_string(),
+        ];
+        values.extend(cells);
     }
     values
 }

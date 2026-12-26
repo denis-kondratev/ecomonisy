@@ -2,11 +2,15 @@ import { create } from "./dom";
 import { GOODS, type Stats, TRAINING, traineeCount } from "./economy";
 import { formatMonth, percent, twoDigits, whole } from "./format";
 
+/** Телефонов в первые годы ещё нет, и ноль был бы неправдой. */
+const optional = (value: number | null | undefined, format: (value: number) => string) =>
+  value == null ? "–" : format(value);
+
 const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
   { title: "Месяц", value: (stats) => formatMonth(stats.day) },
   ...GOODS.map(({ name }, i) => ({
     title: `${name}: цена`,
-    value: (stats: Stats) => twoDigits(stats.goods[i]?.price ?? 0),
+    value: (stats: Stats) => optional(stats.goods[i]?.price, twoDigits),
   })),
   ...GOODS.map(({ name }, i) => ({
     title: `${name}: цена у дешёвых и дорогих 10%`,
@@ -24,6 +28,8 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
     value: (stats: Stats) => whole(stats.goods[i]?.workers ?? 0),
   })),
   { title: TRAINING.name, value: (stats) => whole(traineeCount(stats)) },
+  { title: "С телефоном", value: (stats) => optional(stats.phoneShare, percent) },
+  { title: "Знают о телефоне", value: (stats) => optional(stats.phoneKnownShare, percent) },
   { title: "Голодают", value: (stats) => percent(stats.hungryShare) },
   { title: "Джини", value: (stats) => twoDigits(stats.gini) },
   { title: "У богатых 10%", value: (stats) => percent(stats.top10Share) },

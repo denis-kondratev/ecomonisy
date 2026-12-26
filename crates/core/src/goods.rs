@@ -17,11 +17,14 @@ pub enum Good {
     Food,
     Clothes,
     Tools,
+    /// Развлечения: билет на выступление артиста.
+    Shows,
+    Phones,
 }
 
 impl Good {
-    pub const COUNT: usize = 3;
-    pub const ALL: [Self; Self::COUNT] = [Self::Food, Self::Clothes, Self::Tools];
+    pub const COUNT: usize = 5;
+    pub const ALL: [Self; Self::COUNT] = [Self::Food, Self::Clothes, Self::Tools, Self::Shows, Self::Phones];
 
     /// Имя в настройках и CSV.
     pub fn key(self) -> &'static str {
@@ -29,7 +32,14 @@ impl Good {
             Self::Food => "food",
             Self::Clothes => "clothes",
             Self::Tools => "tools",
+            Self::Shows => "shows",
+            Self::Phones => "phones",
         }
+    }
+
+    /// Услуга – это время продавца: впрок её не сделать, а непроданное к вечеру пропадает.
+    pub fn is_service(self) -> bool {
+        self == Self::Shows
     }
 }
 
@@ -100,11 +110,13 @@ pub struct Flows {
     pub foraged: Qty,
     pub consumed: Qty,
     pub worn: Qty,
+    /// Пропало непроданным: пустые места в зале, недоделанный телефон ушедшего мастера.
+    pub lost: Qty,
 }
 
 impl Flows {
     fn closing(&self) -> Qty {
-        self.opening + self.produced + self.foraged - self.consumed - self.worn
+        self.opening + self.produced + self.foraged - self.consumed - self.worn - self.lost
     }
 }
 
@@ -194,6 +206,14 @@ impl Goods {
         Ok(())
     }
 
+    /// Непроданное пропадает.
+    pub fn lose(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), GoodsError> {
+        let store = &mut self.stores[good as usize];
+        withdraw(&mut store.shop, good, bot, qty)?;
+        store.flows.lost += qty;
+        Ok(())
+    }
+
     /// Новый товар не должен переполнить общую сумму за день, тогда поместятся и запасы каждого бота.
     fn check_supply(&self, good: Good, qty: Qty) -> Result<(), GoodsError> {
         check_qty(good, qty)?;
@@ -202,7 +222,7 @@ impl Goods {
         supply.checked_add(qty).map(|_| ()).ok_or(GoodsError::Overflow(good))
     }
 
-    /// Сверка: было + произведено + добыто - потрачено - износилось = стало.
+    /// Сверка: было + произведено + добыто - потрачено - износилось - пропало = стало.
     pub fn verify(&self) -> Result<(), GoodsError> {
         for good in Good::ALL {
             let store = &self.stores[good as usize];
@@ -230,12 +250,20 @@ fn withdraw(stocks: &mut [Qty], good: Good, bot: usize, qty: Qty) -> Result<(), 
     Ok(())
 }
 
+/// Количества еды, одежды и инструментов, новинок нет.
+#[cfg(test)]
+pub(crate) fn basics(food: Qty, clothes: Qty, tools: Qty) -> [Qty; Good::COUNT] {
+    let mut all = [0; Good::COUNT];
+    all[..3].copy_from_slice(&[food, clothes, tools]);
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn two_bots() -> Goods {
-        Goods::new(2, [5 * UNIT, 2 * UNIT, UNIT])
+        Goods::new(2, basics(5 * UNIT, 2 * UNIT, UNIT))
     }
 
     #[test]
@@ -248,7 +276,12 @@ mod tests {
         goods.consume(Good::Food, 1, 1000).unwrap();
         goods.forage(Good::Food, 0, 400).unwrap();
         goods.wear(Good::Tools, 0, 7).unwrap();
+        goods.produce(Good::Shows, 1, 20 * UNIT).unwrap();
+        goods.hand_over(Good::Shows, 1, 0, UNIT).unwrap();
+        goods.consume(Good::Shows, 0, UNIT).unwrap();
+        goods.lose(Good::Shows, 1, 19 * UNIT).unwrap();
         goods.verify().unwrap();
+        assert_eq!(goods.shop(Good::Shows, 1), 0);
         assert_eq!(goods.shop(Good::Food, 0), 1800);
         assert_eq!(goods.own(Good::Food, 1), 5200);
 

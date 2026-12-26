@@ -1,9 +1,10 @@
-//! Критерии готовности этапа 1 из `docs/plans/stage-1.md`. Пороги меняются только вместе с планом.
+//! Критерии готовности: 1–7 из `docs/plans/stage-1.md`, 8–10 из `docs/plans/stage-2a.md`. Пороги меняются только вместе с планом.
 
 use std::time::Duration;
 
 use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats};
 
+use crate::trend::{Leaders, Spread, Trend};
 use crate::{Run, WARMUP_DAYS};
 
 pub const PLAN_SEEDS: u32 = 20;
@@ -33,19 +34,22 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
     let failures = results.len() - runs.len();
 
     let sales = worst(&runs, f64::min, |run, good| {
-        ratios(run, |stats| stats.goods[good as usize].sales).fold(f64::INFINITY, f64::min)
+        ratios(run, good, |stats| stats.goods[good as usize].sales).fold(f64::INFINITY, f64::min)
     });
-    let price = |stats: &Stats, good: Good| stats.goods[good as usize].price;
+    let price = |stats: &Stats, good: Good| stats.goods[good as usize].price.unwrap_or(0.0);
     let low = worst(&runs, f64::min, |run, good| {
-        ratios(run, |stats| price(stats, good)).fold(f64::INFINITY, f64::min)
+        ratios(run, good, |stats| price(stats, good)).fold(f64::INFINITY, f64::min)
     });
     let high =
-        worst(&runs, f64::max, |run, good| ratios(run, |stats| price(stats, good)).fold(0.0, f64::max));
+        worst(&runs, f64::max, |run, good| ratios(run, good, |stats| price(stats, good)).fold(0.0, f64::max));
     let empty = worst(&runs, f64::max, |run, good| f64::from(run.longest_empty[good as usize]));
     let hungry = runs.iter().map(|run| (hungry_share(run), run.seed)).max_by(|a, b| a.0.total_cmp(&b.0));
 
     // Без последнего года после второго дрейфа не измерить ни на одном seed.
-    let drifts_measured = runs.iter().all(|run| last_day(run) >= WARMUP_DAYS + 2 * DAYS_PER_YEAR);
+    let drifts_measured = runs.iter().all(|run| {
+        last_day(run) >= WARMUP_DAYS + 2 * DAYS_PER_YEAR
+            && existing_goods(run).all(|good| last_day(run) >= run.warmup[good as usize] + 2 * DAYS_PER_YEAR)
+    });
     let drift_runs = if drifts_measured { runs.as_slice() } else { &[] };
     let falling = worst(drift_runs, f64::min, price_drift);
     let rising = worst(drift_runs, f64::max, price_drift);
@@ -61,13 +65,13 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
             passed: failures == 0,
         },
         Criterion {
-            name: "Торговля не замирает: продажи за месяц к среднему за 2-й год",
+            name: "Торговля не замирает: продажи за месяц к среднему за базовый год",
             threshold: format!("≥ {MIN_SALES_RATIO:.2}"),
             measured: describe(&sales, |value| format!("{value:.2}")),
             passed: holds(&sales, |value| value >= MIN_SALES_RATIO),
         },
         Criterion {
-            name: "Цены устойчивы: цена за месяц к средней за 2-й год",
+            name: "Цены устойчивы: цена за месяц к средней за базовый год",
             threshold: format!("от {MIN_PRICE_RATIO:.2} до {MAX_PRICE_RATIO:.2}"),
             measured: format!(
                 "от {} до {}",
@@ -99,7 +103,7 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
             passed: single_run < MAX_DURATION,
         },
         Criterion {
-            name: "Цены не дрейфуют: средняя за последний год к средней за 2-й год",
+            name: "Цены не дрейфуют: средняя за последний год к средней за базовый год",
             threshold: format!("от {MIN_DRIFT:.2} до {MAX_DRIFT:.2}"),
             measured: if drifts_measured {
                 let show = |worst| describe(worst, |value| format!("{value:.2}"));
@@ -119,13 +123,142 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
     criteria
 }
 
+/// Критерии моды. Здесь важен не худший seed, а среднее по всем: у каждого есть 95% интервал.
+/// `calm` – те же миры без зависти.
+pub fn evaluate_trend(results: &[Result<Run, String>], calm: &[Result<Trend, String>]) -> Vec<Criterion> {
+    // Пара пропадает, если не измерена хотя бы в одном мире, и тогда критерий не выполнен.
+    let leaders = |value: fn(&Leaders) -> f64| -> Option<Vec<f64>> {
+        results.iter().map(|run| run.as_ref().ok()?.trend.leaders.as_ref().map(value)).collect()
+    };
+    let gain = |value: fn(&Spread) -> f64| -> Option<Vec<f64>> {
+        let pairs = results.iter().zip(calm);
+        pairs
+            .map(|(run, calm)| {
+                let (run, calm) = (run.as_ref().ok()?, calm.as_ref().ok()?);
+                Some(value(run.trend.spread.as_ref()?) - value(calm.spread.as_ref()?))
+            })
+            .collect()
+    };
+    let (ambition, resolve) =
+        (Interval::of(leaders(|first| first.ambition)), Interval::of(leaders(|first| first.resolve)));
+    let owners = Interval::of(gain(|spread| spread.envious_owners));
+    let near = Interval::of(gain(|spread| spread.near));
+    let threshold = || "интервал выше нуля".to_string();
+    vec![
+        Criterion {
+            name: "Начинают амбициозные и решительные: первые 10% покупателей минус все боты",
+            threshold: threshold(),
+            measured: format!("амбициозность {}, решимость {}", show(ambition, 3), show(resolve, 3)),
+            passed: is_positive(ambition) && is_positive(resolve),
+        },
+        Criterion {
+            name: "Зависть работает: доля владельцев среди самых завистливых, с завистью минус без неё",
+            threshold: threshold(),
+            measured: show(owners, 3),
+            passed: is_positive(owners),
+        },
+        Criterion {
+            name: "Мода идёт от знакомых: соседство покупателей, с завистью минус без неё",
+            threshold: threshold(),
+            measured: show(near, 3),
+            passed: is_positive(near),
+        },
+    ]
+}
+
+/// Меры, по которым мир не судят: они помогают понять критерий о знакомых.
+pub fn trend_details(results: &[Result<Run, String>], calm: &[Result<Trend, String>]) -> Vec<String> {
+    let circle = |i: usize| {
+        let ratios = results.iter().map(|run| Some(run.as_ref().ok()?.trend.circles[i]? - 1.0));
+        show(Interval::of(ratios.collect()), 3)
+    };
+    let long: Option<Vec<f64>> = results
+        .iter()
+        .zip(calm)
+        .map(|(run, calm)| {
+            let (run, calm) = (run.as_ref().ok()?, calm.as_ref().ok()?);
+            Some(run.trend.spread.as_ref()?.near_long - calm.spread.as_ref()?.near_long)
+        })
+        .collect();
+    vec![
+        format!(
+            "соседство покупателей с окном 180 дней, с завистью минус без неё: {}",
+            show(Interval::of(long), 3)
+        ),
+        format!("знакомые владельцев владеют чаще остальных через 6 месяцев волны, на долю: {}", circle(0)),
+        format!("то же через 12 месяцев: {}", circle(1)),
+    ]
+}
+
+/// Среднее по seed и 95% интервал Стьюдента.
+#[derive(Clone, Copy, Debug)]
+struct Interval {
+    mean: f64,
+    half: f64,
+    /// Обычное отклонение одного мира от среднего.
+    deviation: f64,
+}
+
+impl Interval {
+    /// По одному миру разброс не оценить.
+    fn of(values: Option<Vec<f64>>) -> Option<Self> {
+        let values = values.filter(|values| values.len() > 1)?;
+        let mean = mean(values.iter().copied());
+        let freedom = values.len() - 1;
+        let squares: f64 = values.iter().map(|value| (value - mean).powi(2)).sum();
+        let deviation = (squares / freedom as f64).sqrt();
+        Some(Self { mean, half: t95(freedom) * deviation / (values.len() as f64).sqrt(), deviation })
+    }
+}
+
+fn is_positive(interval: Option<Interval>) -> bool {
+    interval.is_some_and(|interval| interval.mean - interval.half > 0.0)
+}
+
+fn show(interval: Option<Interval>, digits: usize) -> String {
+    interval.map_or(NO_DATA.into(), |Interval { mean, half, deviation }| {
+        let (low, high) = (mean - half, mean + half);
+        format!(
+            "{mean:+.digits$} (от {low:+.digits$} до {high:+.digits$}, разброс миров {deviation:.digits$})"
+        )
+    })
+}
+
+/// Квантиль Стьюдента 0,975. Между строками таблицы берём меньшее число степеней свободы: интервал чуть шире.
+fn t95(freedom: usize) -> f64 {
+    const TABLE: [(usize, f64); 19] = [
+        (1, 12.706),
+        (2, 4.303),
+        (3, 3.182),
+        (4, 2.776),
+        (5, 2.571),
+        (6, 2.447),
+        (7, 2.365),
+        (8, 2.306),
+        (9, 2.262),
+        (10, 2.228),
+        (12, 2.179),
+        (14, 2.145),
+        (16, 2.120),
+        (19, 2.093),
+        (24, 2.064),
+        (29, 2.045),
+        (39, 2.023),
+        (59, 2.001),
+        (99, 1.984),
+    ];
+    TABLE.iter().rev().find(|&&(row, _)| row <= freedom).map_or(f64::INFINITY, |&(_, t)| t)
+}
+
 /// Цена, которая упёрлась в нижнюю границу, рынком уже не управляется. Это подсказка, а не критерий.
 pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<String> {
     let mut first_days: [Vec<(u32, u32)>; Good::COUNT] = Default::default();
     for run in runs {
         for good in Good::ALL {
             // Малые покупки округляются вверх, поэтому средняя цена чуть выше самой границы.
-            let at_floor = |stats: &&Stats| stats.goods[good as usize].price < 2.0 * MIN_PRICE;
+            let at_floor = |stats: &&Stats| {
+                stats.goods[good as usize].price.is_some_and(|price| price < 2.0 * MIN_PRICE)
+            };
             if let Some(stats) = run.history.iter().find(at_floor) {
                 first_days[good as usize].push((stats.day, run.seed));
             }
@@ -145,7 +278,9 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
 }
 
 pub fn print(criteria: &[Criterion]) {
-    println!("\nКритерии готовности этапа 1, худшее значение по всем seed:");
+    println!(
+        "\nКритерии готовности этапа 2а. 1–7 – худшее значение по всем seed, 8–10 – среднее и 95% интервал.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
+    );
     for (number, criterion) in (1..).zip(criteria) {
         println!(
             "{}  {number}. {}: {} (порог {})",
@@ -167,7 +302,7 @@ type Worst = Option<(f64, u32, Good)>;
 fn worst(runs: &[&Run], pick: fn(f64, f64) -> f64, measure: impl Fn(&Run, Good) -> f64) -> Worst {
     let mut result: Worst = None;
     for run in runs {
-        for good in Good::ALL {
+        for good in existing_goods(run) {
             let value = measure(run, good);
             if result.is_none_or(|(current, ..)| value != current && pick(current, value) == value) {
                 result = Some((value, run.seed, good));
@@ -175,6 +310,15 @@ fn worst(runs: &[&Run], pick: fn(f64, f64) -> f64, measure: impl Fn(&Run, Good) 
         }
     }
     result
+}
+
+/// Товары, которые есть в этом мире. Выключенную новинку проверять незачем.
+fn existing_goods(run: &Run) -> impl Iterator<Item = Good> {
+    let last = run.history.last();
+    let exists = move |good: usize| last.is_some_and(|stats| stats.goods[good].price.is_some());
+    Good::ALL
+        .into_iter()
+        .filter(move |&good| exists(good as usize) && last_day(run) > run.warmup[good as usize])
 }
 
 fn holds(worst: &Worst, condition: impl Fn(f64) -> bool) -> bool {
@@ -189,33 +333,34 @@ fn describe(worst: &Worst, format: impl Fn(f64) -> String) -> String {
 }
 
 /// Полные месяцы после прогрева.
-fn measured(run: &Run) -> impl Iterator<Item = &Stats> {
-    run.history.iter().filter(|stats| stats.day > WARMUP_DAYS)
+fn measured(run: &Run, warmup: u32) -> impl Iterator<Item = &Stats> {
+    run.history.iter().filter(move |stats| stats.day > warmup)
 }
 
-/// Показатель каждого месяца, делённый на его среднее за второй год.
-fn ratios(run: &Run, value: impl Fn(&Stats) -> f64) -> impl Iterator<Item = f64> {
-    let second_year = measured(run).filter(|stats| stats.day <= WARMUP_DAYS + DAYS_PER_YEAR);
-    let base = mean(second_year.map(&value));
-    // Если во втором году показатель был нулевым, сравнивать не с чем: считаем это провалом.
-    measured(run).map(move |stats| if base > 0.0 { value(stats) / base } else { 0.0 })
+/// Показатель каждого месяца, делённый на его среднее за первый год после прогрева товара.
+fn ratios(run: &Run, good: Good, value: impl Fn(&Stats) -> f64) -> impl Iterator<Item = f64> {
+    let warmup = run.warmup[good as usize];
+    let base_year = measured(run, warmup).filter(|stats| stats.day <= warmup + DAYS_PER_YEAR);
+    let base = mean(base_year.map(&value));
+    // Если в базовом году показатель был нулевым, сравнивать не с чем: считаем это провалом.
+    measured(run, warmup).map(move |stats| if base > 0.0 { value(stats) / base } else { 0.0 })
 }
 
 fn last_day(run: &Run) -> u32 {
     run.history.last().map_or(0, |stats| stats.day)
 }
 
-/// Средняя цена последнего года, делённая на среднюю второго.
+/// Средняя цена последнего года, делённая на среднюю базового.
 fn price_drift(run: &Run, good: Good) -> f64 {
     let year_ending = |end: u32| {
         let months = run.history.iter().filter(move |s| s.day > end - DAYS_PER_YEAR && s.day <= end);
-        mean(months.map(|stats| stats.goods[good as usize].price))
+        mean(months.filter_map(|stats| stats.goods[good as usize].price))
     };
-    year_ending(last_day(run)) / year_ending(WARMUP_DAYS + DAYS_PER_YEAR)
+    year_ending(last_day(run)) / year_ending(run.warmup[good as usize] + DAYS_PER_YEAR)
 }
 
 fn hungry_share(run: &Run) -> f64 {
-    mean(measured(run).map(|stats| stats.hungry_share))
+    mean(measured(run, WARMUP_DAYS).map(|stats| stats.hungry_share))
 }
 
 fn mean(values: impl Iterator<Item = f64>) -> f64 {
@@ -232,15 +377,17 @@ mod tests {
         let history = (0..=36).map(|month| {
             let mut stats = Stats { day: month * DAYS_PER_MONTH, hungry_share: 0.04, ..Stats::default() };
             for good in &mut stats.goods {
-                (good.price, good.sales) = (100.0, 10.0);
+                (good.price, good.sales) = (Some(100.0), 10.0);
             }
             stats
         });
         Run {
             seed: 7,
             history: history.collect(),
+            warmup: [WARMUP_DAYS; Good::COUNT],
             longest_empty: [90; Good::COUNT],
             bot_years: Vec::new(),
+            trend: Trend::default(),
             fingerprint: 0,
         }
     }
@@ -253,8 +400,8 @@ mod tests {
     fn values_on_the_threshold_pass() {
         let mut run = good_run();
         run.history[30].goods[1].sales = 2.0;
-        run.history[30].goods[1].price = 20.0;
-        run.history[31].goods[1].price = 500.0;
+        run.history[30].goods[1].price = Some(20.0);
+        run.history[31].goods[1].price = Some(500.0);
         assert_eq!(verdicts(run), [true; 7]);
     }
 
@@ -268,8 +415,8 @@ mod tests {
         };
         failed_only(1, |run| run.history[30].goods[0].sales = 1.9);
         failed_only(1, |run| run.history.iter_mut().for_each(|stats| stats.goods[2].sales = 0.0));
-        failed_only(2, |run| run.history[36].goods[2].price = 19.0);
-        failed_only(2, |run| run.history[25].goods[2].price = 501.0);
+        failed_only(2, |run| run.history[36].goods[2].price = Some(19.0));
+        failed_only(2, |run| run.history[25].goods[2].price = Some(501.0));
         failed_only(3, |run| run.longest_empty[1] = 91);
         failed_only(4, |run| run.history.iter_mut().for_each(|stats| stats.hungry_share = 0.051));
     }
@@ -279,7 +426,7 @@ mod tests {
     fn slow_drift_fails_only_the_drift_criterion() {
         let last_year_price = |price: f64| {
             let mut run = good_run();
-            run.history[25..].iter_mut().for_each(|stats| stats.goods[1].price = price);
+            run.history[25..].iter_mut().for_each(|stats| stats.goods[1].price = Some(price));
             verdicts(run)
         };
         let drifted = [true, true, true, true, true, true, false];
@@ -304,7 +451,7 @@ mod tests {
         let warnings = |run: Run| price_floor_warnings([good_run(), run].iter());
         assert!(warnings(good_run()).is_empty());
         let mut run = good_run();
-        run.history[4].goods[2].price = MIN_PRICE;
+        run.history[4].goods[2].price = Some(MIN_PRICE);
         let found = warnings(run);
         assert_eq!(found.len(), 1);
         assert!(found[0].contains("tools") && found[0].contains("день 120"), "{found:?}");
@@ -328,5 +475,89 @@ mod tests {
         assert!(criteria[0].measured.contains("день 5"));
         assert!(!evaluate(&[Ok(good_run())], Duration::from_secs(5))[5].passed);
         assert!(evaluate(&[Err("сбой".into())], Duration::ZERO).iter().all(|c| !c.passed));
+    }
+
+    /// У телефонов свой базовый год: первая волна продаж нарушением не считается.
+    #[test]
+    fn phones_have_their_own_base_year() {
+        let phones = Good::Phones as usize;
+        let mut run = good_run();
+        run.warmup[phones] = 720;
+        run.history[..=24].iter_mut().for_each(|stats| stats.goods[phones].price = None);
+        run.history[24].goods[phones].sales = 500.0;
+        assert_eq!(verdicts(run)[1..6], [true; 5]);
+
+        let mut run = good_run();
+        run.warmup[phones] = 720;
+        run.history[36].goods[phones].sales = 1.0;
+        assert!(!verdicts(run)[1]);
+    }
+
+    /// Выключенного товара в мире нет, требовать от него продаж незачем.
+    #[test]
+    fn missing_goods_are_skipped() {
+        let mut run = good_run();
+        for stats in &mut run.history {
+            stats.goods[Good::Shows as usize] = Default::default();
+        }
+        assert_eq!(verdicts(run), [true; 7]);
+    }
+
+    fn trend(ambition: f64, envious_owners: f64, near: f64) -> Trend {
+        Trend {
+            buyers: 100,
+            leaders: Some(Leaders { ambition, resolve: 0.1, envy: 0.0 }),
+            spread: Some(Spread {
+                owners: 0.5,
+                envious_owners,
+                calm_owners: 0.5,
+                near,
+                far: 1.0,
+                near_long: near,
+            }),
+            circles: [Some(1.5), Some(1.2)],
+        }
+    }
+
+    /// Миры сильно отличаются друг от друга, но внутри каждого seed зависть добавляет почти одно и то же.
+    #[test]
+    fn trend_criteria_compare_worlds_in_pairs() {
+        let verdicts = |ambition: f64, owners: f64, near: f64| {
+            let worlds: Vec<Result<Run, String>> = (0..5)
+                .map(|i| {
+                    let shift = f64::from(i) * 0.1;
+                    let small = f64::from(i % 2) * 0.01;
+                    let trend =
+                        trend(ambition + small, 0.3 + shift + owners + small, 1.0 + shift + near + small);
+                    Ok(Run { trend, ..good_run() })
+                })
+                .collect();
+            let calm: Vec<Result<Trend, String>> =
+                (0..5).map(|i| Ok(trend(0.0, 0.3 + f64::from(i) * 0.1, 1.0 + f64::from(i) * 0.1))).collect();
+            evaluate_trend(&worlds, &calm).iter().map(|criterion| criterion.passed).collect::<Vec<_>>()
+        };
+        assert_eq!(verdicts(0.05, 0.05, 0.05), [true; 3]);
+        assert_eq!(verdicts(-0.05, 0.05, 0.05), [false, true, true]);
+        assert_eq!(verdicts(0.05, 0.0, 0.05), [true, false, true]);
+        assert_eq!(verdicts(0.05, 0.05, -0.05), [true, true, false]);
+    }
+
+    #[test]
+    fn trend_without_phones_or_with_one_seed_is_not_measured() {
+        let phoneless =
+            evaluate_trend(&[Ok(good_run()), Ok(good_run())], &[Ok(Trend::default()), Ok(Trend::default())]);
+        assert!(phoneless.iter().all(|criterion| !criterion.passed && criterion.measured.contains(NO_DATA)));
+        let single = evaluate_trend(
+            &[Ok(Run { trend: trend(0.5, 0.9, 2.0), ..good_run() })],
+            &[Ok(trend(0.0, 0.1, 1.0))],
+        );
+        assert!(single.iter().all(|criterion| !criterion.passed));
+    }
+
+    #[test]
+    fn interval_of_known_numbers() {
+        let interval = Interval::of(Some(vec![1.0, 2.0, 3.0, 4.0, 5.0])).unwrap();
+        assert!((interval.mean - 3.0).abs() < 1e-12 && (interval.half - 1.963).abs() < 1e-3, "{interval:?}");
+        assert_eq!((t95(19), t95(20), t95(1000)), (2.093, 2.093, 1.984));
     }
 }

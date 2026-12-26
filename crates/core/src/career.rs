@@ -25,9 +25,14 @@ impl World {
         }
     }
 
-    /// Месячный день решений. Новичок сначала отработает месяц: до этого ему не с чем сравнивать.
+    /// Месячный день решений. Новичок сначала отработает месяц, а мастер по телефонам – несколько:
+    /// до этого ему не с чем сравнивать.
     pub(crate) fn is_decision_day(&self, bot: usize) -> bool {
-        self.is_review_day(bot) && !self.is_training(bot) && self.bots.work_days[bot] >= DAYS_PER_MONTH
+        let trial = match self.bots.profession[bot] {
+            Good::Phones => self.config.phones.income_days,
+            _ => DAYS_PER_MONTH,
+        };
+        self.is_review_day(bot) && !self.is_training(bot) && self.bots.work_days[bot] >= trial
     }
 
     /// Раз в месяц, в свой день, бот решает, не сменить ли профессию.
@@ -52,12 +57,20 @@ impl World {
     }
 
     pub(crate) fn change_profession(&mut self, bot: usize, profession: Good) -> Result<(), SimError> {
-        // Начатую вещь уже не продать, бот оставляет её себе.
+        // Начатую вещь уже не продать, бот оставляет её себе. Недоделанный телефон никому не нужен.
         let old = self.bots.profession[bot];
         let stock = self.goods.shop(old, bot);
-        self.goods.hand_over(old, bot, bot, stock - self.whole_lots(old, stock))?;
+        let unfinished = stock - self.whole_lots(old, stock);
+        if old == Good::Phones {
+            self.goods.lose(old, bot, unfinished)?;
+            self.bots.phone_rest[bot] = 0.0;
+        } else {
+            self.goods.hand_over(old, bot, bot, unfinished)?;
+        }
         let bots = &mut self.bots;
         bots.profession[bot] = profession;
+        // Кто идёт делать телефоны, тот о них знает.
+        bots.phone_known[bot] |= profession == Good::Phones;
         bots.training_left[bot] = self.config.career.training_days;
         bots.career_changes[bot] += 1;
         bots.work_days[bot] = 0;
@@ -80,11 +93,24 @@ impl World {
         };
         Good::ALL
             .into_iter()
-            .filter(|&good| good != self.bots.profession[bot])
+            .filter(|&good| good != self.bots.profession[bot] && self.is_available(good))
+            .filter(|&good| self.can_afford_to_start(bot, good))
             // Там, где никто не работает, новичок ждёт высокий доход.
             .map(|good| (good, self.expected_income(bot, good, earnings[good as usize].unwrap_or(empty))))
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .expect("профессий больше одной")
+    }
+
+    /// Хватит ли боту на еду, пока он учится и делает первую вещь на продажу. Для быстрых дел это не важно:
+    /// иначе нищий не смог бы уйти никуда.
+    fn can_afford_to_start(&self, bot: usize, good: Good) -> bool {
+        if !self.config.switches.living_reserve || !self.config.goods.get(good).whole_units {
+            return true;
+        }
+        let days = 1.0 / self.output_in(good, bot);
+        let career = &self.config.career;
+        let idle = days + f64::from(career.training_days);
+        days <= career.long_work_days || self.money(bot) as f64 >= idle * self.daily_food_cost()
     }
 
     /// Вероятность перехода растёт с решимостью, выгодой, трудностями и нехваткой до желаемого дохода.
@@ -112,13 +138,17 @@ impl World {
         // потолка: иначе при большой выгоде, как на старте, разницы между ботами не было бы.
         let drive = career.ambition_weight * (2.0 * self.bots.ambition[bot] - 1.0);
         let push = pressure + drive * (pressure - escape);
-        (career.max_chance * self.bots.resolve[bot] * push).min(1.0)
+        // Разорившемуся без покупателей терять нечего, робость его больше не держит.
+        let ruined = self.config.switches.ruined_leave && self.is_ruined(bot);
+        let resolve = if ruined { 1.0 } else { self.bots.resolve[bot] };
+        (career.max_chance * resolve * push).min(1.0)
     }
 
     /// Насколько плохи дела, от 0 до 1: товар не продаётся или бот голодает.
     fn trouble(&self, bot: usize) -> f64 {
-        let unsold = self.bots.unsold_days[self.bots.profession[bot] as usize][bot];
-        let stale = f64::from(unsold) / f64::from(self.config.pricing.stale_days);
+        let good = self.bots.profession[bot];
+        let unsold = self.bots.unsold_days[good as usize][bot];
+        let stale = f64::from(unsold) / f64::from(self.stale_days(good));
         stale.min(1.0).max(1.0 - self.satiety(bot))
     }
 }
@@ -129,6 +159,7 @@ mod tests {
     use crate::WorldConfig;
     use crate::config::{default_config, mixed_config};
     use crate::goods::{Goods, UNIT};
+    use crate::needs::Need;
 
     fn world(seed: u32) -> World {
         let mut config = default_config();
@@ -152,7 +183,9 @@ mod tests {
     fn emptied_profession_refills() {
         for seed in 1..4 {
             for lost in Good::ALL {
-                let mut world = World::new(WorldConfig { seed, ..mixed_config() }).unwrap();
+                let mut config = WorldConfig { seed, ..mixed_config() };
+                config.phones.available_from = 1;
+                let mut world = World::new(config).unwrap();
                 live(&mut world, 60);
                 let refuge = if lost == Good::Food { Good::Clothes } else { Good::Food };
                 for bot in 0..world.bots.len() {
@@ -235,18 +268,18 @@ mod tests {
         world.bots.income[0] = 100.0;
         world.bots.resolve[0] = 0.5;
         world.bots.ambition[0] = 0.5;
-        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         let threshold = 100.0 * (1.0 + world.config.career.min_gain);
         assert_eq!(world.change_chance(0, threshold), 0.0);
         let base = world.change_chance(0, 130.0);
         assert!(base > 0.0);
         assert!(world.change_chance(0, 150.0) > base);
 
-        world.bots.satisfaction[Good::Food as usize][0] = 0.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 0.0;
         assert!(world.change_chance(0, 130.0) > base);
         assert_eq!(world.change_chance(0, 110.0), 0.0, "без выгоды трудности не заставят уйти");
 
-        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         world.bots.resolve[0] = 1.0;
         assert!(world.change_chance(0, 130.0) > base);
         world.bots.income[0] = 0.0;
@@ -258,7 +291,7 @@ mod tests {
     fn content_bots_stay_and_shortfall_pushes() {
         let mut world = world(1);
         world.bots.resolve[0] = 1.0;
-        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         world.market_price[Good::Food as usize] = 100.0;
         world.bots.income[0] = 200.0;
         let mut chance = |goal: f64| {
@@ -279,7 +312,7 @@ mod tests {
         let mut world = world(1);
         world.config.career.ambition_weight = 0.5;
         world.bots.resolve[0] = 0.8;
-        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         world.bots.income[0] = 100.0;
         world.bots.goal[0] = 1e6;
         change(&mut world);
@@ -310,7 +343,7 @@ mod tests {
                 tempted(1.3, |w| {
                     w.config.career.goal_weight = 0.0;
                     w.bots.ambition[0] = ambition;
-                    w.bots.satisfaction[Good::Food as usize][0] = satisfaction;
+                    w.bots.satisfaction[Need::Food as usize][0] = satisfaction;
                 })
             };
             chance(0.0) - chance(1.0)
@@ -329,10 +362,10 @@ mod tests {
                 let chance = tempted(offer, |w| {
                     w.config.career.ambition_weight = 0.0;
                     w.bots.ambition[0] = ambition;
-                    w.bots.satisfaction[Good::Food as usize][0] = satisfaction;
+                    w.bots.satisfaction[Need::Food as usize][0] = satisfaction;
                 });
                 let mut world = world(1);
-                world.bots.satisfaction[Good::Food as usize][0] = satisfaction;
+                world.bots.satisfaction[Need::Food as usize][0] = satisfaction;
                 world.bots.income[0] = 100.0;
                 world.bots.goal[0] = 1e6;
                 let career = &world.config.career;
@@ -369,7 +402,7 @@ mod tests {
     #[test]
     fn stale_goods_count_as_trouble() {
         let mut world = world(1);
-        world.bots.satisfaction[Good::Food as usize][0] = 1.0;
+        world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         let own = world.bots.profession[0] as usize;
         let stale_days = world.config.pricing.stale_days;
         assert_eq!(world.trouble(0), 0.0);
@@ -474,5 +507,57 @@ mod tests {
         let before = world.bots.profession.clone();
         live(&mut world, 360);
         assert_eq!(world.bots.profession, before);
+    }
+
+    /// Все на рынке телефонов, а покупателей нет: бот 0 – робкий мастер без денег с готовыми телефонами.
+    fn ruined_master(rule: bool) -> World {
+        let mut world = world(1);
+        world.config.switches.ruined_leave = rule;
+        world.day = world.config.phones.available_from;
+        for bot in 0..100 {
+            world.bots.profession[bot] = Good::Phones;
+            world.bots.work_days[bot] = 200;
+            world.bots.resolve[bot] = 0.02;
+            world.goods.produce(Good::Phones, bot, 2 * UNIT).unwrap();
+            world.bots.unsold_days[Good::Phones as usize][bot] = world.config.phones.stale_days;
+            let money = world.money(bot);
+            world.ledger.transfer(world.bots.accounts[bot], world.bots.accounts[999], money - 1).unwrap();
+        }
+        // Телефон никому не по карману.
+        world.bots.price[Good::Phones as usize].fill(1e8);
+        world.market_price[Good::Phones as usize] = 1e8;
+        world
+    }
+
+    /// Разорившийся без покупателей за полгода уходит, даже если робок.
+    #[test]
+    fn ruined_master_does_not_stay_for_years() {
+        let stayed = |rule: bool| {
+            let mut world = ruined_master(rule);
+            live(&mut world, 180);
+            (0..100).filter(|&bot| world.bots.career_changes[bot] == 0).count()
+        };
+        let (with_rule, without) = (stayed(true), stayed(false));
+        assert!(with_rule <= 25, "с правилом остались {with_rule}");
+        assert!(without >= 80, "без правила остались {without}");
+    }
+
+    /// За телефон берётся тот, кому хватит на еду до первой продажи. Быстрые дела открыты и нищему.
+    #[test]
+    fn long_work_needs_money_to_live_on() {
+        let mut world = world(1);
+        world.day = world.config.phones.available_from;
+        let food = world.daily_food_cost();
+        let days = 1.0 / world.output_in(Good::Phones, 0) + f64::from(world.config.career.training_days);
+        let mut can_start = |money: f64, good: Good| {
+            let extra = world.money(0) - money as i64;
+            let (from, to) = if extra > 0 { (0, 1) } else { (1, 0) };
+            world.ledger.transfer(world.bots.accounts[from], world.bots.accounts[to], extra.abs()).unwrap();
+            world.can_afford_to_start(0, good)
+        };
+        assert!(!can_start(days * food * 0.9, Good::Phones) && can_start(days * food * 1.1, Good::Phones));
+        assert!(Good::ALL.into_iter().filter(|&good| good != Good::Phones).all(|good| can_start(1.0, good)));
+        world.config.switches.living_reserve = false;
+        assert!(world.can_afford_to_start(0, Good::Phones));
     }
 }

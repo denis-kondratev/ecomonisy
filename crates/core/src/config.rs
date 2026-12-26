@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::needs::Need;
 use crate::{Good, Money};
 
 /// Параметры мира. Опечатка в имени поля – ошибка, а не тихое значение по умолчанию.
@@ -18,7 +19,9 @@ pub struct WorldConfig {
     pub goods: PerGood<GoodConfig>,
     pub production: Production,
     pub consumption: Consumption,
+    pub social: Social,
     pub needs: Needs,
+    pub phones: Phones,
     pub market: Market,
     pub pricing: Pricing,
     pub career: Career,
@@ -34,6 +37,22 @@ pub struct Switches {
     pub tool_wear: bool,
     pub saving: bool,
     pub desired_income: bool,
+    pub entertainment: bool,
+    pub phones: bool,
+    /// Голодный тратит больше обычного только на еду.
+    pub hunger_budget_for_food: bool,
+    /// Кому не на что есть и чей товар залежался, того робость не держит в профессии.
+    pub ruined_leave: bool,
+    /// В долгое дело идут, только если есть на что жить до первой продажи.
+    pub living_reserve: bool,
+    /// Желание выделиться тем, чего нет у знакомых.
+    pub standing_out: bool,
+    /// Желание не отстать от знакомых.
+    pub envy: bool,
+    /// Осторожность с новинкой, которой нет у знакомых.
+    pub caution: bool,
+    /// О новинке бот узнаёт от знакомых или случайно находит сам, а не в день её появления.
+    pub news: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -44,8 +63,25 @@ pub struct InitialMoney {
     pub deviation: Money,
 }
 
-/// Стартовые личные запасы бота, в единицах товара.
-pub type InitialGoods = PerGood<f64>;
+/// Стартовые личные запасы бота, в единицах товара. Билетов и телефонов на старте ни у кого нет.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitialGoods {
+    pub food: f64,
+    pub clothes: f64,
+    pub tools: f64,
+}
+
+impl InitialGoods {
+    pub fn get(&self, good: Good) -> f64 {
+        match good {
+            Good::Food => self.food,
+            Good::Clothes => self.clothes,
+            Good::Tools => self.tools,
+            Good::Shows | Good::Phones => 0.0,
+        }
+    }
+}
 
 /// Талант – множитель выпуска: колоколообразное распределение, не ниже `min`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -80,6 +116,8 @@ pub struct PerGood<T> {
     pub food: T,
     pub clothes: T,
     pub tools: T,
+    pub shows: T,
+    pub phones: T,
 }
 
 impl<T> PerGood<T> {
@@ -88,6 +126,8 @@ impl<T> PerGood<T> {
             Good::Food => &self.food,
             Good::Clothes => &self.clothes,
             Good::Tools => &self.tools,
+            Good::Shows => &self.shows,
+            Good::Phones => &self.phones,
         }
     }
 }
@@ -154,30 +194,69 @@ pub struct Needs {
     pub threshold: f64,
     /// Насколько строго незакрытая еда ослабляет желание одежды.
     pub order: f64,
-    pub food: Need,
-    pub clothes: Need,
+    pub food: NeedConfig,
+    pub clothes: NeedConfig,
+    pub connection: NeedConfig,
+    pub pleasure: NeedConfig,
+    pub status: NeedConfig,
 }
 
 impl Needs {
-    /// Потребность, которую закрывает товар. Инструменты потребностей не закрывают.
-    pub(crate) fn get(&self, good: Good) -> &Need {
-        match good {
-            Good::Food => &self.food,
-            Good::Clothes => &self.clothes,
-            Good::Tools => unreachable!("инструменты не закрывают потребностей"),
+    pub(crate) fn get(&self, need: Need) -> &NeedConfig {
+        match need {
+            Need::Food => &self.food,
+            Need::Clothes => &self.clothes,
+            Need::Connection => &self.connection,
+            Need::Pleasure => &self.pleasure,
+            Need::Status => &self.status,
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Need {
+pub struct NeedConfig {
     /// Вес потребности при выборе между товарами.
     pub preference: f64,
     /// Насколько удовлетворённость падает за день.
     pub decay: f64,
     /// Насколько она растёт за день при полной норме потребления.
     pub effect: f64,
+}
+
+/// Круг общения. Связи взаимные, поэтому у некоторых знакомых чуть меньше.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Social {
+    /// Знакомые рядом на карте.
+    pub near: u32,
+    /// Случайные знакомые далеко.
+    pub far: u32,
+}
+
+/// Телефон: когда появляется, сколько служит и как его делают.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Phones {
+    /// С какого дня телефоны есть в мире. Раньше нет ни товара, ни профессии.
+    pub available_from: u32,
+    /// Средний срок службы в днях.
+    pub lifetime: f64,
+    pub lifetime_deviation: f64,
+    /// Удовольствие за день пользования. Связь и статус заданы в `needs`.
+    pub pleasure: f64,
+    /// Польза за день, ради которой бот готов копить `market.max_saving_days`. Ради меньшей копит меньше.
+    pub full_want: f64,
+    /// С таким запасом готовых телефонов мастер не работает.
+    pub workshop_stock: f64,
+    /// Через столько дней непроданный телефон считается залежалым. У других товаров – `pricing.stale_days`.
+    pub stale_days: u32,
+    /// За сколько дней мастер судит о своём доходе. Телефоны продаются редко, поэтому срок большой.
+    pub income_days: u32,
+    /// Шанс за месяц узнать о телефоне от одного знакомого, у которого он есть.
+    pub friend_news: f64,
+    /// Шанс за месяц найти телефон самому, у самого решительного. У остальных меньше.
+    pub own_discovery: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -271,6 +350,8 @@ pub struct Career {
     /// Вероятность перехода за месяц при наибольшем давлении у бота средней амбициозности.
     pub max_chance: f64,
     pub training_days: u32,
+    /// Если первую вещь делать дольше, нужны деньги на еду на весь этот срок и на учёбу.
+    pub long_work_days: f64,
     /// В опустевшей профессии ждут доход во столько раз больше лучшего среднего.
     pub empty_income_factor: f64,
 }
@@ -318,11 +399,14 @@ impl WorldConfig {
         check("ambition.decline", ambition.decline, 0.0, 1.0)?;
         for good in Good::ALL {
             let key = good.key();
-            check(&format!("initial_goods.{key}"), *self.initial_goods.get(good), 0.0, MAX_UNITS)?;
+            check(&format!("initial_goods.{key}"), self.initial_goods.get(good), 0.0, MAX_UNITS)?;
             let config = self.goods.get(good);
             check(&format!("goods.{key}.initial_share"), config.initial_share, 0.0, 1.0)?;
             check(&format!("goods.{key}.output"), config.output, TINY, MAX_UNITS)?;
             check(&format!("goods.{key}.initial_price"), config.initial_price, 1.0, MAX_PRICE)?;
+            if matches!(good, Good::Shows | Good::Phones) && !config.whole_units {
+                return Err(ConfigError(format!("goods.{key}.whole_units: на части не делится")));
+            }
             if !config.inputs.is_empty() {
                 return Err(ConfigError(format!(
                     "goods.{key}.inputs: сырьё пока не поддерживается, список должен быть пустым"
@@ -354,11 +438,31 @@ impl WorldConfig {
         check("needs.hunger_threshold", needs.hunger_threshold, TINY, 1.0)?;
         check("needs.threshold", needs.threshold, TINY, 1.0)?;
         check("needs.order", needs.order, 0.0, 1.0)?;
-        for (name, need) in [("food", &needs.food), ("clothes", &needs.clothes)] {
+        for (name, need) in [
+            ("food", &needs.food),
+            ("clothes", &needs.clothes),
+            ("connection", &needs.connection),
+            ("pleasure", &needs.pleasure),
+            ("status", &needs.status),
+        ] {
             check(&format!("needs.{name}.preference"), need.preference, 0.0, 100.0)?;
             check(&format!("needs.{name}.decay"), need.decay, 0.0, 1.0)?;
             check(&format!("needs.{name}.effect"), need.effect, 0.0, 1.0)?;
         }
+
+        check("social.near", self.social.near, 0, 1000)?;
+        check("social.far", self.social.far, 0, 1000)?;
+        let phones = &self.phones;
+        check("phones.available_from", phones.available_from, 1, u32::MAX)?;
+        check("phones.lifetime", phones.lifetime, 1.0, MAX_DAYS)?;
+        check("phones.lifetime_deviation", phones.lifetime_deviation, 0.0, MAX_DAYS)?;
+        check("phones.pleasure", phones.pleasure, 0.0, 1.0)?;
+        check("phones.full_want", phones.full_want, TINY, 100.0)?;
+        check("phones.workshop_stock", phones.workshop_stock, 1.0, MAX_UNITS)?;
+        check("phones.stale_days", phones.stale_days, 1, MAX_DAYS as u32)?;
+        check("phones.income_days", phones.income_days, 1, MAX_DAYS as u32)?;
+        check("phones.friend_news", phones.friend_news, 0.0, 1.0)?;
+        check("phones.own_discovery", phones.own_discovery, 0.0, 1.0)?;
 
         let market = &self.market;
         check("market.offers", market.offers, 1, 100)?;
@@ -400,6 +504,7 @@ impl WorldConfig {
         check("career.ambition_weight", career.ambition_weight, 0.0, 1.0)?;
         check("career.max_chance", career.max_chance, 0.0, 1.0)?;
         check("career.training_days", career.training_days, 1, MAX_DAYS as u32)?;
+        check("career.long_work_days", career.long_work_days, 0.0, MAX_DAYS)?;
         check("career.empty_income_factor", career.empty_income_factor, 1.0, 100.0)?;
         Ok(())
     }

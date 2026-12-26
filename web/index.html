@@ -29,9 +29,16 @@
       <p id="status" role="alert"></p>
     </header>
     <section class="world" aria-label="Боты">
+      <label class="paint">
+        Раскрасить ботов
+        <select id="paint">
+          <option value="professions">по профессии</option>
+          <option value="phones">у кого есть телефон</option>
+        </select>
+      </label>
       <div id="scene"></div>
       <ul id="legend" class="legend"></ul>
-      <p class="hint">Один кубик – один бот. Низкий серый кубик учится новой профессии.</p>
+      <p id="about" class="hint"></p>
     </section>
     <main id="charts"></main>
   </body>

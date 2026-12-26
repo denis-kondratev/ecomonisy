@@ -2,6 +2,7 @@
 
 mod check;
 mod table;
+mod trend;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -11,12 +12,16 @@ use std::time::Instant;
 use clap::Parser;
 use economy_core::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Stats, World, WorldConfig};
 use rayon::prelude::*;
+use trend::{Trend, TrendDiary};
 
 /// Сколько раз замеряем скорость. Берём лучший результат: остальные портит загрузка компьютера.
 const SPEED_RUNS: u32 = 3;
 
 /// Первый год – прогрев, в критериях не участвует.
 const WARMUP_DAYS: u32 = DAYS_PER_YEAR;
+
+/// Первая волна телефонов: сравнивать с ней цены и продажи нельзя.
+const PHONE_WAVE_DAYS: u32 = 2 * DAYS_PER_YEAR;
 
 #[derive(Parser)]
 #[command(name = "economy", about = "Прогон симуляции без графики")]
@@ -36,7 +41,10 @@ struct Args {
     /// Куда записать данные каждого бота за каждый год
     #[arg(long)]
     bots_csv: Option<PathBuf>,
-    /// Проверить критерии готовности этапа 1. Код выхода 1, если хотя бы один не выполнен
+    /// Куда записать показатели моды на телефон, одна строка на seed
+    #[arg(long)]
+    trends_csv: Option<PathBuf>,
+    /// Проверить критерии готовности этапа 2а. Код выхода 1, если хотя бы один не выполнен
     #[arg(long)]
     check: bool,
 }
@@ -44,10 +52,13 @@ struct Args {
 pub struct Run {
     pub seed: u32,
     pub history: Vec<Stats>,
+    /// Сколько дней после старта товар не проверяют: профессии и цены ещё складываются.
+    pub warmup: [u32; Good::COUNT],
     /// Самый долгий простой профессии, который застал дни после прогрева, вместе с его началом до них.
     pub longest_empty: [u32; Good::COUNT],
     /// Данные ботов по годам, если их просили.
     pub bot_years: Vec<BotYear>,
+    pub trend: Trend,
     fingerprint: u64,
 }
 
@@ -57,6 +68,8 @@ pub struct BotYear {
     pub bot: usize,
     /// День первой смены профессии.
     pub first_move: Option<u32>,
+    /// День первой покупки телефона.
+    pub first_phone: Option<u32>,
     pub view: BotView,
     /// Средний дневной доход за год.
     pub income: f64,
@@ -77,7 +90,7 @@ impl BotDiary {
         Self { start, first_move: vec![None; count], income: vec![0.0; count], years: Vec::new() }
     }
 
-    fn record(&mut self, world: &World) {
+    fn record(&mut self, world: &World, trend: &TrendDiary) {
         let day = world.day();
         for bot in 0..self.start.len() {
             let view = world.bot(bot);
@@ -88,25 +101,30 @@ impl BotDiary {
             if day.is_multiple_of(DAYS_PER_YEAR) {
                 let income = std::mem::take(&mut self.income[bot]) / f64::from(DAYS_PER_YEAR);
                 let year = day / DAYS_PER_YEAR;
-                self.years.push(BotYear { year, bot, first_move: self.first_move[bot], view, income });
+                let (first_move, first_phone) = (self.first_move[bot], trend.first_phone(bot));
+                self.years.push(BotYear { year, bot, first_move, first_phone, view, income });
             }
         }
     }
 }
 
 /// Сколько дней подряд профессии пустуют.
-#[derive(Default)]
 struct EmptyStreaks {
+    warmup: [u32; Good::COUNT],
     current: [u32; Good::COUNT],
     longest: [u32; Good::COUNT],
 }
 
 impl EmptyStreaks {
+    fn new(warmup: [u32; Good::COUNT]) -> Self {
+        Self { warmup, current: Default::default(), longest: Default::default() }
+    }
+
     fn record(&mut self, day: u32, workers: [u32; Good::COUNT]) {
         for (i, workers) in workers.into_iter().enumerate() {
             self.current[i] = if workers == 0 { self.current[i] + 1 } else { 0 };
             // Простой, начавшийся в прогреве, считается целиком, а закончившийся в нём – нет.
-            if day > WARMUP_DAYS {
+            if day > self.warmup[i] {
                 self.longest[i] = self.longest[i].max(self.current[i]);
             }
         }
@@ -163,6 +181,10 @@ fn main() -> Result<ExitCode, AnyError> {
         table::write_csv(path, results.iter().flatten())?;
         println!("Показатели: {}", path.display());
     }
+    if let Some(path) = &args.trends_csv {
+        table::write_trends_csv(path, results.iter().flatten())?;
+        println!("Мода на телефон: {}", path.display());
+    }
     if let Some(path) = &args.bots_csv {
         table::write_bots_csv(path, results.iter().flatten())?;
         println!("Боты по годам: {}", path.display());
@@ -171,8 +193,20 @@ fn main() -> Result<ExitCode, AnyError> {
         if seeds != check::PLAN_SEEDS || args.years != check::PLAN_YEARS || config.population != 1000 {
             println!("Внимание: план требует 20 seed, 10 лет и 1000 ботов, этот запуск отличается.");
         }
-        let criteria = check::evaluate(&results, single_run);
+        // Те же миры без зависти: только до дня, когда сравниваем моду.
+        let calm_days = days.min(config.phones.available_from - 1 + trend::TREND_DAYS);
+        let calm = |seed| {
+            let mut config = WorldConfig { seed, ..config.clone() };
+            config.switches.envy = false;
+            run(config, calm_days, false).map(|run| run.trend)
+        };
+        let calm: Vec<Result<Trend, String>> = (config.seed..end).into_par_iter().map(calm).collect();
+        let mut criteria = check::evaluate(&results, single_run);
+        criteria.extend(check::evaluate_trend(&results, &calm));
         check::print(&criteria);
+        for line in check::trend_details(&results, &calm) {
+            println!("дополнительно: {line}");
+        }
         for warning in check::price_floor_warnings(results.iter().flatten()) {
             println!("{warning}");
         }
@@ -187,22 +221,34 @@ fn main() -> Result<ExitCode, AnyError> {
 
 fn run(config: WorldConfig, days: u32, with_bots: bool) -> Result<Run, String> {
     let seed = config.seed;
+    let mut warmup = [WARMUP_DAYS; Good::COUNT];
+    warmup[Good::Phones as usize] = config.phones.available_from - 1 + PHONE_WAVE_DAYS;
     let mut world = World::new(config).map_err(|e| e.to_string())?;
     let mut history = vec![world.stats()];
-    let mut empty = EmptyStreaks::default();
+    let mut empty = EmptyStreaks::new(warmup);
     let mut diary = with_bots.then(|| BotDiary::new(&world));
+    let mut trend = TrendDiary::new(&world);
     for _ in 0..days {
         world.step().map_err(|e| format!("seed {seed}, день {}: {e}", world.day()))?;
         empty.record(world.day(), world.workers());
+        trend.record(&world);
         if let Some(diary) = &mut diary {
-            diary.record(&world);
+            diary.record(&world, &trend);
         }
         if world.day().is_multiple_of(DAYS_PER_MONTH) {
             history.push(world.stats());
         }
     }
     let bot_years = diary.map_or(Vec::new(), |diary| diary.years);
-    Ok(Run { seed, history, longest_empty: empty.longest, bot_years, fingerprint: world.fingerprint() })
+    Ok(Run {
+        seed,
+        history,
+        warmup,
+        longest_empty: empty.longest,
+        bot_years,
+        trend: trend.finish(&world),
+        fingerprint: world.fingerprint(),
+    })
 }
 
 #[cfg(test)]
@@ -226,11 +272,13 @@ mod tests {
     }
 
     fn longest_food_gap(empty_days: std::ops::RangeInclusive<u32>) -> u32 {
-        let mut streaks = EmptyStreaks::default();
+        let mut streaks = EmptyStreaks::new([WARMUP_DAYS; Good::COUNT]);
         for day in 1..=2 * WARMUP_DAYS {
-            streaks.record(day, [u32::from(!empty_days.contains(&day)), 1, 1]);
+            let mut workers = [1; Good::COUNT];
+            workers[0] = u32::from(!empty_days.contains(&day));
+            streaks.record(day, workers);
         }
-        assert_eq!(streaks.longest[1..], [0, 0]);
+        assert!(streaks.longest[1..].iter().all(|&days| days == 0));
         streaks.longest[0]
     }
 

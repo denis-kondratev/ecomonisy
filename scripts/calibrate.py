@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Чувствительность настроек, сравнение правил цены и опыты с характером (шаг 7 плана этапа 1).
+"""Чувствительность настроек, сравнение правил цены, опыты с характером и модой на телефон.
 
   cargo build --release -p economy-runner
   python3 scripts/calibrate.py run --out out/calibration        # все варианты, можно прервать и продолжить
@@ -10,12 +10,19 @@
   python3 scripts/calibrate.py ambition --out out/calibration   # тяга амбициозных к выгоде: 0, половина, база, двойная
   python3 scripts/calibrate.py movers --out out/calibration     # кто первым бросил фермерство, первые 2 года
 
+Мода на телефон (план этапа 2а), всё одной командой:
+  python3 scripts/calibrate.py trends --out out/trends          # прогоняет недостающие миры и печатает таблицы
+  python3 scripts/calibrate.py trends --out out/trends-201 --seed 201   # то же на других 20 seed
+  python3 scripts/calibrate.py neighbours --out out/trends      # после trends: видно ли моду на карте другими мерами
+  python3 scripts/calibrate.py rework --out out/rework          # голод мастеров и новость от знакомых
+
 Критерии считает сам `economy --check`. Здесь к ним добавлены абсолютные показатели: критерии сравнивают
 цены со 2-м годом и не заметят мир, который рухнул раньше. Пометка в таблице – подсказка, а не критерий.
 Нужен Python 3.11 или новее, сторонних пакетов нет.
 """
 
 import argparse
+import bisect
 import csv
 import hashlib
 import json
@@ -56,6 +63,43 @@ COMPARED = {
         {**OLD_PRICES, **MIXED, "switches.desired_income": False, "career.ambition_weight": 0},
     ),
 }
+NOVELTIES = ("entertainment", "phones", "standing_out", "envy", "caution", "news")
+# Правила, которые не дают разорившемуся застрять в нищете.
+RESCUE = ("hunger_budget_for_food", "ruined_leave", "living_reserve")
+OFF = {name: {f"switches.{name}": False} for name in (*NOVELTIES, *RESCUE)}
+NO_RESCUE = {path: value for name in RESCUE for path, value in OFF[name].items()}
+# Опыты этапа 2а. Первые четыре мира отличаются только причинами хотеть телефон.
+TREND_WORLDS = {
+    "base": ("всё включено", {}),
+    "trend.no_envy": ("без зависти", OFF["envy"]),
+    "trend.no_standing_out": ("без желания выделиться", OFF["standing_out"]),
+    "trend.neither": ("без обоих", {**OFF["envy"], **OFF["standing_out"]}),
+    "trend.no_caution": ("без осторожности", OFF["caution"]),
+    "trend.no_phones": ("без телефонов", OFF["phones"]),
+    "trend.stage1": ("без всех новинок", {path: value for off in OFF.values() for path, value in off.items()}),
+    "trend.wardrobe50": ("гардероб 50", {"consumption.wardrobe": 50}),
+    "trend.usual85": ("обычные продажи 0,85", {"pricing.search.usual_sales": 0.85}),
+    "trend.both": ("гардероб 50 и продажи 0,85", {"consumption.wardrobe": 50, "pricing.search.usual_sales": 0.85}),
+}
+# Доработка этапа 2а: голод мастеров и новость от знакомых. Первый мир – каким он был до доработки.
+REWORK_WORLDS = {
+    "rework.before": ("до доработки", {**NO_RESCUE, **OFF["news"]}),
+    "rework.no_news": ("правила против нищеты, без новости", OFF["news"]),
+    "base": ("всё включено", {}),
+    "rework.no_rescue": ("новость, без правил против нищеты", NO_RESCUE),
+    "rework.no_food_first": ("без бюджета голодного", OFF["hunger_budget_for_food"]),
+    "rework.leave": ("с уходом разорившихся", {"switches.ruined_leave": True}),
+    "rework.no_reserve": ("без запаса на долгое дело", OFF["living_reserve"]),
+    "rework.no_caution": ("без осторожности", OFF["caution"]),
+    "rework.no_envy": ("без зависти", OFF["envy"]),
+    "rework.no_news_no_envy": ("без новости и зависти", {**OFF["news"], **OFF["envy"]}),
+    "rework.friend_half": ("шанс от знакомого 0,1", {"phones.friend_news": 0.1}),
+    "rework.friend_double": ("шанс от знакомого 0,4", {"phones.friend_news": 0.4}),
+    "rework.own_half": ("шанс найти самому 0,01", {"phones.own_discovery": 0.01}),
+    "rework.own_double": ("шанс найти самому 0,04", {"phones.own_discovery": 0.04}),
+}
+# Меньше 9 монет – меньше пары дней еды.
+POOR = 900
 # Квантиль Стьюдента 0,975 для 19 степеней свободы.
 T95 = 2.093
 
@@ -97,6 +141,12 @@ def variants(config):
     """Имя варианта и отличия от настроек по умолчанию."""
     for name, (_, changes) in COMPARED.items():
         yield name, changes
+    for name, (_, changes) in TREND_WORLDS.items():
+        if name != "base":
+            yield name, changes
+    for name, (_, changes) in REWORK_WORLDS.items():
+        if name != "base":
+            yield name, changes
     for path, value in leaves(config):
         # Числа старого правила цены при новом ни на что не влияют.
         if path in ("seed", "population") or path.startswith("pricing.stock.") or path.endswith((".inputs", ".initial_share", ".rule")):
@@ -116,7 +166,7 @@ def command_run(args, config):
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
     stamp_file = out / "stamp.txt"
-    stamp = hashlib.sha256(args.binary.read_bytes() + args.config.read_bytes()).hexdigest()
+    stamp = hashlib.sha256(args.binary.read_bytes() + args.config.read_bytes() + str(config["seed"]).encode()).hexdigest()
     if stamp_file.exists() and stamp_file.read_text() != stamp:
         sys.exit(f"{out}: результаты другой сборки или других настроек, выберите новую папку")
     stamp_file.write_text(stamp)
@@ -133,7 +183,7 @@ def command_run(args, config):
             return
         path = out / f"{name}.toml"
         path.write_text(to_toml(changed(config, changes)))
-        command = [args.binary, "--check", "--config", path, "--csv", out / f"{name}.csv"]
+        command = [args.binary, "--check", "--config", path, "--csv", out / f"{name}.csv", "--trends-csv", out / f"{name}-trend.csv"]
         result = subprocess.run(command, capture_output=True, text=True)
         text = result.stdout + result.stderr
         (out / f"{name}.txt").write_text(text)
@@ -143,7 +193,7 @@ def command_run(args, config):
 def failed(text):
     if "Выполнено" not in text:
         return "запуск: " + (text.strip().splitlines() or ["пусто"])[-1]
-    return ", ".join(re.findall(r"^НЕТ\s+(\d)\.", text, re.M))
+    return ", ".join(re.findall(r"^НЕТ\s+(\d+)\.", text, re.M))
 
 
 def number(text):
@@ -462,17 +512,284 @@ def command_movers(args, _config):
     print("\nУшли сотыми: день", mean([world[0][-1]["first_move"] for world in groups]))
 
 
+def show_gap(new, old, digits, scale=1):
+    """Парная разница миров на одних seed: среднее, 95% интервал и разброс между seed."""
+    gaps = [(a - b) * scale for a, b in zip(new, old, strict=True)]
+    center, half, _ = interval(gaps)
+    mark = "**" if abs(center) > half else ""
+    return (
+        f"{mark}{center:+.{digits}f}{mark} (от {center - half:+.{digits}f} до {center + half:+.{digits}f}; "
+        f"разброс {statistics.stdev(gaps):.{digits}f})"
+    )
+
+
+def table(header, rows):
+    print("\n| " + " | ".join(header) + " |\n" + "|---" * len(header) + "|")
+    for row in rows:
+        print("| " + " | ".join(row) + " |")
+
+
+def command_trends(args, config):
+    args.only = "base,trend."
+    args.seconds = None
+    command_run(args, config)
+    monthly = {name: by_seed(read(args.out / f"{name}.csv")) for name in TREND_WORLDS}
+    trends = {name: read(args.out / f"{name}-trend.csv") for name in TREND_WORLDS}
+    texts = {name: (args.out / f"{name}.txt").read_text() for name in TREND_WORLDS}
+    title = lambda name: TREND_WORLDS[name][0]
+    appeared = config["phones"]["available_from"] - 1
+
+    def average(name, value, start=appeared, end=math.inf):
+        """Среднее по месяцам промежутка, отдельно для каждого seed."""
+        return [mean([value(r) for r in rows if start < r["day"] <= end]) for rows in monthly[name].values()]
+
+    def compared(names, metrics, start=appeared, end=math.inf):
+        for text, (value, digits, scale) in metrics.items():
+            first = average(names[0], value, start, end)
+            row = [text, f"{mean(first) * scale:.{digits}f}"]
+            for name in names[1:]:
+                values = average(name, value, start, end)
+                row.append(f"{mean(values) * scale:.{digits}f}: {show_gap(values, first, digits, scale)}")
+            yield row
+
+    column = lambda name: lambda r: r[name]
+    everyone = lambda key: lambda r: sum(r[f"envy{g}_{key}"] * r[f"envy{g}_bots"] for g in GROUPS) / sum(
+        r[f"envy{g}_bots"] for g in GROUPS
+    )
+    print("Парные разницы на одних и тех же seed, в скобках 95% интервал и разброс (обычное отклонение) между seed.")
+    print("Жирным – интервал не включает ноль. Интервалы не поправлены на число сравнений.")
+
+    print("\n## Критерии")
+    table(["Мир", *map(str, range(1, 11))], [[title(n), *(measured(texts[n], i) for i in range(1, 11))] for n in TREND_WORLDS])
+
+    four = list(TREND_WORLDS)[:5]
+    print("\n## Причины хотеть телефон\n\nВ каждом столбце – мир и его разница с миром «всё включено».")
+    metrics = {
+        "Владельцев через 2 года, %": ("owners", 1, 100),
+        "То же, самые завистливые 20%": ("envious_owners", 1, 100),
+        "То же, самые независтливые 20%": ("calm_owners", 1, 100),
+        "Первые покупатели: амбициозность минус средняя": ("leaders_ambition", 3, 1),
+        "Первые покупатели: решимость минус средняя": ("leaders_resolve", 3, 1),
+        "Первые покупатели: завистливость минус средняя": ("leaders_envy", 3, 1),
+        "Соседство: знакомые рядом": ("near", 3, 1),
+        "Соседство: знакомые далеко": ("far", 3, 1),
+        "Купили телефон за 10 лет, ботов": ("buyers", 0, 1),
+    }
+    rows = []
+    for text, (key, digits, scale) in metrics.items():
+        values = {name: [r[key] for r in trends[name]] for name in four}
+        center, half, _ = interval([v * scale for v in values["base"]])
+        row = [text, f"{center:.{digits}f} (от {center - half:.{digits}f} до {center + half:.{digits}f})"]
+        for name in four[1:]:
+            row.append(f"{mean(values[name]) * scale:.{digits}f}: {show_gap(values[name], values['base'], digits, scale)}")
+        rows.append(row)
+    table(["", *map(title, four)], rows)
+
+    world = {
+        "Телефонов продано в месяц": (column("phones_sales"), 1, 1),
+        "Цена телефона, монет": (column("phones_price"), 0, 0.01),
+        "Работают мастерами": (column("phones_workers"), 1, 1),
+        "Голодных, %": (column("hungry_share"), 2, 100),
+        "Джини": (column("money_gini"), 3, 1),
+        "Едой и одеждой, %": (everyone("satisfaction"), 1, 100),
+        "Удовольствиями, %": (everyone("pleasure"), 1, 100),
+        "Связью, %": (everyone("connection"), 1, 100),
+        "Еды за месяц": (column("food_output"), 0, 1),
+        "Одежды за месяц": (column("clothes_output"), 0, 1),
+        "Инструментов за месяц": (column("tools_output"), 0, 1),
+    }
+    print("\n## Мир целиком, 3–10-й годы")
+    table(["", *map(title, four)], compared(four, world, appeared + 30))
+
+    print("\n## Кто выигрывает от зависти, 3–10-й годы\n\nМир с завистью минус такой же мир без неё, по группам завистливости.")
+    groups = {
+        "Деньги, монет": ("money", 0, 0.01),
+        "Доход в день, монет": ("income", 2, 0.01),
+        "Голодных, %": ("hungry_share", 2, 100),
+        "Едой и одеждой, %": ("satisfaction", 2, 100),
+        "Удовольствиями, %": ("pleasure", 2, 100),
+        "Связью, %": ("connection", 2, 100),
+    }
+    rows = []
+    for text, (key, digits, scale) in groups.items():
+        gain = {g: [average(name, column(f"envy{g}_{key}")) for name in ("base", "trend.no_envy")] for g in GROUPS}
+        cells = [show_gap(*gain[g], digits, scale) for g in GROUPS]
+        difference = [[a - b for a, b in zip(*gain[g])] for g in (5, 1)]
+        rows.append([text, *cells, show_gap(*difference, digits, scale)])
+    table(["", *(f"группа {g}" for g in GROUPS), "5 − 1"], rows)
+
+    print("\n## Артисты: мир с телефонами минус мир без них")
+    shows = {
+        "Билетов в месяц": (column("shows_sales"), 0, 1),
+        "Цена билета, монет": (column("shows_price"), 3, 0.01),
+        "Выручка артистов в месяц, монет": (lambda r: r["shows_sales"] * r["shows_price"], 0, 0.01),
+        "Артистов": (column("shows_workers"), 1, 1),
+    }
+    for text, start, end in (("первая волна, 3–4-й годы", appeared, appeared + 2 * YEAR), ("5–10-й годы", appeared + 2 * YEAR, math.inf)):
+        table([text, title("trend.no_phones"), title("base")], compared(["trend.no_phones", "base"], shows, start, end))
+
+    print("\n## Волны: телефонов продано за полгода")
+    halves = range(appeared, 10 * YEAR, YEAR // 2)
+    sold = {start: [6 * v for v in average("base", column("phones_sales"), start, start + YEAR // 2)] for start in halves}
+    rows = []
+    for start, values in sold.items():
+        center, half, _ = interval(values)
+        row = [f"{start // YEAR + 1}-й год, {start % YEAR // (YEAR // 2) + 1}-е", f"{center:.0f} (от {center - half:.0f} до {center + half:.0f})", f"{statistics.stdev(values):.0f}"]
+        rows.append([*row, show_gap(values, sold[start - YEAR // 2], 0) if start > appeared else "–"])
+    table(["Полугодие", "Продано", "Разброс", "К прошлому полугодию"], rows)
+
+    print("\n## Толк от амбициозности, 3–10-й годы\n\nРазница групп внутри мира, затем – насколько она изменилась от новинок.")
+    rows = []
+    for text, (key, digits, scale) in {**groups, "Статусом, %": ("status", 2, 100)}.items():
+        for a, b in ((5, 1), (4, 2)):
+            gap = lambda r: r[f"ambition{a}_{key}"] - r[f"ambition{b}_{key}"]
+            new, old = average("base", gap), average("trend.stage1", gap)
+            zero = [0] * SEEDS
+            cells = [show_gap(old, zero, digits, scale), show_gap(new, zero, digits, scale), show_gap(new, old, digits, scale)]
+            rows.append([f"{text}, {a} − {b}", *cells])
+    table(["", title("trend.stage1"), title("base"), "изменение"], rows)
+
+    print("\n## Гардероб и обычные продажи, 3–10-й годы")
+    names = ["base", "trend.wardrobe50", "trend.usual85", "trend.both"]
+    prices = {f"Цена: {g}": (column(f"{g}_price"), 2, 0.01) for g in GOODS}
+    table(["", *map(title, names)], compared(names, {**world, **prices}, appeared + 30))
+    print("\nНе выполнены: " + "; ".join(f"{title(name)} – {failed(texts[name]) or 'нет'}" for name in names))
+    # Главный вывод калибровки этапа 1 про usual_sales: чем он выше, тем больше выпуск и ровнее деньги.
+    rows = []
+    for text, (value, digits, scale) in {**world, **prices}.items():
+        effect = lambda new, old: [a - b for a, b in zip(average(new, value, appeared + 30), average(old, value, appeared + 30))]
+        wide, narrow = effect("trend.usual85", "base"), effect("trend.both", "trend.wardrobe50")
+        zero = [0] * SEEDS
+        rows.append([text, show_gap(wide, zero, digits, scale), show_gap(narrow, zero, digits, scale), show_gap(narrow, wide, digits, scale)])
+    table(["Что меняет переход с 0,75 на 0,85", "гардероб 100", "гардероб 50", "разница эффектов"], rows)
+
+
+def command_rework(args, config):
+    """Голод мастеров и новость от знакомых: что изменила доработка этапа 2а."""
+    args.only = "base,rework."
+    args.seconds = None
+    command_run(args, config)
+    names = list(REWORK_WORLDS)
+    title = lambda name: REWORK_WORLDS[name][0]
+    texts = {name: (args.out / f"{name}.txt").read_text() for name in names}
+    trends = {name: read(args.out / f"{name}-trend.csv") for name in names}
+    monthly = {name: by_seed(read(args.out / f"{name}.csv")) for name in names}
+    appeared = config["phones"]["available_from"] - 1
+    show = lambda values, digits=3: "{0:.{d}f} (от {1:.{d}f} до {2:.{d}f})".format(
+        (i := interval(values))[0], i[0] - i[1], i[0] + i[1], d=digits
+    )
+    print("Парные разницы на одних и тех же seed, в скобках 95% интервал. Жирным – интервал не включает ноль.")
+
+    print("\n## Критерии")
+    table(["Мир", *map(str, range(1, 11))], [[title(n), *(measured(texts[n], i) for i in range(1, 11))] for n in names])
+
+    print("\n## Голод, 3–10-й годы, и дополнительные меры моды\n\nСоседство и пятна: 1 – знакомство ни при чём.")
+    rows = []
+    for name in names:
+        hunger, before = (
+            [100 * mean([r["hungry_share"] for r in rows if r["day"] > appeared]) for rows in monthly[world].values()]
+            for world in (name, names[0])
+        )
+        column = lambda key: [row[key] for row in trends[name]]
+        rows.append([
+            title(name), show(hunger, 2), show_gap(hunger, before, 2), show(column("near")), show(column("near_180")),
+            show(column("circle_6"), 2), show(column("circle_12"), 2),
+        ])  # fmt: skip
+    table(["Мир", "Голодных, %", "к миру до доработки", "Соседство 30 дней", "Соседство 180 дней", "Пятна, 6 мес.", "Пятна, 12 мес."], rows)
+
+    print("\n## Как идёт волна: знают и владеют, ботов")
+    days = [appeared + 90 * i for i in range(1, 13)]
+    rows = []
+    for name in names:
+        for text, key in (("знают", "phone_known"), ("владеют", "phone_owners")):
+            count = lambda day: mean([r[key] for rows in monthly[name].values() for r in rows if r["day"] == day])
+            rows.append([f"{title(name)}: {text}", *(f"{count(day):.0f}" for day in days)])
+    table(["Месяц волны", *(str(3 * i) for i in range(1, 13))], rows)
+
+    print(f"\n## Нищие: денег меньше {POOR // 100} монет, ботов на мир в конце года")
+    worlds = ("rework.before", "rework.no_news", "base", "rework.leave")
+    poor = {}
+    for name in worlds:
+        path = args.out / f"{name}-bots.csv"
+        if not path.exists():
+            command = [args.binary, "--config", args.out / f"{name}.toml", "--seeds", str(SEEDS), "--bots-csv", path]
+            subprocess.run(command, check=True, capture_output=True)
+        with path.open() as file:
+            for row in csv.DictReader(file):
+                counts = poor.setdefault((name, int(row["year"])), {}).setdefault(row["seed"], [0, 0])
+                is_poor = float(row["money"]) < POOR
+                counts[0] += is_poor
+                counts[1] += is_poor and row["profession"] == "phones"
+    rows = []
+    for year in range(2, 11):
+        row = [str(year)]
+        for name in worlds:
+            everyone, masters = zip(*poor[name, year].values())
+            row.append(f"{mean(everyone):.1f}, мастеров {mean(masters):.1f}")
+        first, last = ([c[0] for c in poor[name, year].values()] for name in ("rework.before", "base"))
+        rows.append([*row, show_gap(last, first, 1)])
+    table(["Год", *map(title, worlds), "всё включено минус до"], rows)
+
+
+def command_neighbours(args, config):
+    """Разведочные меры: критерий 10 они не заменяют, а помогают понять его результат."""
+    side = math.ceil(math.sqrt(config["population"]))
+    appeared = config["phones"]["available_from"] - 1
+    windows, days = (30, 60, 120, 180), (90, 180, 270, 360, 720)
+    names = list(TREND_WORLDS)[:5]
+    results = {}
+    for name in names:
+        path = args.out / f"{name}-years.csv"
+        command = [args.binary, "--config", args.out / f"{name}.toml", "--years", "4", "--seeds", str(SEEDS)]
+        subprocess.run([*command, "--bots-csv", path], check=True, capture_output=True)
+        worlds = results[name] = {}
+        for rows in by_seed([row for row in read(path) if row["year"] == 4]).values():
+            bought = [row["first_phone"] or math.inf for row in sorted(rows, key=lambda row: row["bot"])]
+            # Восемь соседей на карте, без круга общения: мера не зависит от того, кто с кем знаком.
+            near = [
+                (bought[a], bought[b])
+                for a in range(len(bought))
+                for dx, dy in ((1, 0), (-1, 1), (0, 1), (1, 1))
+                if 0 <= a % side + dx < side and (b := a + dx + side * dy) < len(bought)
+            ]
+            buyers = sorted(day for day in bought if day < math.inf)
+            pairs = [abs(a - b) for a, b in near if max(a, b) < math.inf]
+            for window in windows:
+                close = sum(bisect.bisect_right(buyers, day + window) - i - 1 for i, day in enumerate(buyers))
+                usual = close / math.comb(len(buyers), 2)
+                worlds.setdefault(f"купили с разницей до {window} дней", []).append(mean([gap <= window for gap in pairs]) / usual)
+            for day in days:
+                own = lambda first: first <= appeared + day
+                both = mean([own(a) and own(b) for a, b in near])
+                share = mean([own(first) for first in bought])
+                chance = share * (share * len(bought) - 1) / (len(bought) - 1)
+                worlds.setdefault(f"оба уже купили к {day}-му дню", []).append(both / chance)
+    print("Во сколько раз чаще, чем у случайной пары, это бывает у соседей по карте. 1 – соседство ни при чём.")
+    rows = []
+    for text in results["base"]:
+        cells = []
+        for name in names:
+            center, half, _ = interval(results[name][text])
+            cells.append(f"{center:.3f} (от {center - half:.3f} до {center + half:.3f})")
+        gap = show_gap(results["base"][text], results["trend.no_envy"][text], 3)
+        rows.append([text, *cells, gap])
+    table(["", *(TREND_WORLDS[name][0] for name in names), "с завистью минус без неё"], rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers"))
+    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers", "trends", "neighbours", "rework"))
     parser.add_argument("--out", type=Path, default=ROOT / "out/calibration", help="папка результатов")
     parser.add_argument("--config", type=Path, default=ROOT / "configs/default.toml")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/economy")
     parser.add_argument("--only", help="части имён вариантов через запятую")
     parser.add_argument("--seconds", type=float, help="не начинать новый вариант позже этого времени")
     parser.add_argument("--variant", default="base", help="какой вариант разбирать в traits")
+    parser.add_argument("--seed", type=int, help="первый seed вместо указанного в настройках")
     args = parser.parse_args()
     config = tomllib.loads(args.config.read_text())
+    if args.seed is not None:
+        config["seed"] = args.seed
     commands = {
         "run": command_run,
         "table": command_table,
@@ -480,6 +797,9 @@ def main():
         "traits": command_traits,
         "ambition": command_ambition,
         "movers": command_movers,
+        "trends": command_trends,
+        "neighbours": command_neighbours,
+        "rework": command_rework,
     }
     commands[args.command](args, config)
 

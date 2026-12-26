@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::budget::Savings;
-use crate::needs::NEEDS;
+use crate::needs::Need;
 use crate::rng::{Purpose, Rng};
 use crate::search::PriceSearch;
+use crate::social::acquaint;
 use crate::{AccountId, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, WorldConfig};
 
 /// Данные ботов лежат в отдельных массивах, индекс – номер бота.
@@ -13,8 +14,8 @@ pub(crate) struct Bots {
     pub profession: Vec<Good>,
     /// Талант в каждой профессии: `talent[профессия][бот]`.
     pub talent: [Vec<f64>; Good::COUNT],
-    /// Удовлетворённость едой и одеждой: `satisfaction[товар][бот]`.
-    pub satisfaction: [Vec<f64>; NEEDS.len()],
+    /// Удовлетворённость от 0 до 1: `satisfaction[потребность][бот]`.
+    pub satisfaction: [Vec<f64>; Need::COUNT],
     /// Доля рабочего дня, отработанная сегодня.
     pub labor: Vec<f64>,
     /// Цена единицы, по которой бот продаёт товар: `price[товар][бот]`.
@@ -38,6 +39,14 @@ pub(crate) struct Bots {
     pub resolve: Vec<f64>,
     /// Амбициозность от 0 до 1: как быстро и до какого предела растёт желаемый доход.
     pub ambition: Vec<f64>,
+    /// Завистливость от 0 до 1: насколько бот хочет не отстать от знакомых.
+    pub envy: Vec<f64>,
+    /// Знакомые каждого бота. Связи взаимные и постоянные.
+    pub friends: Vec<Vec<u32>>,
+    /// Готов ли бот к телефону. Однажды решившись, он больше не сомневается.
+    pub phone_ready: Vec<bool>,
+    /// Знает ли бот, что телефоны бывают.
+    pub phone_known: Vec<bool>,
     /// Желаемый доход в день, в стоимостях дневной еды.
     pub goal: Vec<f64>,
     /// День месяца, когда бот пересматривает цель накоплений и профессию.
@@ -45,6 +54,10 @@ pub(crate) struct Bots {
     /// Сколько дней осталось учиться новой профессии.
     pub training_left: Vec<u32>,
     pub career_changes: Vec<u32>,
+    /// Сколько дней ещё прослужит телефон, 0 – работающего телефона нет.
+    pub phone_left: Vec<u32>,
+    /// Сделанная часть телефона, которая меньше тысячной доли.
+    pub phone_rest: Vec<f64>,
     /// Копилка на вещь для себя.
     pub need_savings: Vec<Savings>,
     /// Копилка на инструменты.
@@ -71,10 +84,16 @@ impl Bots {
             work_days: vec![0; count],
             resolve: Vec::with_capacity(count),
             ambition: Vec::with_capacity(count),
+            envy: Vec::with_capacity(count),
+            friends: acquaint(config),
+            phone_ready: vec![false; count],
+            phone_known: vec![false; count],
             goal: vec![config.ambition.modest_goal; count],
             review_day: Vec::with_capacity(count),
             training_left: vec![0; count],
             career_changes: vec![0; count],
+            phone_left: vec![0; count],
+            phone_rest: vec![0.0; count],
             need_savings: vec![Savings::default(); count],
             tool_savings: vec![Savings::default(); count],
             accounts,
@@ -98,6 +117,7 @@ impl Bots {
             bots.resolve.push(Rng::new(seed, 0, bot, Purpose::Resolve).uniform());
             let shift = Rng::new(seed, 0, bot, Purpose::Ambition).normal() * config.ambition.deviation;
             bots.ambition.push((config.ambition.mean + shift).clamp(0.0, 1.0));
+            bots.envy.push(Rng::new(seed, 0, bot, Purpose::Envy).uniform());
             let day = Rng::new(seed, 0, bot, Purpose::CareerDay).below(DAYS_PER_MONTH as usize);
             bots.review_day.push(day as u32);
         }

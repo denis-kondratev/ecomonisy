@@ -105,6 +105,10 @@ select {
   border-right: 1px solid var(--line);
 }
 
+.paint {
+  padding: 10px 20px;
+}
+
 #scene {
   flex: 1;
   min-height: 0;
@@ -305,6 +309,7 @@ td:first-child {
     height: 260px;
   }
 
+  .paint,
   .world > .legend,
   .world > .hint {
     padding-inline: 14px;

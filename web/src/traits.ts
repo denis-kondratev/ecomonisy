@@ -18,6 +18,7 @@ const METRICS: {
     value: (group) => group.satisfaction,
     format: percent,
   },
+  { title: "Есть телефон сейчас", value: (group) => group.phoneShare, format: percent },
   {
     title: "Смен профессии на 100 ботов с начала",
     value: (group) => group.changesPer100,

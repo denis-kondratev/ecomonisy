@@ -1,10 +1,11 @@
 import configToml from "../../configs/default.toml?raw";
 import { Dashboard } from "./dashboard";
 import { element, legendItem } from "./dom";
-import { advance, GOODS, readStats, type Stats, TRAINING } from "./economy";
+import { advance, readStats, type Stats } from "./economy";
 import { formatDate, whole } from "./format";
 import { WorldScene } from "./scene";
 import "./style.css";
+import { VIEWS } from "./views";
 import init, { Simulation } from "./wasm/economy_wasm.js";
 
 /** Сколько времени кадра отдаётся ядру. Остальное нужно графикам и прокрутке. */
@@ -32,24 +33,25 @@ async function start(): Promise<void> {
   const speed = element<HTMLSelectElement>("speed");
   const pace = element("pace");
 
-  const counts = [...GOODS.map(({ worker, color }) => ({ name: worker, color })), TRAINING].map(
-    ({ name, color }) => {
-      const { item, value } = legendItem(name, color);
-      element("legend").append(item);
-      return value;
-    },
-  );
+  const paint = element<HTMLSelectElement>("paint");
+  let view = VIEWS.professions;
+  let counts: Text[] = [];
+
+  const showView = () => {
+    view = paint.value === "phones" ? VIEWS.phones : VIEWS.professions;
+    const items = view.kinds.map(({ name, color }) => legendItem(name, color));
+    element("legend").replaceChildren(...items.map(({ item }) => item));
+    counts = items.map(({ value }) => value);
+    element("about").textContent = view.about;
+    showWorld();
+  };
 
   const showWorld = () => {
     element("date").textContent = formatDate(simulation.day);
-    const professions = simulation.botProfessions();
-    const training = simulation.botTraining();
-    scene.update(professions, training);
+    const bots = view.read(simulation);
+    scene.update(bots, view.kinds);
     const totals = counts.map(() => 0);
-    professions.forEach((profession, bot) => {
-      const kind = training[bot] ? GOODS.length : profession;
-      totals[kind] = (totals[kind] ?? 0) + 1;
-    });
+    for (const kind of bots) totals[kind] = (totals[kind] ?? 0) + 1;
     counts.forEach((text, kind) => {
       text.data = whole(totals[kind] ?? 0);
     });
@@ -121,8 +123,9 @@ async function start(): Promise<void> {
     }
   });
   speed.addEventListener("change", resetPace);
+  paint.addEventListener("change", showView);
 
-  showWorld();
+  showView();
   toggle.disabled = false;
 }
 

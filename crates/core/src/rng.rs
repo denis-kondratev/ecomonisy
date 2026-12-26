@@ -21,6 +21,14 @@ pub enum Purpose {
     Ambition = 10,
     PriceDay = 11,
     Rivals = 12,
+    ShowOffers = 13,
+    PhoneOffers = 14,
+    PhoneLife = 15,
+    Envy = 16,
+    Neighbours = 17,
+    FarFriends = 18,
+    Novelty = 19,
+    News = 20,
 }
 
 #[derive(Clone, Debug)]

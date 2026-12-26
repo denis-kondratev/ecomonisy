@@ -81,14 +81,14 @@ impl World {
     }
 
     /// Срок у каждого товара свой, день – у каждого продавца. По одной-двум штукам судить рано:
-    /// тогда продавец ждёт следующего срока.
+    /// тогда продавец ждёт следующего срока. Мастер по телефонам смотрит не на число продаж, ему хватает одной.
     fn is_price_review(&self, bot: usize, good: Good) -> bool {
         let config = &self.config.pricing.search;
         let period = *config.review_days.get(good);
         let search = &self.bots.price_search[bot];
         (self.day + self.bots.price_day[bot]).is_multiple_of(period)
             && search.days >= period
-            && search.wanted * config.usual_sales >= config.min_sales
+            && (good == Good::Phones || search.wanted * config.usual_sales >= config.min_sales)
             // Если продавать было нечего, покупатели ничего о цене не сказали.
             && (search.sold > 0 || self.has_goods(good, bot))
     }
@@ -103,7 +103,11 @@ impl World {
     }
 
     /// Последнее изменение цены, если после него выручка упала сильнее, чем бывает случайно.
+    /// Телефон делают дольше срока пересмотра, поэтому месяц без выручки о цене ничего не говорит.
     fn failed_change(&self, bot: usize) -> Option<&Before> {
+        if self.bots.profession[bot] == Good::Phones {
+            return None;
+        }
         let search = &self.bots.price_search[bot];
         search.before.as_ref().filter(|before| {
             let days = f64::from(search.days);
@@ -118,11 +122,16 @@ impl World {
         let search = &self.bots.price_search[bot];
         let price = self.price(self.bots.profession[bot], bot);
         let gap = rivals.map_or(0.0, |rivals| rivals / price - 1.0);
-        let usual = search.wanted * config.usual_sales;
-        let sold = to_units(search.sold);
-        let step = if sold > usual + self.noise(usual) {
+        let (hot, weak) = if self.bots.profession[bot] == Good::Phones {
+            self.phone_demand(bot, search.sold)
+        } else {
+            let usual = search.wanted * config.usual_sales;
+            let sold = to_units(search.sold);
+            (sold > usual + self.noise(usual), sold < usual - self.noise(usual))
+        };
+        let step = if hot {
             config.step + config.rivals_pull * gap.max(0.0)
-        } else if sold < usual - self.noise(usual) {
+        } else if weak {
             -config.step + config.rivals_pull * gap.min(0.0)
         } else if self.shortfall(bot) > 0.0 {
             config.probe_step
@@ -144,6 +153,7 @@ mod tests {
     use super::*;
     use crate::Goods;
     use crate::config::{PriceRule, default_config, mixed_config};
+    use crate::goods::basics;
     use crate::goods::{UNIT, to_qty};
 
     const PRICE: f64 = 1000.0;
@@ -158,7 +168,7 @@ mod tests {
         config.pricing.rule = PriceRule::Search;
         config.pricing.search.review_days.clothes = PERIOD;
         config.pricing.search.usual_sales = 0.75;
-        world.goods = Goods::new(world.bots.len(), [0, 0, 8 * UNIT]);
+        world.goods = Goods::new(world.bots.len(), basics(0, 0, 8 * UNIT));
         world.bots.profession.fill(Good::Clothes);
         for bot in 0..world.bots.len() {
             world.goods.produce(Good::Clothes, bot, 5 * UNIT).unwrap();
@@ -337,6 +347,11 @@ mod tests {
             }
         }
         for good in Good::ALL {
+            let sellers = world.workers_of(good).len();
+            // Начинают без артистов, а смена профессии выключена.
+            if sellers == 0 {
+                continue;
+            }
             let period = *world.config.pricing.search.review_days.get(good);
             let intervals = &intervals[good as usize];
             assert!(intervals.iter().all(|days| days % period == 0), "{good:?}");
@@ -387,5 +402,77 @@ mod tests {
         };
         assert_eq!(prices(PriceRule::Search), 0, "продажи обычные, а у остальных ещё не срок");
         assert_eq!(prices(PriceRule::Stock), 1000, "по остатку цену меняют все и каждый день");
+    }
+
+    /// Бот 0 – артист. За неделю он мог принять 140 зрителей.
+    fn artist(sold: i64) -> World {
+        let mut world = world(0);
+        world.bots.profession.fill(Good::Shows);
+        world.bots.talent[Good::Shows as usize].fill(1.0);
+        world.bots.satisfaction[crate::needs::Need::Food as usize].fill(1.0);
+        world.bots.price[Good::Shows as usize].fill(PRICE);
+        world.config.pricing.search.review_days.shows = 7;
+        world.day = 7;
+        let search = &mut world.bots.price_search[0];
+        search.days = 6;
+        search.wanted = 120.0;
+        search.sold = sold * UNIT;
+        search.revenue = sold * PRICE as Money;
+        world
+    }
+
+    #[test]
+    fn full_house_raises_the_ticket_price_and_empty_one_lowers_it() {
+        let price_after = |sold: i64| {
+            let mut world = artist(sold);
+            world.goods.produce(Good::Shows, 0, 20 * UNIT).unwrap();
+            world.search_prices(&[None; Good::COUNT]);
+            world.price(Good::Shows, 0)
+        };
+        assert!(price_after(140) > PRICE);
+        assert_eq!(price_after(105), PRICE, "обычная неделя");
+        assert!(price_after(30) < PRICE);
+        assert!(price_after(0) < PRICE);
+    }
+
+    /// Правила про залежалый товар у услуг нет: ниже себестоимости артиста гонит только нужда.
+    #[test]
+    fn empty_house_is_not_stale_stock() {
+        let price = |poor: bool| {
+            let mut world = artist(0);
+            world.config.switches.cost_floor = true;
+            world.goods.produce(Good::Shows, 0, 20 * UNIT).unwrap();
+            world.bots.unsold_days[Good::Shows as usize][0] = 100;
+            if poor {
+                world.config.pricing.food_reserve_days = 1e6;
+            }
+            world.search_prices(&[Some(Earnings { income: 1e9, talent: 1.0 }); Good::COUNT]);
+            world.price(Good::Shows, 0)
+        };
+        assert!(price(false) > PRICE);
+        assert!(price(true) < PRICE);
+    }
+
+    /// Мастер по телефонам смотрит на полку: раскупили – повышает, готовый телефон лежит месяц – снижает.
+    #[test]
+    fn phone_price_follows_the_shelf() {
+        let price_after = |sold: i64, stock: i64, unsold_days: u32| {
+            let mut world = world(0);
+            world.bots.profession.fill(Good::Phones);
+            world.bots.price[Good::Phones as usize].fill(PRICE);
+            world.day = 30;
+            world.goods.produce(Good::Phones, 0, stock * UNIT + 300).unwrap();
+            world.bots.unsold_days[Good::Phones as usize][0] = unsold_days;
+            let search = &mut world.bots.price_search[0];
+            (search.days, search.sold) = (29, sold * UNIT);
+            world.search_prices(&[None; Good::COUNT]);
+            world.price(Good::Phones, 0)
+        };
+        let month = default_config().pricing.search.review_days.phones;
+        assert!(price_after(1, 0, 0) > PRICE);
+        assert!(price_after(0, 1, month) < PRICE);
+        assert_eq!(price_after(0, 1, month - 1), PRICE, "только что доделал");
+        assert_eq!(price_after(1, 1, 3), PRICE);
+        assert_eq!(price_after(0, 0, 0), PRICE, "продавать было нечего");
     }
 }

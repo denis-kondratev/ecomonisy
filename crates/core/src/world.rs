@@ -30,8 +30,11 @@ pub struct BotView {
     pub profession: Good,
     pub resolve: f64,
     pub ambition: f64,
+    pub envy: f64,
     pub money: Money,
     pub income_today: f64,
+    /// Есть ли работающий телефон.
+    pub has_phone: bool,
 }
 
 impl World {
@@ -48,7 +51,7 @@ impl World {
                 .expect("границы настроек исключают переполнение");
             accounts.push(account);
         }
-        let initial = Good::ALL.map(|good| to_qty(*config.initial_goods.get(good)));
+        let initial = Good::ALL.map(|good| to_qty(config.initial_goods.get(good)));
         let goods = Goods::new(accounts.len(), initial);
         let bots = Bots::new(&config, accounts);
         let market_price = Good::ALL.map(|good| config.goods.get(good).initial_price);
@@ -71,11 +74,14 @@ impl World {
         self.start_month_if_needed();
         self.produce()?;
         self.take_own_food()?;
+        self.spread_news();
+        self.consider_phones();
         self.trade()?;
         self.consume()?;
         self.update_incomes();
         let earnings = self.earnings();
         self.update_prices(&earnings);
+        self.close_shows()?;
         self.continue_training();
         self.reconsider_professions(&earnings)?;
         self.review_goals();
@@ -108,9 +114,16 @@ impl World {
             profession: bots.profession[bot],
             resolve: bots.resolve[bot],
             ambition: bots.ambition[bot],
+            envy: bots.envy[bot],
             money: self.money(bot),
             income_today: bots.income_today[bot],
+            has_phone: self.has_phone(bot),
         }
+    }
+
+    /// Номера знакомых бота.
+    pub fn friends(&self, bot: usize) -> &[u32] {
+        &self.bots.friends[bot]
     }
 
     pub fn bot_professions(&self) -> &[Good] {
@@ -119,6 +132,15 @@ impl World {
 
     pub fn bot_talents(&self, profession: Good) -> &[f64] {
         &self.bots.talent[profession as usize]
+    }
+
+    /// Есть ли товар в этом мире сегодня. Без него нет и профессии.
+    pub fn is_available(&self, good: Good) -> bool {
+        match good {
+            Good::Food | Good::Clothes | Good::Tools => true,
+            Good::Shows => self.config.switches.entertainment,
+            Good::Phones => self.config.switches.phones && self.day >= self.config.phones.available_from,
+        }
     }
 
     /// Случайность сегодняшнего дня для одного бота.
@@ -148,6 +170,8 @@ mod tests {
     use super::*;
     use crate::config::{PriceRule, default_config, mixed_config};
     use crate::goods::UNIT;
+    use crate::goods::basics;
+    use crate::needs::Need;
 
     /// Производство → рынок → потребление → пересмотр цен: еда, сделанная сегодня,
     /// сегодня же продана по вчерашней цене и съедена.
@@ -156,13 +180,13 @@ mod tests {
         let mut world = World::new(mixed_config()).unwrap();
         // По этому правилу цену меняют в первый же день.
         world.config.pricing.rule = PriceRule::Stock;
-        world.goods = Goods::new(world.bots.len(), [0, 0, 8 * UNIT]);
-        world.bots.satisfaction[Good::Food as usize].fill(0.0);
+        world.goods = Goods::new(world.bots.len(), basics(0, 0, 8 * UNIT));
+        world.bots.satisfaction[Need::Food as usize].fill(0.0);
         world.step().unwrap();
         let flows = world.goods.flows(Good::Food);
         assert!(flows.produced > 0 && flows.consumed > 0, "{flows:?}");
         let buyers = (0..world.bots.len()).filter(|&bot| world.bots.profession[bot] != Good::Food);
-        let fed = buyers.filter(|&bot| world.bots.satisfaction[Good::Food as usize][bot] > 0.0).count();
+        let fed = buyers.filter(|&bot| world.bots.satisfaction[Need::Food as usize][bot] > 0.0).count();
         assert!(fed > 0, "купленное сегодня съедено сегодня");
         let start = world.config.goods.food.initial_price;
         assert!((world.market_price[Good::Food as usize] / start - 1.0).abs() < 0.01, "старая цена");
