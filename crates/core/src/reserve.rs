@@ -35,8 +35,9 @@ impl World {
     }
 
     /// Утро: насколько боту сегодня хочется каждой из потребностей. Бережливый, пока не накопил запас,
-    /// сдерживает всё, без чего можно прожить.
+    /// сдерживает всё, без чего можно прожить, а выше личного потолка не хочет ничего и богатый.
     pub(crate) fn review_desires(&mut self) {
+        self.review_levels();
         for bot in 0..self.bots.len() {
             let restraint = if self.config.switches.reserve {
                 1.0 - self.bots.frugality[bot] * (1.0 - self.reserve_closed(bot))
@@ -44,7 +45,8 @@ impl World {
                 1.0
             };
             for need in Need::ALL {
-                self.bots.desire[need as usize][bot] = if need.is_above_reserve() { restraint } else { 1.0 };
+                let held = if need.is_above_reserve() { restraint } else { 1.0 };
+                self.bots.desire[need as usize][bot] = held * self.within_ceiling(need, bot);
             }
         }
     }
@@ -70,6 +72,7 @@ mod tests {
             satisfaction.fill(1.0);
         }
         world.bots.satisfaction[Need::Pleasure as usize].fill(0.0);
+        world.bots.ceiling.fill(12.0);
         world.bots.review_day.fill(29);
         world.bots.frugality[..2].copy_from_slice(&frugality);
         // Денег хватает на столько месяцев обычной жизни.

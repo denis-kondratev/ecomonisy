@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::level::{LOWEST_CEILING, TOP_LEVEL};
 use crate::needs::Need;
 use crate::{Good, Money};
 
@@ -35,6 +36,7 @@ pub struct WorldConfig {
     pub medicine: Medicine,
     pub lessons: Lessons,
     pub reserve: Reserve,
+    pub ceiling: Ceiling,
 }
 
 /// Механики, которые можно отключить, чтобы проверить их вклад.
@@ -93,6 +95,8 @@ pub struct Switches {
     pub lessons: bool,
     /// Запас денег: пока его нет, бережливый сдерживает желания выше него.
     pub reserve: bool,
+    /// Личный потолок: выше него бот ничего не хочет.
+    pub ceiling: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -570,6 +574,14 @@ pub struct Reserve {
     pub deviation: f64,
 }
 
+/// Личный потолок (от 1 до 12, колоколообразное распределение).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ceiling {
+    pub mean: f64,
+    pub deviation: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError(String);
 
@@ -780,6 +792,8 @@ impl WorldConfig {
         check("reserve.months", reserve.months, 0.0, MAX_DAYS / 30.0)?;
         check("reserve.frugality", reserve.frugality, 0.0, 1.0)?;
         check("reserve.deviation", reserve.deviation, 0.0, 1.0)?;
+        check("ceiling.mean", self.ceiling.mean, LOWEST_CEILING, TOP_LEVEL)?;
+        check("ceiling.deviation", self.ceiling.deviation, 0.0, TOP_LEVEL)?;
         if self.switches.furniture && !self.switches.housing {
             return Err(ConfigError(
                 "switches.furniture: без домов (switches.housing) мебель негде держать".into(),

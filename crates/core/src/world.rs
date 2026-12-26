@@ -72,6 +72,10 @@ pub struct BotView {
     pub home: f64,
     pub furniture: f64,
     pub furniture_quality: f64,
+    /// Личный потолок, уровень жизни сейчас и желаемый уровень на сегодня.
+    pub ceiling: f64,
+    pub level: f64,
+    pub desired_level: f64,
     /// Насколько закрыт запас денег, от 0 до 1, и сколько бот обычно тратит за день на необходимое.
     pub reserve_closed: f64,
     pub essential_spending: f64,
@@ -204,6 +208,9 @@ impl World {
             ambition: bots.ambition[bot],
             envy: bots.envy[bot],
             frugality: bots.frugality[bot],
+            ceiling: bots.ceiling[bot],
+            level: self.level(bot),
+            desired_level: bots.desired_level[bot],
             reserve_closed: self.reserve_closed(bot),
             essential_spending: bots.essential_spending[bot],
             money: self.money(bot),

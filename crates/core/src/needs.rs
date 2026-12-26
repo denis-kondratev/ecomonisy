@@ -36,6 +36,21 @@ impl Need {
 }
 
 impl Need {
+    /// Место в полном списке потребностей. Запас денег, пятый, здесь не хранится: он виден по деньгам.
+    pub fn number(self) -> f64 {
+        match self {
+            Self::Food => 1.0,
+            Self::Clothes => 2.0,
+            Self::Housing => 3.0,
+            Self::Health => 4.0,
+            Self::Connection => 6.0,
+            Self::Comfort => 7.0,
+            Self::Pleasure => 8.0,
+            Self::Development => 9.0,
+            Self::Status => 10.0,
+        }
+    }
+
     /// Выше запаса денег – то, без чего можно прожить.
     pub fn is_above_reserve(self) -> bool {
         !matches!(self, Self::Food | Self::Clothes | Self::Housing | Self::Health)
@@ -267,7 +282,7 @@ impl World {
     }
 
     /// Есть ли в мире товар, который закрывает потребность.
-    fn can_be_satisfied(&self, need: Need) -> bool {
+    pub(crate) fn can_be_satisfied(&self, need: Need) -> bool {
         match need {
             Need::Food | Need::Clothes => true,
             Need::Housing => self.is_available(Good::Housing),

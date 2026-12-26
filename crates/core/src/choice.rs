@@ -515,7 +515,13 @@ mod tests {
             let count = base.iter().filter(|purchase| purchase.0 == good).count();
             assert!(count > 3, "{good:?}: {count}");
         }
-        assert_eq!(scaled(10_000), base);
+        let other = scaled(10_000);
+        assert_eq!(other.len(), base.len());
+        for (a, b) in other.iter().zip(&base) {
+            assert_eq!((a.0, a.1, a.2), (b.0, b.1, b.2));
+            // Чужое время делится до тысячных: последнюю из них решает округление денег.
+            assert!((a.3 - b.3).abs() <= Qty::from(a.0.is_hired()), "{a:?} и {b:?}");
+        }
     }
 
     /// Богач с полным гардеробом простых вещей меняет их на лучшие, а простых больше не берёт. Денег и вещей

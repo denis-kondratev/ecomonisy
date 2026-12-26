@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::budget::Savings;
 use crate::goods::Qty;
+use crate::level::{LOWEST_CEILING, TOP_LEVEL};
 use crate::needs::Need;
 use crate::rng::{Purpose, Rng};
 use crate::search::PriceSearch;
@@ -49,6 +50,11 @@ pub(crate) struct Bots {
     pub essential_spending: Vec<f64>,
     /// Насколько сегодня хочется каждой потребности, от 0 до 1: `desire[потребность][бот]`.
     pub desire: [Vec<f64>; Need::COUNT],
+    /// Личный потолок: до какой по счёту потребности боту всё это нужно.
+    pub ceiling: Vec<f64>,
+    /// Уровень жизни вчера вечером и желаемый уровень на сегодня.
+    pub level: Vec<f64>,
+    pub desired_level: Vec<f64>,
     /// Знакомые каждого бота. Связи взаимные и постоянные.
     pub friends: Vec<Vec<u32>>,
     /// Готов ли бот к телефону. Однажды решившись, он больше не сомневается.
@@ -139,6 +145,9 @@ impl Bots {
             frugality: Vec::with_capacity(count),
             essential_spending: vec![0.0; count],
             desire: std::array::from_fn(|_| vec![1.0; count]),
+            ceiling: Vec::with_capacity(count),
+            level: vec![0.0; count],
+            desired_level: vec![TOP_LEVEL; count],
             friends: acquaint(config),
             phone_ready: vec![false; count],
             phone_known: vec![false; count],
@@ -194,6 +203,8 @@ impl Bots {
             bots.envy.push(Rng::new(seed, 0, bot, Purpose::Envy).uniform());
             let shift = Rng::new(seed, 0, bot, Purpose::Frugality).normal() * config.reserve.deviation;
             bots.frugality.push((config.reserve.frugality + shift).clamp(0.0, 1.0));
+            let shift = Rng::new(seed, 0, bot, Purpose::Ceiling).normal() * config.ceiling.deviation;
+            bots.ceiling.push((config.ceiling.mean + shift).clamp(LOWEST_CEILING, TOP_LEVEL));
             let day = Rng::new(seed, 0, bot, Purpose::CareerDay).below(DAYS_PER_MONTH as usize);
             bots.review_day.push(day as u32);
         }
