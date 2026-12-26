@@ -188,6 +188,32 @@ test("дома на карте, в карточке и в показателях
   expect(() => simulation.botJson(1000)).toThrow("нет бота");
 });
 
+test("уровень, запас и болезни в карточке, на карте и в показателях – одни и те же", () => {
+  const simulation = new Simulation(config);
+  simulation.step(1080);
+  const { life, goods } = readStats(simulation);
+  const bots = Array.from({ length: 1000 }, (_, bot) => readBot(simulation, bot));
+  const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+  for (const key of ["level", "desired", "illness"] as const) {
+    expect(mean(life.map((group) => group[key]))).toBeCloseTo(mean(bots.map((bot) => bot[key])), 6);
+  }
+  // Запас закрыт, когда денег хватает на полгода.
+  const reserve = bots.map(({ reserveMonths }) => Math.min((reserveMonths ?? 6) / 6, 1));
+  expect(mean(life.map((group) => group.reserve))).toBeCloseTo(mean(reserve), 6);
+  expect(bots.every((bot) => bot.desired >= bot.ceiling && bot.level <= 10)).toBe(true);
+  const kinds = VIEWS.levels.read(simulation);
+  expect(Math.max(...kinds)).toBeLessThan(VIEWS.levels.kinds.length);
+  expect(new Set(kinds).size).toBeGreaterThan(2);
+  expect(kinds.filter((kind) => kind === 0).length).toBe(
+    bots.filter((bot) => bot.level < 4).length,
+  );
+  // Врачи и учителя есть, и им платят.
+  expect(goods).toHaveLength(9);
+  expect(goods.slice(7).every(({ workers, price }) => workers > 0 && (price ?? 0) > 0)).toBe(true);
+  const sick = bots.find((bot) => bot.illness > 0) as (typeof bots)[number];
+  expect(new Map(describeBot(sick)).get("Здоровье")).toContain("болеет");
+});
+
 test("без запаса времени проживается ровно один день", () => {
   const simulation = new Simulation(config);
   expect(advance(simulation, 100, 0, () => {})).toBe(1);
@@ -201,6 +227,7 @@ test("группы сводятся за последний год по свое
       money,
       income,
       satisfaction: 0.5,
+      level: 6,
       phoneOwners: 50,
       careerChanges: 1,
     }));
@@ -217,11 +244,14 @@ test("группы сводятся за последний год по свое
     largestHall: 0,
     largestAudience: 0,
     homes: null,
+    life: [],
     goods: [],
     traits: {
       resolve: groups(income, day),
       ambition: groups(2 * income, day),
       envy: groups(0, day),
+      frugality: groups(0, day),
+      ceiling: groups(0, day),
     },
   });
   const months = Array.from({ length: 24 }, (_, i) => month((i + 1) * 30, i < 12 ? 100 : 7));
@@ -231,6 +261,7 @@ test("группы сводятся за последний год по свое
     income: 7,
     money: 720,
     satisfaction: 0.5,
+    level: 6,
     phoneShare: 0.25,
     changesPer100: 12,
   });

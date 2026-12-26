@@ -17,6 +17,14 @@ export function describeBot(bot: Bot): [string, string][] {
     ["Менял дело, раз", whole(bot.careerChanges)],
     ["Денег, монет", price(bot.money)],
     ["Доход, монет в день", price(bot.income)],
+    ["Здоровье", bot.illness > 0 ? `болеет, тяжесть ${percent(bot.illness)}` : "здоров"],
+    [
+      "Запас, на сколько месяцев",
+      bot.reserveMonths === null ? "ещё не тратил" : oneDigit(bot.reserveMonths),
+    ],
+    ["Уровень жизни", oneDigit(bot.level)],
+    ["Личный потолок", oneDigit(bot.ceiling)],
+    ["Хочет, глядя на знакомых", oneDigit(bot.desired)],
     ["Дом, обычных", twoDigits(bot.home)],
     [
       "Мебель",
@@ -25,10 +33,10 @@ export function describeBot(bot: Bot): [string, string][] {
         : `${oneDigit(bot.furniture)} шт., качество ${oneDigit(bot.furnitureQuality)}`,
     ],
     ["Телефон", bot.phone === null ? "нет" : `качество ${oneDigit(bot.phone)}`],
-    ...(Object.keys(TRAITS) as Trait[]).map((name): [string, string] => [
-      TRAITS[name].name,
-      trait(name).toLowerCase(),
-    ]),
+    // Потолок уже показан числом.
+    ...(Object.keys(TRAITS) as Trait[])
+      .filter((name) => name !== "ceiling")
+      .map((name): [string, string] => [TRAITS[name].name, trait(name).toLowerCase()]),
   ];
 }
 

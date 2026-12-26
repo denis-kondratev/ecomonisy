@@ -30,7 +30,19 @@ const HOME_KINDS = [
   { to: Number.POSITIVE_INFINITY, name: "Ещё больше", color: "#f4f1ff" },
 ];
 
-export const VIEWS: Record<"professions" | "phones" | "quality" | "skill" | "homes", View> = {
+/** Верхние границы уровня жизни. */
+const LEVEL_KINDS = [
+  { to: 4, name: "Меньше 4", color: "#5a2a3c", low: true },
+  { to: 6, name: "4–6", color: "#98405a" },
+  { to: 8, name: "6–8", color: "#cf6f7e" },
+  { to: 9, name: "8–9", color: "#eba9a6" },
+  { to: Number.POSITIVE_INFINITY, name: "9–10", color: "#fff0e6" },
+];
+
+export const VIEWS: Record<
+  "professions" | "phones" | "quality" | "skill" | "homes" | "levels",
+  View
+> = {
   professions: {
     about: "Один кубик – один бот. Низкий серый кубик учится новой профессии.",
     kinds: [
@@ -83,5 +95,16 @@ export const VIEWS: Record<"professions" | "phones" | "quality" | "skill" | "hom
     kinds: HOME_KINDS,
     read: (simulation) =>
       Uint8Array.from(simulation.botHomes(), (size) => HOME_KINDS.findIndex(({ to }) => size < to)),
+  },
+  levels: {
+    about:
+      "Один кубик – один бот. Чем светлее кубик, тем больше потребностей у бота закрыто, всего их десять. " +
+      "Не все тёмные кубики бедны: у кого-то низкий личный потолок, и большего ему не нужно. " +
+      "Нажмите на кубик, чтобы это увидеть.",
+    kinds: LEVEL_KINDS,
+    read: (simulation) =>
+      Uint8Array.from(simulation.botLevels(), (level) =>
+        LEVEL_KINDS.findIndex(({ to }) => level < to),
+      ),
   },
 };

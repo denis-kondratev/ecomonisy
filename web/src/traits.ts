@@ -18,6 +18,11 @@ const METRICS: {
     value: (group) => group.satisfaction,
     format: percent,
   },
+  {
+    title: "Уровень жизни сейчас, закрытых потребностей из 10",
+    value: (group) => group.level,
+    format: oneDigit,
+  },
   { title: "Есть телефон сейчас", value: (group) => group.phoneShare, format: percent },
   {
     title: "Смен профессии на 100 ботов с начала",
