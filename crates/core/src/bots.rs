@@ -43,6 +43,12 @@ pub(crate) struct Bots {
     pub ambition: Vec<f64>,
     /// Завистливость от 0 до 1: насколько бот хочет не отстать от знакомых.
     pub envy: Vec<f64>,
+    /// Бережливость от 0 до 1: насколько бот сдерживает желания, пока не накопил запас.
+    pub frugality: Vec<f64>,
+    /// Сколько бот обычно тратит за день на необходимое.
+    pub essential_spending: Vec<f64>,
+    /// Насколько сегодня хочется каждой потребности, от 0 до 1: `desire[потребность][бот]`.
+    pub desire: [Vec<f64>; Need::COUNT],
     /// Знакомые каждого бота. Связи взаимные и постоянные.
     pub friends: Vec<Vec<u32>>,
     /// Готов ли бот к телефону. Однажды решившись, он больше не сомневается.
@@ -130,6 +136,9 @@ impl Bots {
             resolve: Vec::with_capacity(count),
             ambition: Vec::with_capacity(count),
             envy: Vec::with_capacity(count),
+            frugality: Vec::with_capacity(count),
+            essential_spending: vec![0.0; count],
+            desire: std::array::from_fn(|_| vec![1.0; count]),
             friends: acquaint(config),
             phone_ready: vec![false; count],
             phone_known: vec![false; count],
@@ -183,6 +192,8 @@ impl Bots {
             let shift = Rng::new(seed, 0, bot, Purpose::Ambition).normal() * config.ambition.deviation;
             bots.ambition.push((config.ambition.mean + shift).clamp(0.0, 1.0));
             bots.envy.push(Rng::new(seed, 0, bot, Purpose::Envy).uniform());
+            let shift = Rng::new(seed, 0, bot, Purpose::Frugality).normal() * config.reserve.deviation;
+            bots.frugality.push((config.reserve.frugality + shift).clamp(0.0, 1.0));
             let day = Rng::new(seed, 0, bot, Purpose::CareerDay).below(DAYS_PER_MONTH as usize);
             bots.review_day.push(day as u32);
         }

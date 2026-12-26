@@ -490,10 +490,16 @@ mod tests {
             }
             let prices = world.bots.price.iter_mut().flatten().chain(&mut world.market_price);
             prices.for_each(|price| *price *= factor as f64);
-            world.bots.income.iter_mut().for_each(|income| *income *= factor as f64);
+            world
+                .bots
+                .income
+                .iter_mut()
+                .chain(&mut world.bots.essential_spending)
+                .for_each(|income| *income *= factor as f64);
             world.day += 1;
             // Время строителей и места в залах к утру новые.
             world.goods.start_day();
+            world.review_desires();
             world.fall_ill();
             world.produce().unwrap();
             world.trade().unwrap();

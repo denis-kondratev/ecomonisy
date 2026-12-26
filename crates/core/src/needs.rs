@@ -35,6 +35,13 @@ impl Need {
     ];
 }
 
+impl Need {
+    /// Выше запаса денег – то, без чего можно прожить.
+    pub fn is_above_reserve(self) -> bool {
+        !matches!(self, Self::Food | Self::Clothes | Self::Housing | Self::Health)
+    }
+}
+
 /// Прирост удовлетворённости по каждой потребности. Одна вещь может закрывать несколько.
 pub(crate) type Effects = [f64; Need::COUNT];
 
@@ -272,9 +279,9 @@ impl World {
         }
     }
 
-    /// Вес потребности для этого бота.
-    pub(crate) fn taste(&self, need: Need, _bot: usize) -> f64 {
-        self.config.needs.preference(need)
+    /// Вес потребности для этого бота сегодня.
+    pub(crate) fn taste(&self, need: Need, bot: usize) -> f64 {
+        self.config.needs.preference(need) * self.bots.desire[need as usize][bot]
     }
 
     /// Насколько потребность важна боту сейчас. Незакрытые нижние потребности ослабляют верхние,

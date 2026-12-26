@@ -34,6 +34,7 @@ pub struct WorldConfig {
     pub furniture: Furniture,
     pub medicine: Medicine,
     pub lessons: Lessons,
+    pub reserve: Reserve,
 }
 
 /// Механики, которые можно отключить, чтобы проверить их вклад.
@@ -90,6 +91,8 @@ pub struct Switches {
     pub medicine: bool,
     /// Уроки и профессия учителя. Без опыта (`skill`) учить нечему.
     pub lessons: bool,
+    /// Запас денег: пока его нет, бережливый сдерживает желания выше него.
+    pub reserve: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -556,6 +559,17 @@ pub struct Lessons {
     pub worth: f64,
 }
 
+/// Запас денег и бережливость (от 0 до 1, колоколообразное распределение).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reserve {
+    /// На сколько месяцев обычных трат на необходимое должно хватать денег.
+    pub months: f64,
+    /// Средняя бережливость и её разброс.
+    pub frugality: f64,
+    pub deviation: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError(String);
 
@@ -762,6 +776,10 @@ impl WorldConfig {
         check("lessons.work_days", lessons.work_days, 0.0, skill.learning_days)?;
         check("lessons.payback_days", lessons.payback_days, 0.0, MAX_DAYS)?;
         check("lessons.worth", lessons.worth, 0.0, 1000.0)?;
+        let reserve = &self.reserve;
+        check("reserve.months", reserve.months, 0.0, MAX_DAYS / 30.0)?;
+        check("reserve.frugality", reserve.frugality, 0.0, 1.0)?;
+        check("reserve.deviation", reserve.deviation, 0.0, 1.0)?;
         if self.switches.furniture && !self.switches.housing {
             return Err(ConfigError(
                 "switches.furniture: без домов (switches.housing) мебель негде держать".into(),

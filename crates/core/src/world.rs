@@ -47,6 +47,7 @@ pub struct BotView {
     pub resolve: f64,
     pub ambition: f64,
     pub envy: f64,
+    pub frugality: f64,
     pub money: Money,
     pub income_today: f64,
     /// Средний дневной доход за последнее время, по которому бот судит о своём деле.
@@ -71,6 +72,9 @@ pub struct BotView {
     pub home: f64,
     pub furniture: f64,
     pub furniture_quality: f64,
+    /// Насколько закрыт запас денег, от 0 до 1, и сколько бот обычно тратит за день на необходимое.
+    pub reserve_closed: f64,
+    pub essential_spending: f64,
     /// Тяжесть болезни от 0 до 1. Сколько её сегодня снял врач и сколько прошло само.
     pub illness: f64,
     pub cured_today: f64,
@@ -125,6 +129,7 @@ impl World {
         self.known_labor.clear();
         self.known_labor.resize(self.bots.len(), Cell::new((1.0, 1.0)));
         self.start_month_if_needed();
+        self.review_desires();
         self.fall_ill();
         self.produce()?;
         self.own_uses.clear();
@@ -135,6 +140,7 @@ impl World {
         self.finish_hired_work()?;
         self.consume()?;
         self.recover()?;
+        self.note_essential_spending();
         self.update_incomes();
         let earnings = self.earnings();
         self.update_prices(&earnings)?;
@@ -197,6 +203,9 @@ impl World {
             resolve: bots.resolve[bot],
             ambition: bots.ambition[bot],
             envy: bots.envy[bot],
+            frugality: bots.frugality[bot],
+            reserve_closed: self.reserve_closed(bot),
+            essential_spending: bots.essential_spending[bot],
             money: self.money(bot),
             income_today: bots.income_today[bot],
             income: bots.income[bot],

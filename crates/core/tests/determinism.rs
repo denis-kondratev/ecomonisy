@@ -124,6 +124,7 @@ fn stage_two_d_one() -> WorldConfig {
     let mut config = default_world().config().clone();
     let switches = &mut config.switches;
     (switches.furniture_plenty, switches.medicine, switches.lessons) = (false, false, false);
+    switches.reserve = false;
     config
 }
 

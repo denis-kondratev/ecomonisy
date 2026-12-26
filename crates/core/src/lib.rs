@@ -19,6 +19,7 @@ mod needs;
 mod phones;
 mod pricing;
 mod production;
+mod reserve;
 pub mod rng;
 mod search;
 mod social;
