@@ -124,9 +124,12 @@ impl World {
     pub(crate) fn choose(&self, good: Good, shopper: &Shopper, fair: &mut Fair) -> Option<Choice> {
         let bot = shopper.bot;
         let surplus = |quality: f64, price: f64| {
-            let suits = price <= shopper.limit && self.is_better(good, shopper, quality);
+            // Считать пользу дорого, а большинство предложений отпадает и без этого.
+            if price > shopper.limit || !self.is_better(good, shopper, quality) {
+                return None;
+            }
             let surplus = self.worth(good, shopper, quality) - price;
-            (suits && surplus > 0.0).then_some(surplus)
+            (surplus > 0.0).then_some(surplus)
         };
         let offers = fair.offers_mut(good);
         let mut ranked: Vec<(usize, f64)> = offers
