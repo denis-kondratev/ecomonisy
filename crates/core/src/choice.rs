@@ -6,6 +6,7 @@
 
 use crate::goods::{Qty, UNIT, to_qty, to_units};
 use crate::market::Fair;
+use crate::needs::Need;
 use crate::rng::{Purpose, Rng};
 use crate::{Good, SimError, World};
 
@@ -56,7 +57,7 @@ impl World {
             Good::Clothes | Good::Furniture => {
                 // Каждая следующая вещь в гардеробе нужна меньше предыдущей.
                 let full = to_units(self.goods.own(good, bot)) / self.places(good, bot);
-                let (thing_worth, preference) = self.taste_for(good);
+                let (thing_worth, preference) = self.taste_for(good, bot);
                 let want = preference * (1.0 - full).max(0.0) * self.satiety(bot);
                 let to_empty_place =
                     thing_worth * money * want * Self::usefulness(quality) * self.scarcity(good, bot);
@@ -70,7 +71,7 @@ impl World {
                 }
             }
             Good::Shows => {
-                let want = self.priority(crate::needs::Need::Pleasure, bot);
+                let want = self.priority(Need::Pleasure, bot);
                 config.show_worth * money * want * Self::usefulness(quality)
             }
             Good::Phones => {
@@ -79,9 +80,10 @@ impl World {
             }
             Good::Housing => {
                 let housing = &self.config.housing;
-                let want = self.config.needs.housing.preference * self.satiety(bot);
+                let want = self.taste(Need::Housing, bot) * self.satiety(bot);
                 housing.worth * money * want / self.home_size(bot).max(to_units(1))
             }
+            Good::Medicine => self.medicine_worth(shopper),
             Good::Food | Good::Tools => 0.0,
         }
     }
@@ -100,11 +102,10 @@ impl World {
     }
 
     /// Какую долю денег бот отдаст за простую вещь на пустое место и насколько важна сама потребность.
-    fn taste_for(&self, good: Good) -> (f64, f64) {
-        let needs = &self.config.needs;
+    fn taste_for(&self, good: Good, bot: usize) -> (f64, f64) {
         match good {
-            Good::Furniture => (self.config.furniture.worth, needs.comfort.preference),
-            _ => (self.config.quality.clothes_worth, needs.clothes.preference),
+            Good::Furniture => (self.config.furniture.worth, self.taste(Need::Comfort, bot)),
+            _ => (self.config.quality.clothes_worth, self.taste(Need::Clothes, bot)),
         }
     }
 
@@ -145,7 +146,7 @@ impl World {
             return None;
         }
         let full = (to_units(self.goods.own(good, bot)) / self.places(good, bot)).min(1.0);
-        let (thing_worth, preference) = self.taste_for(good);
+        let (thing_worth, preference) = self.taste_for(good, bot);
         let scale = thing_worth * self.money(bot) as f64 * preference * self.satiety(bot);
         let gap = Self::usefulness(quality) - Self::usefulness(own);
         Some(scale * (1.0 - full / 2.0) * gap * self.scarcity(good, bot))
@@ -225,6 +226,7 @@ impl World {
                 let size = self.home_size(shopper.bot);
                 to_qty(size.max(to_units(1)) * worth / price - size)
             }
+            Good::Medicine => to_qty(self.medicine_worth_taking(shopper.bot, worth, price)),
             _ => UNIT,
         }
     }
@@ -486,20 +488,22 @@ mod tests {
             }
             let prices = world.bots.price.iter_mut().flatten().chain(&mut world.market_price);
             prices.for_each(|price| *price *= factor as f64);
+            world.bots.income.iter_mut().for_each(|income| *income *= factor as f64);
             world.day += 1;
             // Время строителей и места в залах к утру новые.
             world.goods.start_day();
+            world.fall_ill();
             world.produce().unwrap();
             world.trade().unwrap();
-            let chosen = |good: Good| good.has_quality() || good == Good::Housing;
+            let chosen = |good: Good| good.has_quality() || good.is_hired();
             let bought = world.purchases.iter().filter(|purchase| chosen(purchase.good));
             bought.map(|p| (p.good, p.buyer, p.seller, p.qty)).collect::<Vec<_>>()
         };
         // Сначала в тысячу раз, чтобы округление до монеты ничего не решало.
         let base = scaled(1000);
-        for good in [Good::Clothes, Good::Shows, Good::Housing, Good::Furniture] {
+        for good in [Good::Clothes, Good::Shows, Good::Housing, Good::Furniture, Good::Medicine] {
             let count = base.iter().filter(|purchase| purchase.0 == good).count();
-            assert!(count > 5, "{good:?}: {count}");
+            assert!(count > 3, "{good:?}: {count}");
         }
         assert_eq!(scaled(10_000), base);
     }

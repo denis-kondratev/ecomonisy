@@ -13,6 +13,7 @@ mod home;
 pub mod ledger;
 mod market;
 pub mod math;
+mod medicine;
 mod needs;
 mod phones;
 mod pricing;

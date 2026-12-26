@@ -16,10 +16,10 @@ impl World {
         self.config.furniture.places * self.home_size(bot) / self.config.housing.usual_size
     }
 
-    /// Польза единицы работы в доме или предмета мебели, в тех же мерках, что у одежды. Во сколько бот их ценит,
+    /// Польза работы в доме, предмета мебели или дня врача, в тех же мерках, что у одежды. Во сколько бот их ценит,
     /// правила говорят прямо, поэтому мерка одна: сколько пользы приносит простая вещь в пустой гардероб на каждую
     /// долю денег, которую бот за неё отдаст.
-    pub(crate) fn home_benefit(&self, good: Good, bot: usize, quality: f64) -> f64 {
+    pub(crate) fn money_benefit(&self, good: Good, bot: usize, quality: f64) -> f64 {
         let consumption = &self.config.consumption;
         let share_of_money =
             self.worth(good, &Shopper::plain(bot), quality) / (self.money(bot) as f64).max(1.0);
@@ -186,7 +186,7 @@ mod tests {
             let taken = (made as f64 * sold) as Qty;
             world.goods.hand_over(Good::Housing, MASTER, BUYER, taken).unwrap();
             (world.bots.made_today[MASTER], world.bots.taken_today[MASTER]) = (made, taken);
-            world.finish_building().unwrap();
+            world.finish_hired_work().unwrap();
             world.close_services().unwrap();
             world.goods.verify().unwrap();
             let lost = world.goods.flows(Good::Housing).lost;

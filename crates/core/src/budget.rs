@@ -76,8 +76,8 @@ impl World {
             if !self.is_available(good) {
                 return Wish::plain(good, 0, self.market_price[good as usize], 0.0, 0.0);
             }
-            if good == Good::Housing {
-                return self.home_wish(bot, fair);
+            if good.is_hired() {
+                return self.hiring_wish(good, bot, fair);
             }
             if self.may_renew(good, bot) {
                 // Сколько из старых вещей стоит сменить, решится у прилавка.
@@ -143,17 +143,22 @@ impl World {
             && !self.may_find(good, &self.shopper(good, bot, usual, pace), fair)
     }
 
-    /// Построить или починить дом. Голодному не до него.
-    fn home_wish(&self, bot: usize, fair: &mut Fair) -> Wish {
-        let good = Good::Housing;
+    /// Нанять мастера на часть дня: построить дом или вылечиться. Голодному не до того.
+    fn hiring_wish(&self, good: Good, bot: usize, fair: &mut Fair) -> Wish {
         let market_price = self.market_price[good as usize];
+        let nothing = Wish::plain(good, 0, market_price, 0.0, 0.0);
         fair.offers_mut(good).clear();
-        if self.is_hungry(bot) || !self.may_find(good, &Shopper::plain(bot), fair) {
-            return Wish::plain(good, 0, market_price, 0.0, 0.0);
-        }
-        let mut rng = self.rng(bot, Purpose::HousingOffers);
-        let price = self.find_offers(good, bot, fair, &mut rng);
         let shopper = Shopper::plain(bot);
+        let is_needed = good != Good::Medicine || self.bots.illness[bot] > 0.0;
+        if !is_needed || self.is_hungry(bot) || !self.may_find(good, &shopper, fair) {
+            return nothing;
+        }
+        let purpose = match good {
+            Good::Medicine => Purpose::MedicineOffers,
+            _ => Purpose::HousingOffers,
+        };
+        let mut rng = self.rng(bot, purpose);
+        let price = self.find_offers(good, bot, fair, &mut rng);
         let qty = self.worth_taking(good, &shopper, 1.0, price);
         let value = if qty > 0 { self.benefit(good, bot) / price } else { 0.0 };
         Wish { shopper: Some(shopper), ..Wish::plain(good, qty, price, value, market_price) }

@@ -33,6 +33,8 @@ pub enum Purpose {
     Fans = 22,
     HousingOffers = 23,
     FurnitureOffers = 24,
+    Illness = 25,
+    MedicineOffers = 26,
 }
 
 #[derive(Clone, Debug)]

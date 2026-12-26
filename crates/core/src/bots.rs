@@ -90,6 +90,10 @@ pub(crate) struct Bots {
     /// Износ дома и мебели, который меньше тысячной доли единицы и ещё не списан.
     pub home_rest: Vec<f64>,
     pub furniture_rest: Vec<f64>,
+    /// Тяжесть болезни от 0 до 1. Сколько её сегодня снял врач и сколько прошло само.
+    pub illness: Vec<f64>,
+    pub cured_today: Vec<f64>,
+    pub rested_today: Vec<f64>,
     /// Проба качества или частоты выступлений.
     pub work_trial: Vec<WorkTrial>,
     /// Копилка на вещь для себя.
@@ -108,6 +112,7 @@ impl Bots {
             satisfaction: Need::ALL.map(|need| {
                 let start = match need {
                     Need::Housing => config.initial_goods.housing / config.housing.usual_size,
+                    Need::Health => 1.0,
                     _ => config.needs.initial,
                 };
                 vec![start.min(1.0); count]
@@ -150,6 +155,9 @@ impl Bots {
             afterglow: vec![0.0; count],
             home_rest: vec![0.0; count],
             furniture_rest: vec![0.0; count],
+            illness: vec![0.0; count],
+            cured_today: vec![0.0; count],
+            rested_today: vec![0.0; count],
             work_trial: vec![WorkTrial::default(); count],
             need_savings: vec![Savings::default(); count],
             tool_savings: vec![Savings::default(); count],

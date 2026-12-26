@@ -98,6 +98,7 @@ fn with_old_money(mut config: WorldConfig) -> WorldConfig {
         &mut goods.phones,
         &mut goods.housing,
         &mut goods.furniture,
+        &mut goods.medicine,
     ] {
         good.initial_price /= 1000.0;
     }
@@ -120,7 +121,7 @@ fn stage_two_d_one_world_is_unchanged() {
 /// Настройки этапа 2д.1.
 fn stage_two_d_one() -> WorldConfig {
     let mut config = default_world().config().clone();
-    config.switches.furniture_plenty = false;
+    (config.switches.furniture_plenty, config.switches.medicine) = (false, false);
     config
 }
 

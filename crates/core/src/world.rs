@@ -71,6 +71,10 @@ pub struct BotView {
     pub home: f64,
     pub furniture: f64,
     pub furniture_quality: f64,
+    /// Тяжесть болезни от 0 до 1. Сколько её сегодня снял врач и сколько прошло само.
+    pub illness: f64,
+    pub cured_today: f64,
+    pub rested_today: f64,
 }
 
 impl World {
@@ -121,14 +125,16 @@ impl World {
         self.known_labor.clear();
         self.known_labor.resize(self.bots.len(), Cell::new((1.0, 1.0)));
         self.start_month_if_needed();
+        self.fall_ill();
         self.produce()?;
         self.own_uses.clear();
         self.take_own_food()?;
         self.spread_news();
         self.consider_phones();
         self.trade()?;
-        self.finish_building()?;
+        self.finish_hired_work()?;
         self.consume()?;
+        self.recover()?;
         self.update_incomes();
         let earnings = self.earnings();
         self.update_prices(&earnings)?;
@@ -210,6 +216,9 @@ impl World {
             home: self.home_size(bot),
             furniture: to_units(furniture),
             furniture_quality: if furniture > 0 { self.goods.own_quality(Good::Furniture, bot) } else { 0.0 },
+            illness: bots.illness[bot],
+            cured_today: bots.cured_today[bot],
+            rested_today: bots.rested_today[bot],
         }
     }
 
@@ -234,6 +243,7 @@ impl World {
             Good::Phones => self.config.switches.phones && self.day >= self.config.phones.available_from,
             Good::Housing => self.config.switches.housing,
             Good::Furniture => self.config.switches.housing && self.config.switches.furniture,
+            Good::Medicine => self.config.switches.medicine,
         }
     }
 
