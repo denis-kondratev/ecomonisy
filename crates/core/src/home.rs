@@ -210,6 +210,49 @@ mod tests {
         assert_eq!([360, 720, 1080].map(furnished), [10 * UNIT, 20 * UNIT, 30 * UNIT]);
     }
 
+    /// Сверх обычного дома следующая вещь нужна меньше: огромный дом перестают заставлять. В обычном доме правило
+    /// ничего не меняет.
+    #[test]
+    fn furniture_beyond_a_usual_house_is_wanted_less_and_less() {
+        let money = 100_000_000;
+        let bought = |rule: bool, home: i64| {
+            let mut world = yard(Good::Furniture, money, home);
+            world.config.switches.furniture_plenty = rule;
+            world.config.market.daily_share = 1.0;
+            visit(&mut world, Good::Furniture) / UNIT
+        };
+        assert_eq!(bought(true, 360), bought(false, 360));
+        let places = 10_000.0;
+        // Первая вещь в пустом доме стоит для бота 16% денег, без насыщения он занял бы почти все места.
+        let empty = 0.16 * money as f64;
+        assert_eq!(bought(false, 360_000), (places * (1.0 - PRICE / empty)).ceil() as i64);
+        let expected = 10.0 * empty / (PRICE + empty * 10.0 / places);
+        assert_eq!(bought(true, 360_000), expected.ceil() as i64);
+    }
+
+    /// Замена старого на лучшее в большом доме стоит меньше во столько же раз.
+    #[test]
+    fn renewal_beyond_a_usual_house_is_wanted_less() {
+        let renewed = |rule: bool, home: i64| {
+            let mut world = yard(Good::Furniture, 1_000_000, home);
+            world.config.switches.furniture_plenty = rule;
+            world.config.market.daily_share = 1.0;
+            let places = world.furniture_places(BUYER) as i64 * UNIT;
+            give(&mut world, Good::Furniture, places);
+            let stock = world.goods.shop(Good::Furniture, MASTER);
+            world.goods.lose(Good::Furniture, MASTER, stock).unwrap();
+            world.goods.produce_quality(Good::Furniture, MASTER, 1000 * UNIT, 4.0).unwrap();
+            world.bots.price[Good::Furniture as usize][MASTER] = 20_000.0;
+            visit(&mut world, Good::Furniture);
+            assert_eq!(world.goods.own(Good::Furniture, BUYER), places);
+            world.goods.flows(Good::Furniture).discarded
+        };
+        assert!(renewed(true, 360) > 0);
+        assert_eq!(renewed(true, 360), renewed(false, 360));
+        assert!(renewed(false, 3600) > 0, "без правила простор ничего не меняет");
+        assert_eq!(renewed(true, 3600), 0, "вещей вдесятеро больше обычного, менять незачем");
+    }
+
     /// Дом обветшал: лишняя мебель остаётся, но новую, даже намного лучше, не покупают.
     #[test]
     fn crowded_house_keeps_furniture_but_takes_no_more() {

@@ -58,7 +58,8 @@ impl World {
                 let full = to_units(self.goods.own(good, bot)) / self.places(good, bot);
                 let (thing_worth, preference) = self.taste_for(good);
                 let want = preference * (1.0 - full).max(0.0) * self.satiety(bot);
-                let to_empty_place = thing_worth * money * want * Self::usefulness(quality);
+                let to_empty_place =
+                    thing_worth * money * want * Self::usefulness(quality) * self.scarcity(good, bot);
                 match self.improvement_worth(good, bot, quality) {
                     // Место займёт вещь не хуже прежних, а сверх того весь гардероб станет лучше.
                     Some(better) => {
@@ -107,6 +108,32 @@ impl World {
         }
     }
 
+    /// Во сколько раз следующая вещь нужна меньше, если их уже больше, чем мест в обычном доме (`furniture_plenty`).
+    /// Та же мерка, что у дома: вдвое больше вещей – вдвое меньше нужна прибавка.
+    fn scarcity(&self, good: Good, bot: usize) -> f64 {
+        self.scarcity_at(good, to_units(self.goods.own(good, bot)))
+    }
+
+    /// То же, если бы вещей было `count`.
+    fn scarcity_at(&self, good: Good, count: f64) -> f64 {
+        let enough = self.config.furniture.places;
+        if good != Good::Furniture || !self.config.switches.furniture_plenty || count <= enough {
+            return 1.0;
+        }
+        enough / count
+    }
+
+    /// Сколько всего вещей стоит держать по такой цене. Без насыщения следующая, `n`-я, стоила бы для бота
+    /// `empty * (1 - n / places) + better`, а сверх обычного дома это ещё умножается на `enough / n`.
+    fn worthwhile_count(&self, places: f64, empty: f64, better: f64, price: f64) -> f64 {
+        let enough = self.config.furniture.places;
+        let plain = places * (1.0 - (price - better) / empty);
+        if plain <= enough {
+            return plain;
+        }
+        (enough * (empty + better) / (price + empty * enough / places)).max(enough)
+    }
+
     /// Сколько стоит для бота замена одной вещи гардероба или мебели на лучшую. `None` – она не лучше
     /// или правило выключено.
     ///
@@ -120,7 +147,8 @@ impl World {
         let full = (to_units(self.goods.own(good, bot)) / self.places(good, bot)).min(1.0);
         let (thing_worth, preference) = self.taste_for(good);
         let scale = thing_worth * self.money(bot) as f64 * preference * self.satiety(bot);
-        Some(scale * (1.0 - full / 2.0) * (Self::usefulness(quality) - Self::usefulness(own)))
+        let gap = Self::usefulness(quality) - Self::usefulness(own);
+        Some(scale * (1.0 - full / 2.0) * gap * self.scarcity(good, bot))
     }
 
     /// Сколько вещей гардероба стоит сменить на такие: пока разница с оставшимися заметна и стоит своей цены.
@@ -178,6 +206,9 @@ impl World {
         match good {
             Good::Clothes | Good::Furniture => {
                 let left = self.room_for(good, shopper.bot);
+                if good == Good::Furniture && self.config.switches.furniture_plenty {
+                    return self.furniture_worth_taking(shopper.bot, quality, price, worth, left);
+                }
                 match self.improvement_worth(good, shopper.bot, quality) {
                     // Лучшей вещью стоит занять все пустые места, а потом менять и старые.
                     Some(better) if better >= price => {
@@ -196,6 +227,26 @@ impl World {
             }
             _ => UNIT,
         }
+    }
+
+    /// Мебель, которой может стать много: каждая следующая сверх обычного дома нужна меньше прошлой.
+    fn furniture_worth_taking(&self, bot: usize, quality: f64, price: f64, worth: f64, left: f64) -> Qty {
+        let good = Good::Furniture;
+        let (own, places) = (to_units(self.goods.own(good, bot)), self.places(good, bot));
+        let scarcity = self.scarcity(good, bot);
+        let better = self.improvement_worth(good, bot, quality).unwrap_or(0.0) / scarcity;
+        if left > 0.0 {
+            // Ценность первой вещи в пустом доме: из неё выводится ценность любой следующей.
+            let empty = (worth / scarcity - better) * places / left;
+            let more = self.worthwhile_count(places, empty, better, price) - own;
+            if more < left {
+                return more.max(0.0).ceil() as Qty * UNIT;
+            }
+        }
+        // Дом будет полон. Старое меняют, только если это стоит своей цены и при полном доме.
+        let when_full = self.scarcity_at(good, places.max(own)) / scarcity;
+        let renewed = self.worth_renewing(good, bot, quality, price / when_full);
+        (left + renewed) as Qty * UNIT
     }
 
     /// Кто копит на хорошую вещь, не разменивается на заметно худшую. Целый телефон и вещь из полного гардероба
