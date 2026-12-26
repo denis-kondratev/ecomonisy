@@ -10,7 +10,10 @@ interface View {
   read: (simulation: Simulation) => Uint8Array;
 }
 
-export const VIEWS: Record<"professions" | "phones", View> = {
+/** Чем светлее, тем опытнее. */
+const SKILL_COLORS = ["#343b46", "#2f5d7c", "#2f8fae", "#62c3cf", "#d3f5ee"];
+
+export const VIEWS: Record<"professions" | "phones" | "skill", View> = {
   professions: {
     about: "Один кубик – один бот. Низкий серый кубик учится новой профессии.",
     kinds: [
@@ -33,5 +36,17 @@ export const VIEWS: Record<"professions" | "phones", View> = {
       { name: "С телефоном", color: GOODS[PHONES].color },
     ],
     read: (simulation) => simulation.botPhones(),
+  },
+  skill: {
+    about:
+      "Один кубик – один бот. Чем светлее кубик, тем опытнее бот в своём нынешнем деле и тем больше " +
+      "успевает за день. Сменив профессию, бот снова начинает почти с нуля.",
+    kinds: SKILL_COLORS.map((color, i) => ({ name: `Опыт ${i * 20}–${(i + 1) * 20}%`, color })),
+    read: (simulation) =>
+      simulation
+        .botSkills()
+        .map((skill) =>
+          Math.min(Math.floor((skill * SKILL_COLORS.length) / 100), SKILL_COLORS.length - 1),
+        ),
   },
 };

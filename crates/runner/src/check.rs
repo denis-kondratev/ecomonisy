@@ -1,9 +1,11 @@
-//! Критерии готовности: 1–7 из `docs/plans/stage-1.md`, 8–10 из `docs/plans/stage-2a.md`. Пороги меняются только вместе с планом.
+//! Критерии готовности: 1–7 из `docs/plans/stage-1.md`, 8–10 из `docs/plans/stage-2a.md`,
+//! 11–13 из `docs/plans/stage-2b.md`. Пороги меняются только вместе с планом.
 
 use std::time::Duration;
 
 use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats};
 
+use crate::growth::{base_prices, output_value};
 use crate::trend::{Leaders, Spread, Trend};
 use crate::{Run, WARMUP_DAYS};
 
@@ -18,12 +20,18 @@ const MAX_HUNGRY_SHARE: f64 = 0.05;
 const MAX_DURATION: Duration = Duration::from_secs(5);
 const MIN_DRIFT: f64 = 0.70;
 const MAX_DRIFT: f64 = 1.40;
+/// В монете 100 минимальных единиц.
+const COIN: f64 = 100.0;
+const LARGE_HALL: f64 = 500.0;
+const MIN_LARGE_HALL_WORLDS: f64 = 0.5;
 
 pub struct Criterion {
     name: &'static str,
     threshold: String,
     measured: String,
     pub passed: bool,
+    /// Только показываем: на итог и код выхода не влияет.
+    pub for_reference: bool,
 }
 
 /// Каждый критерий должен выполняться на каждом seed, поэтому показываем худшее значение.
@@ -63,12 +71,14 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
                 None => format!("0 из {} прогонов", results.len()),
             },
             passed: failures == 0,
+            for_reference: false,
         },
         Criterion {
             name: "Торговля не замирает: продажи за месяц к среднему за базовый год",
             threshold: format!("≥ {MIN_SALES_RATIO:.2}"),
             measured: describe(&sales, |value| format!("{value:.2}")),
             passed: holds(&sales, |value| value >= MIN_SALES_RATIO),
+            for_reference: false,
         },
         Criterion {
             name: "Цены устойчивы: цена за месяц к средней за базовый год",
@@ -80,12 +90,14 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
             ),
             passed: holds(&low, |value| value >= MIN_PRICE_RATIO)
                 && holds(&high, |value| value <= MAX_PRICE_RATIO),
+            for_reference: false,
         },
         Criterion {
             name: "Профессии не пустуют: дней подряд без работников",
             threshold: format!("≤ {MAX_EMPTY_DAYS}"),
             measured: describe(&empty, |value| format!("{value}")),
             passed: holds(&empty, |value| value <= f64::from(MAX_EMPTY_DAYS)),
+            for_reference: false,
         },
         Criterion {
             name: "Голодных в среднем",
@@ -95,12 +107,14 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
                 None => NO_DATA.into(),
             },
             passed: hungry.is_some_and(|(share, _)| share <= MAX_HUNGRY_SHARE),
+            for_reference: false,
         },
         Criterion {
             name: "Скорость одного прогона",
             threshold: format!("< {} с", MAX_DURATION.as_secs()),
             measured: format!("{:.2} с", single_run.as_secs_f64()),
             passed: single_run < MAX_DURATION,
+            for_reference: false,
         },
         Criterion {
             name: "Цены не дрейфуют: средняя за последний год к средней за базовый год",
@@ -112,6 +126,7 @@ pub fn evaluate(results: &[Result<Run, String>], single_run: Duration) -> Vec<Cr
                 "не измерить, нужно хотя бы 3 года".into()
             },
             passed: holds(&falling, |value| value >= MIN_DRIFT) && holds(&rising, |value| value <= MAX_DRIFT),
+            for_reference: false,
         },
     ];
     if failures > 0 {
@@ -150,19 +165,92 @@ pub fn evaluate_trend(results: &[Result<Run, String>], calm: &[Result<Trend, Str
             threshold: threshold(),
             measured: format!("амбициозность {}, решимость {}", show(ambition, 3), show(resolve, 3)),
             passed: is_positive(ambition) && is_positive(resolve),
+            for_reference: false,
         },
         Criterion {
             name: "Зависть работает: доля владельцев среди самых завистливых, с завистью минус без неё",
             threshold: threshold(),
             measured: show(owners, 3),
             passed: is_positive(owners),
+            for_reference: false,
         },
         Criterion {
             name: "Мода идёт от знакомых: соседство покупателей, с завистью минус без неё",
             threshold: threshold(),
             measured: show(near, 3),
             passed: is_positive(near),
+            for_reference: true,
         },
+    ]
+}
+
+/// Критерии развития. `plain` – те же миры без опыта, машин и охвата.
+pub fn evaluate_growth(results: &[Result<Run, String>], plain: &[Result<Run, String>]) -> Vec<Criterion> {
+    let gaps = results.iter().map(|run| Some(run.as_ref().ok()?.skill_gap? / COIN));
+    let gap = Interval::of(gaps.collect());
+    let extra = Interval::of(output_gains(results, plain));
+    let halls: Option<Vec<f64>> = results.iter().map(|run| Some(last_hall(run.as_ref().ok()?))).collect();
+    let halls = halls.filter(|halls| !halls.is_empty());
+    let large = |halls: &[f64]| halls.iter().filter(|&&seats| seats >= LARGE_HALL).count();
+    vec![
+        Criterion {
+            name: "Опыт окупается: доход опытной трети минус неопытной в одной профессии, монет в день",
+            threshold: "интервал выше нуля".into(),
+            measured: show(gap, 2),
+            passed: is_positive(gap),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Развитие повышает выпуск: в последний год в ценах базового, к миру без развития, на долю",
+            threshold: "интервал выше нуля".into(),
+            measured: show(extra, 3),
+            passed: is_positive(extra),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Большой зал возможен: миров, где в последний день есть зал от 500 мест",
+            threshold: format!("≥ {:.0}%", MIN_LARGE_HALL_WORLDS * 100.0),
+            measured: halls.as_ref().map_or(NO_DATA.into(), |halls| {
+                let largest = halls.iter().copied().fold(0.0, f64::max);
+                format!("{} из {}, самый большой {largest:.0}", large(halls), halls.len())
+            }),
+            passed: halls
+                .is_some_and(|halls| large(&halls) as f64 >= MIN_LARGE_HALL_WORLDS * halls.len() as f64),
+            for_reference: false,
+        },
+    ]
+}
+
+/// На какую долю больше сделано за последний год, чем в том же мире без развития. Цены у обоих миров одни.
+fn output_gains(results: &[Result<Run, String>], plain: &[Result<Run, String>]) -> Option<Vec<f64>> {
+    let pairs = results.iter().zip(plain);
+    pairs
+        .map(|(run, plain)| {
+            let (run, plain) = (run.as_ref().ok()?, plain.as_ref().ok()?);
+            let prices = base_prices(&plain.history, &plain.warmup);
+            let usual = output_value(&plain.history, &prices);
+            (usual > 0.0).then(|| output_value(&run.history, &prices) / usual - 1.0)
+        })
+        .collect()
+}
+
+fn last_hall(run: &Run) -> f64 {
+    run.history.last().map_or(0.0, |stats| stats.largest_hall)
+}
+
+/// Зал – это места, а не зрители: рядом показываем, сколько людей приходит на самом деле.
+pub fn growth_details(results: &[Result<Run, String>], plain: &[Result<Run, String>]) -> Vec<String> {
+    let last = |runs: &[Result<Run, String>], value: fn(&Stats) -> f64| {
+        let values = runs.iter().map(|run| Some(value(run.as_ref().ok()?.history.last()?)));
+        show(Interval::of(values.collect()), 0)
+    };
+    vec![
+        format!("мест в самом большом зале в последний день: {}", last(results, |stats| stats.largest_hall)),
+        format!("то же без развития: {}", last(plain, |stats| stats.largest_hall)),
+        format!(
+            "зрителей в день у самого популярного артиста: {}",
+            last(results, |stats| stats.largest_audience)
+        ),
     ]
 }
 
@@ -279,19 +367,24 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
 
 pub fn print(criteria: &[Criterion]) {
     println!(
-        "\nКритерии готовности этапа 2а. 1–7 – худшее значение по всем seed, 8–10 – среднее и 95% интервал.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
+        "\nКритерии готовности этапа 2б. 1–7 – худшее значение по всем seed, 8–12 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
     );
     for (number, criterion) in (1..).zip(criteria) {
         println!(
             "{}  {number}. {}: {} (порог {})",
-            if criterion.passed { "да " } else { "НЕТ" },
+            match (criterion.passed, criterion.for_reference) {
+                (true, _) => "да ",
+                (false, false) => "НЕТ",
+                (false, true) => "нет",
+            },
             criterion.name,
             criterion.measured,
             criterion.threshold
         );
     }
-    let passed = criteria.iter().filter(|criterion| criterion.passed).count();
-    println!("Выполнено {passed} из {}", criteria.len());
+    let judged: Vec<&Criterion> = criteria.iter().filter(|criterion| !criterion.for_reference).collect();
+    let passed = judged.iter().filter(|criterion| criterion.passed).count();
+    println!("Выполнено {passed} из {} (без справочных)", judged.len());
 }
 
 const NO_DATA: &str = "нет данных";
@@ -388,6 +481,7 @@ mod tests {
             longest_empty: [90; Good::COUNT],
             bot_years: Vec::new(),
             trend: Trend::default(),
+            skill_gap: Some(500.0),
             fingerprint: 0,
         }
     }
@@ -540,6 +634,49 @@ mod tests {
         assert_eq!(verdicts(-0.05, 0.05, 0.05), [false, true, true]);
         assert_eq!(verdicts(0.05, 0.0, 0.05), [true, false, true]);
         assert_eq!(verdicts(0.05, 0.05, -0.05), [true, true, false]);
+    }
+
+    /// Мир, где в последний год сделано `output` каждого товара за месяц, а в зале `hall` мест.
+    fn grown(output: f64, hall: f64, skill_gap: Option<f64>) -> Result<Run, String> {
+        let mut run = Run { skill_gap, ..good_run() };
+        for stats in &mut run.history {
+            stats.goods.iter_mut().for_each(|good| good.output = output);
+            stats.largest_hall = hall;
+        }
+        Ok(run)
+    }
+
+    #[test]
+    fn growth_criteria_judge_each_measure_alone() {
+        let verdicts = |output: f64, halls: [f64; 4], gap: f64| {
+            let worlds: Vec<_> = halls
+                .into_iter()
+                .enumerate()
+                .map(|(i, hall)| grown(output + i as f64, hall, Some(gap + i as f64)))
+                .collect();
+            let plain: Vec<_> = (0..4).map(|i| grown(100.0 + f64::from(i), 20.0, None)).collect();
+            evaluate_growth(&worlds, &plain).iter().map(|criterion| criterion.passed).collect::<Vec<_>>()
+        };
+        assert_eq!(verdicts(150.0, [500.0, 900.0, 20.0, 20.0], 50.0), [true; 3]);
+        assert_eq!(verdicts(150.0, [500.0, 900.0, 20.0, 20.0], -1.5), [false, true, true]);
+        assert_eq!(verdicts(90.0, [500.0, 900.0, 20.0, 20.0], 50.0), [true, false, true]);
+        assert_eq!(verdicts(150.0, [499.0, 900.0, 20.0, 20.0], 50.0), [true, true, false]);
+
+        // Сорванный прогон или мир без опыта не измерен.
+        let broken = [grown(150.0, 900.0, None), Err("сбой".into())];
+        let plain = [grown(100.0, 20.0, None), grown(100.0, 20.0, None)];
+        assert!(evaluate_growth(&broken, &plain).iter().all(|criterion| !criterion.passed));
+    }
+
+    #[test]
+    fn only_the_tenth_criterion_is_for_reference() {
+        let worlds = [Ok(good_run()), Ok(good_run())];
+        let calm = [Ok(Trend::default()), Ok(Trend::default())];
+        let mut criteria = evaluate(&worlds, Duration::from_secs(4));
+        criteria.extend(evaluate_trend(&worlds, &calm));
+        criteria.extend(evaluate_growth(&worlds, &worlds));
+        let marks: Vec<bool> = criteria.iter().map(|criterion| criterion.for_reference).collect();
+        assert_eq!(marks, (1..=13).map(|number| number == 10).collect::<Vec<_>>());
     }
 
     #[test]

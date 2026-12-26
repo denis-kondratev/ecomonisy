@@ -5,6 +5,7 @@ import {
   DAYS_PER_MONTH,
   PHONES,
   readStats,
+  SHOWS,
   type Stats,
   summarizeGroups,
   traineeCount,
@@ -110,6 +111,28 @@ test("телефоны на карте и в показателях – одни
   }
 });
 
+test("опыт на карте и в показателях – один и тот же, а машины и залы растут", () => {
+  const simulation = new Simulation(config);
+  expect(VIEWS.skill.read(simulation).every((kind) => kind === 0)).toBe(true);
+  simulation.step(1080);
+  const stats = readStats(simulation);
+  const [skills, training] = [simulation.botSkills(), simulation.botTraining()];
+  const professions = simulation.botProfessions();
+  stats.goods.forEach(({ skill }, good) => {
+    const own = [...skills.keys()].filter((bot) => professions[bot] === good && !training[bot]);
+    const mean = own.reduce((sum, bot) => sum + (skills[bot] ?? 0), 0) / own.length / 100;
+    // Ядро отдаёт целые проценты, отброшена дробная часть.
+    expect(skill - mean).toBeGreaterThanOrEqual(0);
+    expect(skill - mean).toBeLessThan(0.01);
+  });
+  const kinds = VIEWS.skill.read(simulation);
+  expect(new Set(kinds).size).toBeGreaterThan(2);
+  expect(Math.max(...kinds)).toBeLessThan(VIEWS.skill.kinds.length);
+  expect(stats.goods.reduce((sum, { machines }) => sum + machines, 0)).toBeGreaterThan(0);
+  expect(stats.goods[SHOWS]?.machines).toBe(0);
+  expect(stats.largestHall).toBeGreaterThan(30);
+});
+
 test("без запаса времени проживается ровно один день", () => {
   const simulation = new Simulation(config);
   expect(advance(simulation, 100, 0, () => {})).toBe(1);
@@ -134,6 +157,8 @@ test("группы сводятся за последний год по свое
     hungryShare: 0,
     phoneShare: 0.25,
     phoneKnownShare: 0.5,
+    largestHall: 0,
+    largestAudience: 0,
     goods: [],
     traits: {
       resolve: groups(income, day),

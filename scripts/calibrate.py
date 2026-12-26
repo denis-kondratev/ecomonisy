@@ -16,6 +16,10 @@
   python3 scripts/calibrate.py neighbours --out out/trends      # после trends: видно ли моду на карте другими мерами
   python3 scripts/calibrate.py rework --out out/rework          # голод мастеров и новость от знакомых
 
+Развитие мастеров (план этапа 2б), тоже одной командой:
+  python3 scripts/calibrate.py growth --out out/growth          # шесть миров, около 4 минут
+  python3 scripts/calibrate.py growth --out out/growth-401 --seed 401   # то же на других 20 seed
+
 Критерии считает сам `economy --check`. Здесь к ним добавлены абсолютные показатели: критерии сравнивают
 цены со 2-м годом и не заметят мир, который рухнул раньше. Пометка в таблице – подсказка, а не критерий.
 Нужен Python 3.11 или новее, сторонних пакетов нет.
@@ -64,9 +68,10 @@ COMPARED = {
     ),
 }
 NOVELTIES = ("entertainment", "phones", "standing_out", "envy", "caution", "news")
+GROWTH = ("skill", "machines", "reach")
 # Правила, которые не дают разорившемуся застрять в нищете.
 RESCUE = ("hunger_budget_for_food", "ruined_leave", "living_reserve")
-OFF = {name: {f"switches.{name}": False} for name in (*NOVELTIES, *RESCUE)}
+OFF = {name: {f"switches.{name}": False} for name in (*NOVELTIES, *RESCUE, *GROWTH)}
 NO_RESCUE = {path: value for name in RESCUE for path, value in OFF[name].items()}
 # Опыты этапа 2а. Первые четыре мира отличаются только причинами хотеть телефон.
 TREND_WORLDS = {
@@ -97,6 +102,15 @@ REWORK_WORLDS = {
     "rework.friend_double": ("шанс от знакомого 0,4", {"phones.friend_news": 0.4}),
     "rework.own_half": ("шанс найти самому 0,01", {"phones.own_discovery": 0.01}),
     "rework.own_double": ("шанс найти самому 0,04", {"phones.own_discovery": 0.04}),
+}
+# Опыты этапа 2б: по одному правилу долой и всё вместе. Последний мир – предложение, а не часть этапа.
+GROWTH_WORLDS = {
+    "base": ("всё включено", {}),
+    "growth.no_skill": ("без опыта", OFF["skill"]),
+    "growth.no_machines": ("без машин", OFF["machines"]),
+    "growth.no_reach": ("без охвата", OFF["reach"]),
+    "growth.none": ("без развития", {path: value for name in GROWTH for path, value in OFF[name].items()}),
+    "growth.wardrobe300": ("всё включено, гардероб 300", {"consumption.wardrobe": 300}),
 }
 # Меньше 9 монет – меньше пары дней еды.
 POOR = 900
@@ -147,6 +161,9 @@ def variants(config):
     for name, (_, changes) in REWORK_WORLDS.items():
         if name != "base":
             yield name, changes
+    for name, (_, changes) in GROWTH_WORLDS.items():
+        if name != "base":
+            yield name, changes
     for path, value in leaves(config):
         # Числа старого правила цены при новом ни на что не влияют.
         if path in ("seed", "population") or path.startswith("pricing.stock.") or path.endswith((".inputs", ".initial_share", ".rule")):
@@ -184,6 +201,8 @@ def command_run(args, config):
         path = out / f"{name}.toml"
         path.write_text(to_toml(changed(config, changes)))
         command = [args.binary, "--check", "--config", path, "--csv", out / f"{name}.csv", "--trends-csv", out / f"{name}-trend.csv"]
+        if args.command == "growth":
+            command += ["--bots-csv", out / f"{name}-bots.csv"]
         result = subprocess.run(command, capture_output=True, text=True)
         text = result.stdout + result.stderr
         (out / f"{name}.txt").write_text(text)
@@ -731,6 +750,212 @@ def command_rework(args, config):
     table(["Год", *map(title, worlds), "всё включено минус до"], rows)
 
 
+def command_growth(args, config):
+    """Развитие мастеров: кто делает товар, кто богатеет, кто остаётся без дохода и что даёт каждое правило."""
+    args.only = "base,growth."
+    args.seconds = None
+    command_run(args, config)
+    names = list(GROWTH_WORLDS)
+    title = lambda name: GROWTH_WORLDS[name][0]
+    texts = {name: (args.out / f"{name}.txt").read_text() for name in names}
+    monthly = {name: by_seed(read(args.out / f"{name}.csv")) for name in names}
+    goods = (*GOODS, "shows", "phones")
+    made = (*GOODS, "phones")
+    years = range(1, 11)
+    in_year = lambda rows, year: [r for r in rows if (year - 1) * YEAR < r["day"] <= year * YEAR]
+    column = lambda key: lambda r: r[key]
+    zero = [0] * SEEDS
+
+    def yearly(name, value, year):
+        """Среднее по месяцам года, отдельно для каждого seed. Пустых месяцев у телефонов до 3-го года не считаем."""
+        result = []
+        for rows in monthly[name].values():
+            values = [value(r) for r in in_year(rows, year)]
+            result.append(mean([v for v in values if v is not None] or [0]))
+        return result
+
+    def show(values, digits=2, scale=1):
+        center, half, _ = interval([v * scale for v in values])
+        return f"{center:.{digits}f} ({center - half:.{digits}f}…{center + half:.{digits}f})"
+
+    # Цены базового года – из мира без развития, одни для всех миров.
+    base_year = {good: 5 if good == "phones" else 2 for good in goods}
+    prices = {good: yearly("growth.none", column(f"{good}_price"), base_year[good]) for good in goods}
+
+    def volume(name, kind, year, which=goods):
+        """Выпуск или продажи за год в ценах базового года."""
+        parts = [[12 * v * p for v, p in zip(yearly(name, column(f"{g}_{kind}"), year), prices[g])] for g in which]
+        return [sum(values) for values in zip(*parts)]
+
+    usual = volume("growth.none", "output", 10, made)
+    print("Парные разницы на одних и тех же seed, в скобках 95% интервал. Жирным – интервал не включает ноль.")
+    print("Интервалы не поправлены на число сравнений.")
+
+    print("\n## Критерии")
+    numbers = range(1, 14)
+    table(["Мир", "Не выполнены", *map(str, numbers)], [[title(n), failed(texts[n]) or "–", *(measured(texts[n], i) for i in numbers)] for n in names])
+
+    print("\n## Сколько мастеров делает 80% товара, в среднем за год\n\nВсё включено / без развития.")
+    rows = []
+    for year in years:
+        cell = lambda name, good: f"{mean(yearly(name, column(f'{good}_main_makers'), year)):.0f}"
+        rows.append([str(year), *(f"{cell('base', g)} / {cell('growth.none', g)}" for g in goods)])
+    table(["Год", *goods], rows)
+    rows = []
+    for good in goods:
+        makers = {name: yearly(name, column(f"{good}_main_makers"), 10) for name in names}
+        rows.append([good, show(makers["base"], 0), *(show_gap(makers["base"], makers[n], 0) for n in names[1:5])])
+    print("\n10-й год: всё включено минус каждый другой мир.")
+    table(["Товар", title("base"), *(f"минус «{title(n)}»" for n in names[1:5])], rows)
+
+    print("\n## Развитие по годам, всё включено")
+    rows = []
+    for year in years:
+        cells = [f"{mean(yearly('base', column(f'{g}_{key}'), year)):.{d}f}" for key, d in (("skill", 2), ("machines", 0), ("reach", 0)) for g in goods]
+        halls = [f"{mean(yearly('base', column(key), year)):.0f}" for key in ("largest_hall", "largest_audience")]
+        rows.append([str(year), *(" / ".join(cells[i : i + 5]) for i in (0, 5, 10)), *halls])
+    print("\nЧерез черту – " + " / ".join(goods) + ".")
+    table(["Год", "Средний опыт", "Машин всего", "Средний охват", "Самый большой зал", "Зрителей в день"], rows)
+
+    print("\n## Деньги, голод и торговля по годам\n\nВсё включено / без развития.")
+    changes = lambda r: 12 * sum(r[f"ambition{g}_career_changes"] for g in GROUPS) / config["population"]
+    # Какая часть всех денег за день переходит из рук в руки.
+    turnover = lambda r: sum((r[f"{g}_price"] or 0) * r[f"{g}_sales"] for g in goods) / 30 / r["money_supply"]
+    metrics = {
+        "Джини": (column("money_gini"), 2, 1),
+        "Денег у богатых 10%, %": (column("top10_money_share"), 0, 100),
+        "Голодных, %": (column("hungry_share"), 1, 100),
+        "Денег тратят за день, %": (turnover, 2, 100),
+        "Смен профессии на бота в год": (changes, 2, 1),
+    }
+    rows = []
+    for year in years:
+        cells = [[f"{mean(yearly(n, value, year)) * scale:.{d}f}" for n in ("base", "growth.none")] for value, d, scale in metrics.values()]
+        sold = [f"{mean(volume(n, 'sales', year)) / mean(volume('growth.none', 'sales', 2)):.2f}" for n in ("base", "growth.none")]
+        rows.append([str(year), *(" / ".join(pair) for pair in [*cells, sold])])
+    table(["Год", *metrics, "Продажи к 2-му году без развития"], rows)
+    rows = []
+    for year in years:
+        cells = []
+        for good in goods:
+            pair = [mean([v / p for v, p in zip(yearly(n, column(f"{good}_price"), year), prices[good])]) for n in ("base", "growth.none")]
+            cells.append(" / ".join(f"{value:.2f}" for value in pair) if pair[0] else "–")
+        rows.append([str(year), *cells])
+    print("\nЦены к базовому году мира без развития.")
+    table(["Год", *goods], rows)
+
+    # Данные ботов: год -> бот -> строка.
+    print("\n## Вклад каждого правила, 10-й год")
+    bots = {}
+    for name in names:
+        worlds = bots[name] = {}
+        for row in read(args.out / f"{name}-bots.csv"):
+            worlds.setdefault(row["seed"], {}).setdefault(int(row["year"]), {})[int(row["bot"])] = row
+    food_price = {name: {year: dict(zip(monthly[name], yearly(name, column("food_price"), year))) for year in years} for name in names}
+    # Почти без дохода: за день в среднем меньше цены дневной еды.
+    is_poor = lambda name, seed, row: row["income"] < food_price[name][int(row["year"])][seed]
+    poor_share = lambda name, year: [
+        mean([is_poor(name, seed, row) for row in world[year].values()]) for seed, world in bots[name].items()
+    ]
+    rows = []
+    summaries = {
+        "Выпуск к миру без развития": (lambda n: [a / b for a, b in zip(volume(n, "output", 10, made), usual)], 2, 1),
+        "Продажи к миру без развития": (lambda n: [a / b for a, b in zip(volume(n, "sales", 10), volume("growth.none", "sales", 10))], 2, 1),
+        "Почти без дохода, %": (lambda n: poor_share(n, 10), 1, 100),
+        "Цена еды к базовому году": (lambda n: [a / b for a, b in zip(yearly(n, column("food_price"), 10), prices["food"])], 2, 1),
+        "Цена одежды": (lambda n: [a / b for a, b in zip(yearly(n, column("clothes_price"), 10), prices["clothes"])], 2, 1),
+        "Самый большой зал": (lambda n: yearly(n, column("largest_hall"), 10), 0, 1),
+    } | {text: (lambda n, value=value: yearly(n, value, 10), d, scale) for text, (value, d, scale) in metrics.items()}
+    for text, (value, digits, scale) in summaries.items():
+        values = {name: value(name) for name in names}
+        row = [text, show(values["base"], digits, scale)]
+        row += [f"{mean(values[n]) * scale:.{digits}f}: {show_gap(values[n], values['base'], digits, scale)}" for n in names[1:]]
+        rows.append(row)
+    print("\nВ столбцах – значение и разница с миром «всё включено».")
+    table(["", *map(title, names)], rows)
+
+    print("\n## Кто становится крупнейшим, конец 10-го года\n\nДесять крупнейших по выпуску за год минус остальные в той же профессии.")
+    traits = {
+        "Амбициозность": (column("ambition"), 3),
+        "Решимость": (column("resolve"), 3),
+        "Талант": (column("talent"), 3),
+        "Деньги на старте, монет": (lambda r: r["start_money"] / 100, 0),
+        "Опыт": (column("skill"), 2),
+        "Машин": (column("machines"), 2),
+        "Смен профессии": (column("career_changes"), 2),
+    }
+    contrasts = {}
+    for name in ("base", "growth.none"):
+        for good in made:
+            for world in bots[name].values():
+                workers = sorted((r for r in world[10].values() if r["profession"] == good), key=lambda r: -r["output"])
+                for text, (value, _) in traits.items():
+                    big, rest = workers[:10], workers[10:]
+                    gap = mean([value(r) for r in big]) - mean([value(r) for r in rest]) if rest else 0
+                    contrasts.setdefault((name, text, good), []).append(gap)
+    rows = []
+    for text, (_, digits) in traits.items():
+        # Развитие выключено – машин и опыта нет, сравнивать нечего.
+        for name in ("base", "growth.none"):
+            if name != "base" and text in ("Опыт", "Машин"):
+                continue
+            rows.append([f"{text}, {title(name)}", *(show_gap(contrasts[name, text, good], zero, digits) for good in made)])
+    table(["", *made], rows)
+    print("\nСто самых богатых минус все остальные, конец 10-го года.")
+    rows = []
+    rich = {"Амбициозность": traits["Амбициозность"], "Решимость": traits["Решимость"], "Деньги на старте, монет": traits["Деньги на старте, монет"]}
+    for text, (value, digits) in rich.items():
+        cells = []
+        for name in ("base", "growth.none"):
+            gaps = []
+            for world in bots[name].values():
+                order = sorted(world[10].values(), key=lambda r: -r["money"])
+                gaps.append(mean([value(r) for r in order[:100]]) - mean([value(r) for r in order[100:]]))
+            cells.append(show_gap(gaps, zero, digits))
+        rows.append([text, *cells])
+    table(["", title("base"), title("growth.none")], rows)
+
+    print("\n## Приносит ли амбициозность деньги, 3–10-й годы\n\nРазница групп внутри мира, монет, и насколько она изменилась от развития.")
+    rows = []
+    for text, key, digits in (("Деньги", "money", 0), ("Доход в день", "income", 2)):
+        for a, b in ((5, 1), (4, 2)):
+            gap = lambda name: [
+                mean([r[f"ambition{a}_{key}"] - r[f"ambition{b}_{key}"] for r in rows if r["day"] > 2 * YEAR]) / 100
+                for rows in monthly[name].values()
+            ]
+            old, new = gap("growth.none"), gap("base")
+            rows.append([f"{text}, группа {a} − {b}", *(show_gap(x, y, digits) for x, y in ((old, zero), (new, zero), (new, old)))])
+    table(["", title("growth.none"), title("base"), "изменение"], rows)
+
+    print("\n## Почти без дохода: за год меньше цены дневной еды в день, % ботов")
+    rows = [[str(year), *(show(poor_share(name, year), 1, 100) for name in ("base", "growth.none"))] for year in years]
+    table(["Год", title("base"), title("growth.none")], rows)
+    print("\nКем они работают в конце 10-го года, ботов на мир.")
+    rows = []
+    for good in goods:
+        cells = []
+        for name in ("base", "growth.none"):
+            poor = [sum(is_poor(name, s, r) and r["profession"] == good for r in w[10].values()) for s, w in bots[name].items()]
+            all_of = [sum(r["profession"] == good for r in w[10].values()) for w in bots[name].values()]
+            cells.append(f"{mean(poor):.0f} из {mean(all_of):.0f}")
+        rows.append([good, *cells])
+    table(["Профессия", title("base"), title("growth.none")], rows)
+    print("\nЧто с ними через год, в среднем по 3–9-му годам, %.")
+    rows = []
+    for name in ("base", "growth.none"):
+        shares = []
+        for seed, world in bots[name].items():
+            fates = [
+                (is_poor(name, seed, world[year + 1][bot]), row["profession"] != world[year + 1][bot]["profession"])
+                for year in range(3, 10)
+                for bot, row in world[year].items()
+                if is_poor(name, seed, row)
+            ]
+            shares.append([mean([f == want for f in fates]) for want in ((True, False), (True, True), (False, False), (False, True))] if fates else [0] * 4)
+        rows.append([title(name), *(show(values, 0, 100) for values in zip(*shares))])
+    table(["Мир", "Там же, без дохода", "Сменили дело, без дохода", "Там же, с доходом", "Сменили дело, с доходом"], rows)
+
+
 def command_neighbours(args, config):
     """Разведочные меры: критерий 10 они не заменяют, а помогают понять его результат."""
     side = math.ceil(math.sqrt(config["population"]))
@@ -778,7 +1003,7 @@ def command_neighbours(args, config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers", "trends", "neighbours", "rework"))
+    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers", "trends", "neighbours", "rework", "growth"))
     parser.add_argument("--out", type=Path, default=ROOT / "out/calibration", help="папка результатов")
     parser.add_argument("--config", type=Path, default=ROOT / "configs/default.toml")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/economy")
@@ -800,6 +1025,7 @@ def main():
         "trends": command_trends,
         "neighbours": command_neighbours,
         "rework": command_rework,
+        "growth": command_growth,
     }
     commands[args.command](args, config)
 

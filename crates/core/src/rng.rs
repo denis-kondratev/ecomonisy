@@ -58,8 +58,13 @@ impl Rng {
 
     /// Равномерно от 0 до `limit - 1`.
     pub fn below(&mut self, limit: usize) -> usize {
+        self.below_u64(limit as u64) as usize
+    }
+
+    /// То же для чисел, которые в браузере не помещаются в `usize`.
+    pub fn below_u64(&mut self, limit: u64) -> u64 {
         // Старшая половина произведения вместо остатка: без перекоса и без деления.
-        ((u128::from(self.next_u64()) * limit as u128) >> 64) as usize
+        ((u128::from(self.next_u64()) * u128::from(limit)) >> 64) as u64
     }
 
     /// Стандартное нормальное распределение (Бокс – Мюллер).

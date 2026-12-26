@@ -7,6 +7,7 @@ pub mod config;
 pub mod error;
 mod goals;
 pub mod goods;
+mod growth;
 pub mod ledger;
 mod market;
 pub mod math;

@@ -4,6 +4,7 @@ import {
   GOODS,
   PHONES,
   type PriceSpread,
+  SHOWS,
   type Stats,
   TRAINING,
   TRAITS,
@@ -45,6 +46,17 @@ export class Dashboard {
 
     const professions = add("Кто кем работает", "Число ботов в каждой профессии на конец месяца.");
     professions.classList.add("single");
+    const makers = add(
+      "Сколько мастеров кормят весь мир",
+      "Сколько самых крупных мастеров вместе делают 80% товара за месяц, у артистов – продают 80% билетов. " +
+        "Чем ниже линия, тем меньше людей обслуживают всех. У каждого товара своя шкала.",
+    );
+    const growth = add(
+      "Развитие мастеров",
+      "Опыт растёт с работой и забывается без неё, 100% – втрое больше выпуска, чем у новичка. " +
+        "Машины собирают из инструментов: комбайн, станок, линия. Зал артиста растёт, " +
+        "когда проданы все места, и сжимается, когда нет.",
+    );
     const phones = add(
       "Мода на телефон",
       "Какая доля ботов ходит с работающим телефоном. Телефоны появляются в начале 3-го года и служат около " +
@@ -72,14 +84,14 @@ export class Dashboard {
         "0 – деньги у всех поровну, 1 – все деньги у одного.",
     );
 
-    const perGood = (grid: HTMLElement, key: "price" | "output") =>
+    const perGood = (grid: HTMLElement, key: "price" | "output" | "mainMakers", unit: string) =>
       GOODS.map(
         ({ name, color }, i) =>
           new MonthlyChart(grid, {
             title: name,
             series: [
               {
-                name: key === "price" ? "монет" : "единиц",
+                name: unit,
                 color,
                 value: ({ day, goods }) => (day === 0 ? null : (goods[i]?.[key] ?? null)),
               },
@@ -149,6 +161,51 @@ export class Dashboard {
         height: 190,
         minTop: 0,
       }),
+      ...perGood(makers, "mainMakers", "мастеров"),
+      new MonthlyChart(growth, {
+        title: "Средний опыт",
+        series: GOODS.map(({ worker, color }, i) => ({
+          name: worker,
+          color,
+          // Пока в профессии никого нет, нет и опыта.
+          value: ({ goods }: Stats) => (goods[i]?.workers ? goods[i].skill : null),
+        })),
+        format: percent,
+        axisFormat: percent,
+        height: SMALL,
+        minTop: 1,
+      }),
+      new MonthlyChart(growth, {
+        title: "Машины",
+        series: GOODS.flatMap(({ worker, color }, i) =>
+          i === SHOWS
+            ? []
+            : [{ name: worker, color, value: ({ goods }: Stats) => goods[i]?.machines ?? null }],
+        ),
+        format: whole,
+        axisFormat: compact,
+        height: SMALL,
+        minTop: 10,
+      }),
+      new MonthlyChart(growth, {
+        title: "Самый большой зал",
+        series: [
+          {
+            name: "мест",
+            color: GOODS[SHOWS].color,
+            value: ({ day, largestHall }) => (day === 0 ? null : largestHall),
+          },
+          {
+            name: "зрителей в день",
+            color: NEUTRAL,
+            value: ({ day, largestAudience }) => (day === 0 ? null : largestAudience),
+          },
+        ],
+        format: whole,
+        axisFormat: whole,
+        height: SMALL,
+        minTop: 20,
+      }),
       new MonthlyChart(phones, {
         title: "Все боты",
         series: [
@@ -175,9 +232,9 @@ export class Dashboard {
             minTop: 1,
           }),
       ),
-      ...perGood(prices, "price"),
+      ...perGood(prices, "price", "монет"),
       ...spreads,
-      ...perGood(output, "output"),
+      ...perGood(output, "output", "единиц"),
       share("Голодают", "ботов", 0.05, ({ day, hungryShare }) => (day === 0 ? null : hungryShare)),
       new MonthlyChart(people, {
         title: "Индекс Джини",

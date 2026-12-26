@@ -62,6 +62,13 @@ impl Simulation {
         (0..self.world.bot_professions().len()).map(kind).collect()
     }
 
+    /// Опыт каждого бота в его нынешней профессии, в процентах от 0 до 100.
+    #[wasm_bindgen(js_name = botSkills)]
+    pub fn bot_skills(&self) -> Vec<u8> {
+        let percent = |bot| (self.world.bot(bot).skill * 100.0) as u8;
+        (0..self.world.bot_professions().len()).map(percent).collect()
+    }
+
     pub fn fingerprint(&self) -> String {
         format!("{:016x}", self.world.fingerprint())
     }

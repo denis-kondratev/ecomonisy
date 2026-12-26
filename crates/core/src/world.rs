@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::bots::Bots;
-use crate::goods::to_qty;
+use crate::goods::{to_qty, to_units};
 use crate::market::Sales;
 use crate::rng::{Purpose, Rng};
 use crate::stats::MonthTotals;
@@ -33,8 +33,19 @@ pub struct BotView {
     pub envy: f64,
     pub money: Money,
     pub income_today: f64,
+    /// Средний дневной доход за последнее время, по которому бот судит о своём деле.
+    pub income: f64,
+    /// Сделано сегодня в своей профессии, у артиста – проданные билеты.
+    pub output_today: f64,
     /// Есть ли работающий телефон.
     pub has_phone: bool,
+    /// Талант, опыт, машины и охват в нынешней профессии.
+    pub talent: f64,
+    pub skill: f64,
+    pub machines: u32,
+    pub reach: f64,
+    /// Сколько раз бот менял профессию.
+    pub career_changes: u32,
 }
 
 impl World {
@@ -82,9 +93,12 @@ impl World {
         let earnings = self.earnings();
         self.update_prices(&earnings);
         self.close_shows()?;
+        self.practise();
+        self.spread_fame();
         self.continue_training();
         self.reconsider_professions(&earnings)?;
         self.review_goals();
+        self.review_machines();
         self.record_day();
         self.ledger.verify()?;
         self.goods.verify()?;
@@ -117,7 +131,18 @@ impl World {
             envy: bots.envy[bot],
             money: self.money(bot),
             income_today: bots.income_today[bot],
+            income: bots.income[bot],
+            output_today: to_units(if bots.profession[bot].is_service() {
+                bots.taken_today[bot]
+            } else {
+                bots.made_today[bot]
+            }),
             has_phone: self.has_phone(bot),
+            talent: bots.talent[bots.profession[bot] as usize][bot],
+            skill: bots.skill[bots.profession[bot] as usize][bot],
+            machines: self.machines(bot),
+            reach: bots.reach[bot],
+            career_changes: bots.career_changes[bot],
         }
     }
 

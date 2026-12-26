@@ -1,6 +1,7 @@
 //! Рынок: покупатель видит несколько случайных продавцов и берёт самое дешёвое (раздел 6 описания).
 
 use crate::goods::{Qty, UNIT, to_units, total_units};
+use crate::growth::Crowd;
 use crate::rng::{Purpose, Rng};
 use crate::{Good, Money, SimError, World};
 
@@ -22,6 +23,8 @@ impl Sales {
 /// Торговый день: кто продаёт и что видит текущий покупатель.
 pub(crate) struct Fair {
     sellers: [Vec<usize>; Good::COUNT],
+    /// Те же продавцы с охватом. Пусто, если правило об охвате выключено.
+    crowds: [Crowd; Good::COUNT],
     /// Предложения для текущего покупателя, от дешёвых к дорогим.
     offers: [Vec<usize>; Good::COUNT],
 }
@@ -45,7 +48,9 @@ impl World {
 
     pub(crate) fn open_fair(&self) -> Fair {
         let sellers = |good| (0..self.bots.len()).filter(|&bot| self.has_goods(good, bot)).collect();
-        Fair { sellers: Good::ALL.map(sellers), offers: Default::default() }
+        let sellers: [Vec<usize>; Good::COUNT] = Good::ALL.map(sellers);
+        let crowds = Good::ALL.map(|good| self.crowd(&sellers[good as usize]));
+        Fair { sellers, crowds, offers: Default::default() }
     }
 
     /// Каждый день новый порядок, иначе у первых по списку было бы постоянное преимущество.
@@ -68,21 +73,30 @@ impl World {
     }
 
     /// Случайные продавцы, от дешёвых к дорогим. При равной цене порядок остаётся случайным.
+    /// Продавцов с большим охватом покупатель встречает чаще.
     /// Возвращает лучшую цену, а без предложений или при своём товаре – рыночную.
     pub(crate) fn find_offers(&self, good: Good, buyer: usize, fair: &mut Fair, rng: &mut Rng) -> f64 {
         let sellers = &mut fair.sellers[good as usize];
+        let crowd = &mut fair.crowds[good as usize];
+        let by_reach = self.config.switches.reach;
         let offers = &mut fair.offers[good as usize];
         let limit = self.config.market.offers as usize;
         offers.clear();
         // Повторы, распроданные и сам покупатель расходуют попытки, поэтому берём их с запасом.
         for _ in 0..limit * 4 {
-            if sellers.is_empty() || offers.len() == limit {
+            let nobody = if by_reach { crowd.total() == 0 } else { sellers.is_empty() };
+            if nobody || offers.len() == limit {
                 break;
             }
-            let pick = rng.below(sellers.len());
+            let pick =
+                if by_reach { crowd.pick(rng.below_u64(crowd.total())) } else { rng.below(sellers.len()) };
             let seller = sellers[pick];
             if !self.has_goods(good, seller) {
-                sellers.swap_remove(pick);
+                if by_reach {
+                    crowd.remove(pick);
+                } else {
+                    sellers.swap_remove(pick);
+                }
             } else if seller != buyer && !offers.contains(&seller) {
                 offers.push(seller);
             }
@@ -122,6 +136,7 @@ impl World {
             self.bots.sold_today[good as usize][seller] = true;
             if good == self.bots.profession[seller] {
                 self.bots.price_search[seller].record_sale(qty, cost);
+                self.bots.taken_today[seller] += qty;
             }
             wanted -= qty;
             left -= cost;

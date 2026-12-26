@@ -13,7 +13,8 @@ export const GOODS = [
   { name: "Телефоны", worker: "Мастера по телефонам", color: "#d9a514" },
 ] as const;
 
-/** Номер телефонов в `GOODS`. */
+/** Номера в `GOODS`. */
+export const SHOWS = 3;
 export const PHONES = 4;
 
 export const TRAINING = { name: "Учатся", color: "#8b939e" } as const;
@@ -66,6 +67,12 @@ export interface GoodStats {
   output: number;
   workers: number;
   trainees: number;
+  /** Сколько самых крупных мастеров вместе дают 80% товара, у артистов – 80% проданных билетов. */
+  mainMakers: number;
+  /** Средний опыт работников, от 0 до 1. */
+  skill: number;
+  /** Машин у всех работников вместе. */
+  machines: number;
 }
 
 export interface TraitStats {
@@ -93,6 +100,10 @@ export interface Stats {
   phoneShare: number | null;
   /** Доля ботов, которые знают о телефоне. `null` – телефонов в мире ещё нет. */
   phoneKnownShare: number | null;
+  /** Мест в самом большом зале. */
+  largestHall: number;
+  /** Зрителей в день у самого популярного артиста. */
+  largestAudience: number;
   goods: GoodStats[];
   traits: Record<Trait, TraitStats[]>;
 }
@@ -115,12 +126,17 @@ interface CoreStats {
   hungry_share: number;
   phone_owners: number;
   phone_known: number;
+  largest_hall: number;
+  largest_audience: number;
   goods: {
     price: number | null;
     asked: PriceSpread | null;
     output: number;
     workers: number;
     trainees: number;
+    main_makers: number;
+    skill: number;
+    machines: number;
   }[];
   resolve_groups: CoreTraitStats[];
   ambition_groups: CoreTraitStats[];
@@ -154,12 +170,17 @@ export function readStats(simulation: Simulation): Stats {
     hungryShare: core.hungry_share,
     phoneShare: phonesExist ? core.phone_owners / population : null,
     phoneKnownShare: phonesExist ? core.phone_known / population : null,
-    goods: core.goods.map(({ price, asked, output, workers, trainees }) => ({
-      price: price === null ? null : price / MINOR_UNITS,
-      asked: asked && readSpread(asked),
-      output,
-      workers,
-      trainees,
+    largestHall: core.largest_hall,
+    largestAudience: core.largest_audience,
+    goods: core.goods.map((good) => ({
+      price: good.price === null ? null : good.price / MINOR_UNITS,
+      asked: good.asked && readSpread(good.asked),
+      output: good.output,
+      workers: good.workers,
+      trainees: good.trainees,
+      mainMakers: good.main_makers,
+      skill: good.skill,
+      machines: good.machines,
     })),
     traits: {
       resolve: core.resolve_groups.map(readGroup),

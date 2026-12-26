@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::budget::Savings;
+use crate::goods::Qty;
 use crate::needs::Need;
 use crate::rng::{Purpose, Rng};
 use crate::search::PriceSearch;
@@ -51,6 +52,20 @@ pub(crate) struct Bots {
     pub goal: Vec<f64>,
     /// День месяца, когда бот пересматривает цель накоплений и профессию.
     pub review_day: Vec<u32>,
+    /// Опыт от 0 до 1 в каждой профессии: `skill[профессия][бот]`.
+    pub skill: [Vec<f64>; Good::COUNT],
+    /// Сколько ботов могут найти продавца.
+    pub reach: Vec<f64>,
+    /// Собирает ли бот инструменты на следующую машину.
+    pub machine_goal: Vec<bool>,
+    /// Сколько своего товара бот сегодня сделал.
+    pub made_today: Vec<Qty>,
+    /// Сколько своего товара сегодня купили, вместе со взятым себе.
+    pub taken_today: Vec<Qty>,
+    /// То же в среднем за день, в единицах, за тот же срок, что и доход.
+    pub sales: Vec<f64>,
+    /// Сколько бот мог бы делать в среднем за день, работая в полную силу.
+    pub capacity: Vec<f64>,
     /// Сколько дней осталось учиться новой профессии.
     pub training_left: Vec<u32>,
     pub career_changes: Vec<u32>,
@@ -90,6 +105,13 @@ impl Bots {
             phone_known: vec![false; count],
             goal: vec![config.ambition.modest_goal; count],
             review_day: Vec::with_capacity(count),
+            skill: std::array::from_fn(|_| vec![0.0; count]),
+            reach: vec![config.reach.start; count],
+            machine_goal: vec![false; count],
+            made_today: vec![0; count],
+            taken_today: vec![0; count],
+            sales: vec![0.0; count],
+            capacity: vec![0.0; count],
             training_left: vec![0; count],
             career_changes: vec![0; count],
             phone_left: vec![0; count],

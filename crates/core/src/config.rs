@@ -25,6 +25,9 @@ pub struct WorldConfig {
     pub market: Market,
     pub pricing: Pricing,
     pub career: Career,
+    pub skill: Skill,
+    pub machines: Machines,
+    pub reach: Reach,
 }
 
 /// Механики, которые можно отключить, чтобы проверить их вклад.
@@ -53,6 +56,12 @@ pub struct Switches {
     pub caution: bool,
     /// О новинке бот узнаёт от знакомых или случайно находит сам, а не в день её появления.
     pub news: bool,
+    /// Опыт: чем дольше бот занят одним делом, тем больше успевает.
+    pub skill: bool,
+    /// Машины, собранные из инструментов.
+    pub machines: bool,
+    /// Охват: известного продавца встречают чаще, а зал артиста растёт.
+    pub reach: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -356,6 +365,46 @@ pub struct Career {
     pub empty_income_factor: f64,
 }
 
+/// Опыт от 0 до 1, свой в каждой профессии.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skill {
+    /// За столько рабочих дней новичок проходит около двух третей пути к мастерству.
+    pub learning_days: f64,
+    /// Во сколько раз медленнее опыт забывается, чем растёт: 0,5 – вдвое.
+    pub forgetting: f64,
+    /// Во сколько раз больше новичка успевает мастер с полным опытом.
+    pub top_skill: f64,
+}
+
+/// Машины для всех профессий, кроме артиста.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Machines {
+    /// Инструментов на первую машину. Каждая следующая вдвое дороже.
+    pub first_tools: f64,
+    /// Во сколько раз каждая машина увеличивает выпуск.
+    pub gain: f64,
+    pub max: u32,
+    /// Машину покупают, если она окупится за столько дней.
+    pub payback_days: f64,
+    /// Доля инструментов машины, которую за рабочий день нужно заменить. Без починки машина стоит.
+    pub wear: f64,
+    /// Доля инструментов, которая остаётся, если машину разобрать.
+    pub salvage: f64,
+}
+
+/// Охват: сколько ботов могут найти продавца. У артиста во столько же раз растёт зал.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reach {
+    pub start: f64,
+    /// Рост за день, когда товар разбирают.
+    pub growth: f64,
+    /// Спад за день, когда берут плохо.
+    pub fade: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError(String);
 
@@ -506,6 +555,25 @@ impl WorldConfig {
         check("career.training_days", career.training_days, 1, MAX_DAYS as u32)?;
         check("career.long_work_days", career.long_work_days, 0.0, MAX_DAYS)?;
         check("career.empty_income_factor", career.empty_income_factor, 1.0, 100.0)?;
+
+        let skill = &self.skill;
+        check("skill.learning_days", skill.learning_days, 1.0, MAX_UNITS)?;
+        check("skill.forgetting", skill.forgetting, 0.0, 1.0)?;
+        check("skill.top_skill", skill.top_skill, 1.0, 100.0)?;
+        let machines = &self.machines;
+        check("machines.first_tools", machines.first_tools, 1.0, MAX_UNITS)?;
+        if machines.first_tools.fract() != 0.0 {
+            return Err(ConfigError("machines.first_tools: инструменты продаются только целыми".into()));
+        }
+        check("machines.gain", machines.gain, 1.0, 10.0)?;
+        check("machines.max", machines.max, 0, 20)?;
+        check("machines.payback_days", machines.payback_days, 0.0, MAX_DAYS)?;
+        check("machines.wear", machines.wear, 0.0, 1.0)?;
+        check("machines.salvage", machines.salvage, 0.0, 1.0)?;
+        let reach = &self.reach;
+        check("reach.start", reach.start, 1.0, MAX_UNITS)?;
+        check("reach.growth", reach.growth, 0.0, 1.0)?;
+        check("reach.fade", reach.fade, 0.0, 1.0)?;
         Ok(())
     }
 }

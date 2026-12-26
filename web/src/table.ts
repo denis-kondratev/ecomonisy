@@ -1,5 +1,5 @@
 import { create } from "./dom";
-import { GOODS, type Stats, TRAINING, traineeCount } from "./economy";
+import { GOODS, SHOWS, type Stats, TRAINING, traineeCount } from "./economy";
 import { formatMonth, percent, twoDigits, whole } from "./format";
 
 /** Телефонов в первые годы ещё нет, и ноль был бы неправдой. */
@@ -27,6 +27,19 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
     title: worker,
     value: (stats: Stats) => whole(stats.goods[i]?.workers ?? 0),
   })),
+  ...GOODS.map(({ name }, i) => ({
+    title: `${name}: мастеров на 80%`,
+    value: (stats: Stats) => whole(stats.goods[i]?.mainMakers ?? 0),
+  })),
+  ...GOODS.map(({ name }, i) => ({
+    title: `${name}: средний опыт`,
+    value: (stats: Stats) => percent(stats.goods[i]?.skill ?? 0),
+  })),
+  ...GOODS.filter((_, i) => i !== SHOWS).map((good) => ({
+    title: `${good.name}: машин`,
+    value: (stats: Stats) => whole(stats.goods[GOODS.indexOf(good)]?.machines ?? 0),
+  })),
+  { title: "Самый большой зал", value: (stats) => whole(stats.largestHall) },
   { title: TRAINING.name, value: (stats) => whole(traineeCount(stats)) },
   { title: "С телефоном", value: (stats) => optional(stats.phoneShare, percent) },
   { title: "Знают о телефоне", value: (stats) => optional(stats.phoneKnownShare, percent) },
