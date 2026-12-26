@@ -8,7 +8,8 @@ use crate::{Good, World};
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Earnings {
     pub income: f64,
-    pub talent: f64,
+    /// Талант, опыт, машины и зал: во сколько раз работник сильнее новичка с талантом 1.
+    pub strength: f64,
 }
 
 impl World {
@@ -19,33 +20,37 @@ impl World {
                 continue;
             }
             let income_days = self.income_days(bot);
+            let capacity = self.full_output(bot) * self.health(bot);
             let bots = &mut self.bots;
             bots.work_days[bot] += 1;
             // Пока бот работает недавно, это обычное среднее за все дни работы.
             let days = bots.work_days[bot].min(income_days);
             bots.income[bot] += (bots.income_today[bot] - bots.income[bot]) / f64::from(days);
+            bots.sales[bot] += (to_units(bots.taken_today[bot]) - bots.sales[bot]) / f64::from(days);
+            bots.capacity[bot] += (capacity - bots.capacity[bot]) / f64::from(days);
         }
     }
 
-    /// Средний доход и талант работающих в каждой профессии. `None` – никто не работает.
+    /// Средний доход и сила работающих в каждой профессии. `None` – никто не работает.
     pub(crate) fn earnings(&self) -> [Option<Earnings>; Good::COUNT] {
         Good::ALL.map(|profession| {
-            let (mut count, mut income, mut talent) = (0u32, 0.0, 0.0);
+            let (mut count, mut income, mut strength) = (0u32, 0.0, 0.0);
             for bot in 0..self.bots.len() {
                 if self.bots.profession[bot] == profession && !self.is_training(bot) {
                     count += 1;
                     income += self.bots.income[bot];
-                    talent += self.bots.talent[profession as usize][bot];
+                    strength += self.strength(profession, bot);
                 }
             }
             let count_f = f64::from(count);
-            (count > 0).then_some(Earnings { income: income / count_f, talent: talent / count_f })
+            (count > 0).then_some(Earnings { income: income / count_f, strength: strength / count_f })
         })
     }
 
-    /// Доход, на который бот может рассчитывать в профессии с учётом своего таланта.
+    /// Доход, на который бот может рассчитывать в профессии. Он придёт туда со своим талантом и опытом,
+    /// но без машин и без известности, поэтому дохода мастеров не ждёт.
     pub(crate) fn expected_income(&self, bot: usize, profession: Good, earnings: Earnings) -> f64 {
-        earnings.income * self.bots.talent[profession as usize][bot] / earnings.talent
+        earnings.income * self.strength(profession, bot) / earnings.strength
     }
 
     pub(crate) fn update_prices(&mut self, earnings: &[Option<Earnings>; Good::COUNT]) {
@@ -130,7 +135,7 @@ impl World {
         self.lies_stale(self.bots.profession[bot], bot) && self.lacks_food_money(bot)
     }
 
-    /// Износ инструментов и труд за полный рабочий день на единицу выпуска.
+    /// Износ инструментов, починка машин и труд за полный рабочий день на единицу выпуска.
     /// Труд стоит столько, сколько бот заработал бы в лучшей из других профессий.
     pub(crate) fn unit_cost(&self, bot: usize, earnings: &[Option<Earnings>; Good::COUNT]) -> f64 {
         let labor = Good::ALL
@@ -141,15 +146,14 @@ impl World {
         (self.wear_cost(bot, 1.0) + labor) / self.full_output(bot)
     }
 
-    /// Во сколько обходится износ инструментов за рабочий день.
+    /// Во сколько обходятся износ инструментов и починка машин за рабочий день.
     pub(crate) fn wear_cost(&self, bot: usize, labor: f64) -> f64 {
         if !self.config.switches.tool_wear || self.bots.profession[bot].is_service() {
             return 0.0;
         }
-        to_units(self.goods.own(Good::Tools, bot))
-            * self.config.production.tool_wear
-            * labor
-            * self.market_price[Good::Tools as usize]
+        let price = self.market_price[Good::Tools as usize];
+        let tools = to_units(self.goods.own(Good::Tools, bot));
+        tools * self.config.production.tool_wear * labor * price + self.daily_repair(bot) * labor * price
     }
 }
 
@@ -189,7 +193,7 @@ mod tests {
         let others = Good::ALL.into_iter().filter(|&good| good != world.bots.profession[0]);
         let talent = others.map(|good| world.bots.talent[good as usize][0]).fold(0.0, f64::max);
         let labor = cost * world.full_output(0) - world.wear_cost(0, 1.0);
-        Some(Earnings { income: labor, talent })
+        Some(Earnings { income: labor, strength: talent })
     }
 
     #[test]
@@ -317,15 +321,15 @@ mod tests {
     fn cost_includes_wear_and_best_alternative() {
         let world = world(0.0);
         let profession = world.bots.profession[0];
-        let mut earnings = Good::ALL.map(|_| Some(Earnings { income: 0.0, talent: 1.0 }));
+        let mut earnings = Good::ALL.map(|_| Some(Earnings { income: 0.0, strength: 1.0 }));
         let wear = world.wear_cost(0, 1.0) / world.full_output(0);
         assert!(wear > 0.0 && (world.unit_cost(0, &earnings) - wear).abs() < 1e-9);
 
         // Доход в своей профессии не важен, в другой – учитывается вместе с талантом.
-        earnings[profession as usize] = Some(Earnings { income: 9e9, talent: 1.0 });
+        earnings[profession as usize] = Some(Earnings { income: 9e9, strength: 1.0 });
         assert!((world.unit_cost(0, &earnings) - wear).abs() < 1e-9);
         let other = Good::ALL.into_iter().find(|&good| good != profession).unwrap();
-        earnings[other as usize] = Some(Earnings { income: 700.0, talent: 0.5 });
+        earnings[other as usize] = Some(Earnings { income: 700.0, strength: 0.5 });
         let expected = 700.0 * world.bots.talent[other as usize][0] / 0.5 / world.full_output(0);
         assert!((world.unit_cost(0, &earnings) - wear - expected).abs() < 1e-9);
     }

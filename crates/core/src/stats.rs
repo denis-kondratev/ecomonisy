@@ -2,13 +2,16 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::goods::total_units;
+use crate::goods::{Qty, total_units};
 use crate::market::Sales;
 use crate::needs::Need;
 use crate::{DAYS_PER_MONTH, Good, Money, World};
 
 /// На сколько равных промежутков делится каждая черта от 0 до 1.
 pub const TRAIT_GROUPS: usize = 5;
+
+/// Какую часть товара должны вместе делать «главные» мастера.
+const MAIN_SHARE: f64 = 0.8;
 
 /// Показатели мира на конец дня. Выпуск, продажи и доходы – с начала месяца.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -26,6 +29,9 @@ pub struct Stats {
     pub phone_owners: u32,
     /// Боты, которые знают о телефоне.
     pub phone_known: u32,
+    /// Мест в самом большом зале и зрителей в день у самого популярного артиста.
+    pub largest_hall: f64,
+    pub largest_audience: f64,
     /// По порядку `Good::ALL`.
     pub goods: [GoodStats; Good::COUNT],
     /// От самых нерешительных к самым решительным.
@@ -47,6 +53,13 @@ pub struct GoodStats {
     pub sales: f64,
     pub workers: u32,
     pub trainees: u32,
+    /// Сколько самых крупных мастеров вместе дают 80% товара за месяц. У артистов – 80% проданных билетов.
+    pub main_makers: u32,
+    /// Средний опыт и охват работников, без учеников.
+    pub skill: f64,
+    pub reach: f64,
+    /// Собранные машины у всех работников.
+    pub machines: u32,
 }
 
 /// Разброс цен у продавцов одного товара.
@@ -87,6 +100,8 @@ pub struct TraitStats {
 pub(crate) struct MonthTotals {
     days: u32,
     output: [i128; Good::COUNT],
+    /// Сколько товара дал каждый бот: `made[товар][бот]`. У артиста – проданные билеты.
+    made: [Vec<Qty>; Good::COUNT],
     foraged_food: i128,
     sales: [Sales; Good::COUNT],
     hungry_bot_days: u64,
@@ -119,7 +134,11 @@ impl World {
             self.month.sales[i].revenue += self.sales_today[i].revenue;
         }
         self.month.foraged_food += i128::from(self.goods.flows(Good::Food).foraged);
+        self.month.made.iter_mut().for_each(|made| made.resize(self.bots.len(), 0));
         for bot in 0..self.bots.len() {
+            let profession = self.bots.profession[bot];
+            let made = if profession.is_service() { &self.bots.taken_today } else { &self.bots.made_today };
+            self.month.made[profession as usize][bot] += made[bot];
             let hungry = u32::from(self.is_hungry(bot));
             let income = self.bots.income_today[bot];
             self.month.hungry_bot_days += u64::from(hungry);
@@ -184,6 +203,10 @@ impl World {
                 sales: total_units(sales.qty),
                 workers: workers[i],
                 trainees: trainees[i],
+                main_makers: main_makers(&self.month.made[i]),
+                skill: self.mean_of_workers(good, &self.bots.skill[i]),
+                reach: self.mean_of_workers(good, &self.bots.reach),
+                machines: self.workers_of(good).into_iter().map(|bot| self.machines(bot)).sum(),
             }
         });
         Stats {
@@ -195,11 +218,21 @@ impl World {
             foraged_food: total_units(self.month.foraged_food),
             phone_owners: self.bots.phone_left.iter().filter(|&&days| days > 0).count() as u32,
             phone_known: (0..self.bots.len()).filter(|&bot| self.knows_phone(bot)).count() as u32,
+            largest_hall: self.largest_hall(),
+            largest_audience: self.month.made[Good::Shows as usize]
+                .iter()
+                .max()
+                .map_or(0.0, |&most| total_units(i128::from(most)) / f64::from(self.month.days.max(1))),
             goods,
             resolve_groups: self.trait_stats(&money, &self.bots.resolve, &self.month.resolve),
             ambition_groups: self.trait_stats(&money, &self.bots.ambition, &self.month.ambition),
             envy_groups: self.trait_stats(&money, &self.bots.envy, &self.month.envy),
         }
+    }
+
+    fn mean_of_workers(&self, good: Good, values: &[f64]) -> f64 {
+        let workers = self.workers_of(good);
+        workers.iter().map(|&bot| values[bot]).sum::<f64>() / workers.len().max(1) as f64
     }
 
     fn trait_stats(
@@ -239,6 +272,20 @@ impl World {
 
 fn trait_group(value: f64) -> usize {
     ((value * TRAIT_GROUPS as f64) as usize).min(TRAIT_GROUPS - 1)
+}
+
+/// Сколько самых крупных мастеров вместе дают `MAIN_SHARE` товара. 0 – товара не было.
+fn main_makers(made: &[Qty]) -> u32 {
+    let mut sorted: Vec<i128> = made.iter().map(|&qty| i128::from(qty)).filter(|&qty| qty > 0).collect();
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    let enough = sorted.iter().sum::<i128>() as f64 * MAIN_SHARE;
+    let mut total = 0;
+    let missing = sorted.iter().take_while(|&&qty| {
+        let missing = (total as f64) < enough;
+        total += qty;
+        missing
+    });
+    missing.count() as u32
 }
 
 /// Доля суммы у самых богатых. `share` – какая часть ботов считается богатой.

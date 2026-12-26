@@ -88,9 +88,22 @@ impl World {
         let search = &self.bots.price_search[bot];
         (self.day + self.bots.price_day[bot]).is_multiple_of(period)
             && search.days >= period
-            && (good == Good::Phones || search.wanted * config.usual_sales >= config.min_sales)
+            && (good == Good::Phones || self.has_enough_sales(bot))
             // Если продавать было нечего, покупатели ничего о цене не сказали.
             && (search.sold > 0 || self.has_goods(good, bot))
+    }
+
+    /// Хватает ли обычных продаж за срок, чтобы по их числу судить о цене.
+    fn has_enough_sales(&self, bot: usize) -> bool {
+        let config = &self.config.pricing.search;
+        self.bots.price_search[bot].wanted * config.usual_sales >= config.min_sales
+    }
+
+    /// Делает ли мастер телефоны так редко, что число продаж ни о чём не говорит. С опытом и машинами он продаёт
+    /// их десятками, и тогда ищет цену, как все.
+    fn sells_rarely(&self, bot: usize) -> bool {
+        self.bots.profession[bot] == Good::Phones
+            && !(self.boost(Good::Phones, bot) > 1.0 && self.has_enough_sales(bot))
     }
 
     /// Средняя цена нескольких случайных конкурентов. `None` – конкурентов нет.
@@ -105,7 +118,7 @@ impl World {
     /// Последнее изменение цены, если после него выручка упала сильнее, чем бывает случайно.
     /// Телефон делают дольше срока пересмотра, поэтому месяц без выручки о цене ничего не говорит.
     fn failed_change(&self, bot: usize) -> Option<&Before> {
-        if self.bots.profession[bot] == Good::Phones {
+        if self.sells_rarely(bot) {
             return None;
         }
         let search = &self.bots.price_search[bot];
@@ -122,7 +135,7 @@ impl World {
         let search = &self.bots.price_search[bot];
         let price = self.price(self.bots.profession[bot], bot);
         let gap = rivals.map_or(0.0, |rivals| rivals / price - 1.0);
-        let (hot, weak) = if self.bots.profession[bot] == Good::Phones {
+        let (hot, weak) = if self.sells_rarely(bot) {
             self.phone_demand(bot, search.sold)
         } else {
             let usual = search.wanted * config.usual_sales;
@@ -308,7 +321,7 @@ mod tests {
             world.config.switches.cost_floor = true;
             change(&mut world);
             // Себестоимость заведомо выше цены.
-            let earnings = [Some(Earnings { income: 1e9, talent: 1.0 }); Good::COUNT];
+            let earnings = [Some(Earnings { income: 1e9, strength: 1.0 }); Good::COUNT];
             world.search_prices(&earnings);
             world.price(Good::Clothes, 0)
         };
@@ -446,7 +459,7 @@ mod tests {
             if poor {
                 world.config.pricing.food_reserve_days = 1e6;
             }
-            world.search_prices(&[Some(Earnings { income: 1e9, talent: 1.0 }); Good::COUNT]);
+            world.search_prices(&[Some(Earnings { income: 1e9, strength: 1.0 }); Good::COUNT]);
             world.price(Good::Shows, 0)
         };
         assert!(price(false) > PRICE);

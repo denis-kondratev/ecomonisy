@@ -83,19 +83,26 @@ fn history_hash(config: WorldConfig, goods: &[Good]) -> String {
     format!("{hash:016x}")
 }
 
+fn without_growth() -> WorldConfig {
+    let mut config = default_world().config().clone();
+    config.switches.skill = false;
+    config.switches.machines = false;
+    config.switches.reach = false;
+    config
+}
+
 /// Мир этапа 2а: без развития мастера в нём не меняется ни одна монета и ни один товар.
 /// Файл снят с ядра этапа 2а и больше не обновляется.
 #[test]
 fn stage_two_a_world_is_unchanged() {
-    let config = default_world().config().clone();
-    assert_eq!(history_hash(config, &Good::ALL), include_str!("stage-2a.txt").trim());
+    assert_eq!(history_hash(without_growth(), &Good::ALL), include_str!("stage-2a.txt").trim());
 }
 
 /// Мир этапа 1: выключенные новинки не должны менять в нём ни одной монеты и ни одного товара.
 /// Файл снят с ядра этапа 1 и больше не обновляется.
 #[test]
 fn stage_one_world_is_unchanged() {
-    let mut config = default_world().config().clone();
+    let mut config = without_growth();
     config.switches.entertainment = false;
     config.switches.phones = false;
     config.switches.standing_out = false;

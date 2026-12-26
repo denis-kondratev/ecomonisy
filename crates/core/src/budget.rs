@@ -89,11 +89,13 @@ impl World {
         Ok(())
     }
 
-    /// Инструменты – вложение с отдельным бюджетом: бот докупает их, пока они окупаются за заданный срок.
+    /// Инструменты – вложение с отдельным бюджетом: бот докупает их, пока они окупаются за заданный срок,
+    /// а потом собирает на машину, если она нужна.
     fn invest_in_tools(&mut self, bot: usize, fair: &mut Fair, rng: &mut Rng) -> Result<(), SimError> {
         let budget = self.budget(bot, self.config.market.tools_share);
         let price = self.find_offers(Good::Tools, bot, fair, rng);
-        let qty = self.whole_lots(Good::Tools, self.profitable_tools(bot, price));
+        let working = self.whole_lots(Good::Tools, self.profitable_tools(bot, price));
+        let qty = working + self.missing_for_machine(bot);
         let wish = Wish { good: Good::Tools, qty, price, value: if qty > 0 { 1.0 } else { 0.0 } };
         if self.is_review_day(bot) {
             let pace = self.daily_saving(budget);
@@ -101,7 +103,9 @@ impl World {
                 self.reviewed(bot, &self.bots.tool_savings[bot], &[wish], budget, pace);
         }
         if qty > 0 {
+            let before = self.goods.own(Good::Tools, bot);
             self.obtain(bot, wish, budget, budget, fair)?;
+            self.buy_machine_tools(bot, working, self.goods.own(Good::Tools, bot) - before)?;
         }
         Ok(())
     }
@@ -149,6 +153,7 @@ impl World {
         self.goods.hand_over(good, bot, bot, qty)?;
         if good == self.bots.profession[bot] {
             self.bots.price_search[bot].record_own_use(qty);
+            self.bots.taken_today[bot] += qty;
         }
         let cost = to_units(qty) * price;
         self.bots.income_today[bot] += cost;

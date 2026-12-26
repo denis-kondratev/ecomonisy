@@ -67,6 +67,7 @@ impl World {
         } else {
             self.goods.hand_over(old, bot, bot, unfinished)?;
         }
+        self.dismantle_machines(bot)?;
         let bots = &mut self.bots;
         bots.profession[bot] = profession;
         // Кто идёт делать телефоны, тот о них знает.
@@ -75,6 +76,9 @@ impl World {
         bots.career_changes[bot] += 1;
         bots.work_days[bot] = 0;
         bots.income[bot] = 0.0;
+        (bots.sales[bot], bots.capacity[bot]) = (0.0, 0.0);
+        // В новом деле бота ещё никто не знает.
+        bots.reach[bot] = self.config.reach.start;
         bots.price_search[bot] = PriceSearch::default();
         // Во время учёбы инструменты не нужны, а потом расчёт будет другим.
         bots.tool_savings[bot] = Savings::default();
@@ -89,7 +93,8 @@ impl World {
         let food_cost = self.config.consumption.food_per_day * self.market_price[Good::Food as usize];
         let empty = Earnings {
             income: best_income.max(food_cost) * self.config.career.empty_income_factor,
-            talent: self.config.talent.mean,
+            // Тех, с кем сравнивать, нет, поэтому считаем их обычными новичками.
+            strength: self.config.talent.mean,
         };
         Good::ALL
             .into_iter()
@@ -194,7 +199,9 @@ mod tests {
                     }
                 }
                 assert_eq!(working(&world, lost), 0);
-                live(&mut world, 90);
+                // Пока цена еды не выросла, прежний доход всех устраивает, а доход первых новичков считают
+                // с нуля. С опытом новичок ждёт меньше мастера, поэтому возвращаются дней на 20 позже.
+                live(&mut world, 180);
                 assert!(working(&world, lost) > 10, "seed {seed}: {lost:?} {}", working(&world, lost));
             }
         }

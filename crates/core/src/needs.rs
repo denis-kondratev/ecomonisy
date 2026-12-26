@@ -38,6 +38,7 @@ impl World {
             self.goods.hand_over(Good::Food, bot, bot, qty)?;
             if self.bots.profession[bot] == Good::Food {
                 self.bots.price_search[bot].record_own_use(qty);
+                self.bots.taken_today[bot] += qty;
             }
             // Свой товар – тоже доход, иначе фермер казался бы беднее, чем он есть.
             self.bots.income_today[bot] += to_units(qty) * price;

@@ -133,6 +133,8 @@ struct Store {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Goods {
     stores: [Store; Good::COUNT],
+    /// Инструменты, вложенные в машины, в том числе в недостроенную. Это тоже запас: они сходятся при сверке.
+    installed: Vec<Qty>,
 }
 
 impl Goods {
@@ -143,7 +145,7 @@ impl Goods {
             shop: vec![0; population],
             flows: Flows { opening: qty * population as Qty, ..Flows::default() },
         });
-        Self { stores }
+        Self { stores, installed: vec![0; population] }
     }
 
     pub fn own(&self, good: Good, bot: usize) -> Qty {
@@ -206,6 +208,26 @@ impl Goods {
         Ok(())
     }
 
+    pub fn installed(&self, bot: usize) -> Qty {
+        self.installed[bot]
+    }
+
+    /// Рабочие инструменты становятся частью машины.
+    pub fn install(&mut self, bot: usize, qty: Qty) -> Result<(), GoodsError> {
+        withdraw(&mut self.stores[Good::Tools as usize].own, Good::Tools, bot, qty)?;
+        self.installed[bot] += qty;
+        Ok(())
+    }
+
+    /// Разбирает машины бота: `returned` инструментов снова рабочие, остальное – лом.
+    pub fn dismantle(&mut self, bot: usize, returned: Qty) -> Result<(), GoodsError> {
+        withdraw(&mut self.installed, Good::Tools, bot, returned)?;
+        let store = &mut self.stores[Good::Tools as usize];
+        store.own[bot] += returned;
+        store.flows.worn += std::mem::take(&mut self.installed[bot]);
+        Ok(())
+    }
+
     /// Непроданное пропадает.
     pub fn lose(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), GoodsError> {
         let store = &mut self.stores[good as usize];
@@ -226,7 +248,8 @@ impl Goods {
     pub fn verify(&self) -> Result<(), GoodsError> {
         for good in Good::ALL {
             let store = &self.stores[good as usize];
-            let stored = store.own.iter().chain(&store.shop).sum();
+            let installed = if good == Good::Tools { self.installed.as_slice() } else { &[] };
+            let stored = store.own.iter().chain(&store.shop).chain(installed).sum();
             let expected = store.flows.closing();
             if stored != expected {
                 return Err(GoodsError::Imbalance { good, stored, expected, flows: store.flows.clone() });
