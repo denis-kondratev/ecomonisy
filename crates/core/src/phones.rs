@@ -1,8 +1,106 @@
 //! Телефон: сколько служит, как его делают и сколько на него готовы копить (раздел 4 описания).
 
+use crate::choice::Shopper;
 use crate::goods::{Qty, UNIT, to_qty, to_units};
 use crate::rng::Purpose;
-use crate::{Good, SimError, World, math};
+use crate::{Good, Money, SimError, World, math};
+
+/// Что мешает боту без телефона его купить. На мир не влияет, нужно только для отчётов.
+#[derive(Clone, Copy, Debug)]
+pub struct PhoneBarrier {
+    pub reason: PhoneReason,
+    /// На что бот копит.
+    pub goal: Option<Good>,
+    /// Сколько он может откладывать в день.
+    pub pace: Money,
+    /// Самый дешёвый телефон на рынке. `None` – никто не продаёт.
+    pub cheapest: Option<f64>,
+    /// Насколько хочется простой телефон: 1 – ради него бот готов копить наибольший срок.
+    pub want: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhoneReason {
+    /// Не слышал о телефонах или ещё не решился.
+    NotReady,
+    NoOffers,
+    /// Самый дешёвый не купить, даже если копить наибольший срок.
+    TooDear,
+    /// Скопить можно, но телефон не стоит для бота своих денег.
+    WeakWant,
+    /// Телефон стоит своих денег, но копит бот на другое.
+    OtherGoal,
+    Saving,
+    /// Ничто не мешает: ждёт дня пересмотра или не встретил подходящего.
+    Nothing,
+}
+
+impl PhoneReason {
+    pub const ALL: [Self; 7] = [
+        Self::NotReady,
+        Self::NoOffers,
+        Self::TooDear,
+        Self::WeakWant,
+        Self::OtherGoal,
+        Self::Saving,
+        Self::Nothing,
+    ];
+
+    /// Имя в CSV.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::NotReady => "not_ready",
+            Self::NoOffers => "no_offers",
+            Self::TooDear => "too_dear",
+            Self::WeakWant => "weak_want",
+            Self::OtherGoal => "other_goal",
+            Self::Saving => "saving",
+            Self::Nothing => "nothing",
+        }
+    }
+}
+
+impl World {
+    /// Все телефоны, которые остались на рынке к вечеру: цена и качество.
+    pub fn phone_offers(&self) -> Vec<(f64, f64)> {
+        let good = Good::Phones;
+        let sellers = (0..self.bots.len()).filter(|&bot| self.has_goods(good, bot));
+        sellers.map(|bot| (self.price(good, bot), self.goods.shop_quality(good, bot))).collect()
+    }
+
+    /// Почему у бота нет телефона. `None` – телефон есть. `offers` – из `phone_offers`.
+    pub fn phone_barrier(&self, bot: usize, offers: &[(f64, f64)]) -> Option<PhoneBarrier> {
+        if self.has_phone(bot) || self.goods.own(Good::Phones, bot) >= UNIT {
+            return None;
+        }
+        let usual = self.budget(bot, self.config.market.daily_share);
+        let savings = &self.bots.need_savings[bot];
+        let pace = self.pace(bot, usual);
+        let limit = savings.amount as f64 + pace as f64 * self.config.market.max_saving_days;
+        let shopper = Shopper { pace: pace as f64, limit, ..Shopper::plain(bot) };
+        let cheapest = offers.iter().map(|offer| offer.0).min_by(f64::total_cmp);
+        let is_worth = |&(price, quality): &(f64, f64)| {
+            price <= limit && self.worth(Good::Phones, &shopper, quality) > price
+        };
+        let reason = if !self.is_ready_for_phone(bot) {
+            PhoneReason::NotReady
+        } else if savings.goal == Some(Good::Phones) {
+            PhoneReason::Saving
+        } else if cheapest.is_none() {
+            PhoneReason::NoOffers
+        } else if cheapest.is_some_and(|price| price > limit) {
+            PhoneReason::TooDear
+        } else if !offers.iter().any(is_worth) {
+            PhoneReason::WeakWant
+        } else if savings.goal.is_some() {
+            PhoneReason::OtherGoal
+        } else {
+            PhoneReason::Nothing
+        };
+        let want = self.phone_gain(bot, 1.0) / self.config.phones.full_want;
+        Some(PhoneBarrier { reason, goal: savings.goal, pace, cheapest, want })
+    }
+}
 
 impl World {
     /// Есть ли у бота работающий телефон. Купленный сегодня начинает работать вечером,

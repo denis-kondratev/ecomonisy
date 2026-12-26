@@ -29,6 +29,7 @@ pub use error::SimError;
 pub use goods::{Good, Goods, GoodsError, Qty};
 pub use ledger::{AccountId, COIN, Ledger, LedgerError, Money};
 pub use market::Purchase;
+pub use phones::{PhoneBarrier, PhoneReason};
 pub use pricing::MIN_PRICE;
 pub use social::live_nearby;
 pub use stats::{

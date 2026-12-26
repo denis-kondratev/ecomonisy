@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use economy_core::{DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Purchase, QualityStats, Tier, WEALTH_GROUPS, World};
+use economy_core::{
+    DAYS_PER_MONTH, DAYS_PER_YEAR, Good, PhoneReason, Purchase, QualityStats, Tier, WEALTH_GROUPS, World,
+};
 
 /// До этого качества вещь простая: столько умеет и новичок. Со второго она вдвое полезнее простой.
 const SIMPLE_BELOW: f64 = 2.0;
@@ -16,7 +18,51 @@ pub struct QualityDiary {
     /// Работающие телефоны, которые сменили на лучшие.
     replaced: f64,
     homes: [Home; WEALTH_GROUPS],
+    phones: [PhoneGroup; WEALTH_GROUPS],
     years: Vec<QualityYear>,
+}
+
+/// Телефоны пятой части ботов: у кого есть, а у кого нет и почему. Суммы по концам месяцев.
+#[derive(Clone, Copy, Default)]
+pub struct PhoneGroup {
+    months: f64,
+    owners: f64,
+    without: f64,
+    reasons: [f64; PhoneReason::ALL.len()],
+    /// На что копят те, у кого телефона нет.
+    goals: [f64; Good::COUNT],
+    pace: f64,
+    cheapest: f64,
+    want: f64,
+    /// Телефоны, которые есть в последний день года.
+    last_owners: f64,
+    last_quality: f64,
+}
+
+impl PhoneGroup {
+    /// Среднее качество телефонов, которыми группа владеет в конце года.
+    pub fn owned_quality(&self) -> Option<f64> {
+        (self.last_owners > 0.0).then(|| self.last_quality / self.last_owners)
+    }
+
+    /// Доли – от всех ботов группы.
+    fn named(&self) -> Vec<(String, f64)> {
+        let share = |sum: f64| sum / self.months.max(1.0);
+        let mut rows = vec![("phone_owners".to_string(), share(self.owners))];
+        rows.extend(self.owned_quality().map(|quality| ("phone_own_quality".to_string(), quality)));
+        if self.without > 0.0 {
+            // Сколько дней копить на самый дешёвый телефон, если откладывать всё, что можно.
+            rows.push(("nophone_days".to_string(), self.cheapest / self.pace.max(1.0)));
+            rows.push(("nophone_pace".to_string(), self.pace / self.without));
+            rows.push(("nophone_cheapest".to_string(), self.cheapest / self.without));
+            rows.push(("nophone_want".to_string(), self.want / self.without));
+        }
+        let reasons = PhoneReason::ALL.iter().zip(self.reasons);
+        rows.extend(reasons.map(|(reason, sum)| (format!("nophone_{}", reason.key()), share(sum))));
+        let goals = Good::ALL.iter().zip(self.goals).filter(|(good, _)| good.has_quality());
+        rows.extend(goals.map(|(good, sum)| (format!("nophone_goal_{}", good.key()), share(sum))));
+        rows
+    }
 }
 
 /// Как живёт пятая часть ботов, в среднем по концам месяцев. Размер дома – в долях обычного.
@@ -40,6 +86,8 @@ pub struct QualityYear {
     pub fifth_spent: [f64; WEALTH_GROUPS],
     /// `None` – домов в этом мире нет.
     pub homes: Option<[Home; WEALTH_GROUPS]>,
+    /// `None` – телефонов в этом мире ещё нет.
+    pub phones: Option<[PhoneGroup; WEALTH_GROUPS]>,
     /// По ключу товара. Нет товара – его не покупали.
     pub goods: BTreeMap<&'static str, GoodYear>,
 }
@@ -86,6 +134,11 @@ impl QualityYear {
                 homes.map(|home| (home.furnished > 0.0).then_some(home.furniture_quality)),
             ));
         }
+        for (fifth, group) in (1..).zip(self.phones.iter().flatten()) {
+            rows.extend(
+                group.named().into_iter().map(|(name, value)| (format!("{name}_fifth{fifth}"), value)),
+            );
+        }
         for (key, good) in &self.goods {
             let plain = [
                 ("sold", good.sold),
@@ -118,6 +171,9 @@ impl QualityDiary {
         if world.day().is_multiple_of(DAYS_PER_MONTH) && world.is_available(Good::Housing) {
             self.visit_homes(world);
         }
+        if world.day().is_multiple_of(DAYS_PER_MONTH) && world.is_available(Good::Phones) {
+            self.visit_phones(world);
+        }
         if world.day().is_multiple_of(DAYS_PER_YEAR) {
             let money: f64 = world.bot_money().iter().map(|&money| money as f64).sum();
             let mut year = summarize(&std::mem::take(&mut self.purchases), money);
@@ -130,16 +186,39 @@ impl QualityDiary {
                     ..sum
                 })
             });
+            year.phones = world.is_available(Good::Phones).then(|| std::mem::take(&mut self.phones));
             self.years.push(year);
         }
     }
 
+    fn visit_phones(&mut self, world: &World) {
+        let offers = world.phone_offers();
+        let is_last = world.day().is_multiple_of(DAYS_PER_YEAR);
+        for (fifth, bot) in by_fifths(world) {
+            let group = &mut self.phones[fifth];
+            group.months += 1.0;
+            let Some(barrier) = world.phone_barrier(bot, &offers) else {
+                group.owners += 1.0;
+                if is_last {
+                    group.last_owners += 1.0;
+                    group.last_quality += world.bot(bot).phone_quality;
+                }
+                continue;
+            };
+            group.without += 1.0;
+            group.reasons[barrier.reason as usize] += 1.0;
+            if let Some(goal) = barrier.goal {
+                group.goals[goal as usize] += 1.0;
+            }
+            group.pace += barrier.pace as f64;
+            group.cheapest += barrier.cheapest.unwrap_or(world.market_price(Good::Phones));
+            group.want += barrier.want;
+        }
+    }
+
     fn visit_homes(&mut self, world: &World) {
-        let money = world.bot_money();
-        let mut order: Vec<usize> = (0..money.len()).collect();
-        order.sort_by_key(|&bot| money[bot]);
-        for (place, &bot) in order.iter().enumerate() {
-            let (view, home) = (world.bot(bot), &mut self.homes[place * WEALTH_GROUPS / order.len()]);
+        for (fifth, bot) in by_fifths(world) {
+            let (view, home) = (world.bot(bot), &mut self.homes[fifth]);
             home.size += view.home / world.config().housing.usual_size;
             home.furniture += view.furniture;
             home.months += 1.0;
@@ -153,6 +232,15 @@ impl QualityDiary {
     pub fn finish(self) -> Vec<QualityYear> {
         self.years
     }
+}
+
+/// Все боты от бедных к богатым, с номером своей пятой части.
+fn by_fifths(world: &World) -> impl Iterator<Item = (usize, usize)> {
+    let money = world.bot_money();
+    let mut order: Vec<usize> = (0..money.len()).collect();
+    order.sort_by_key(|&bot| money[bot]);
+    let count = order.len();
+    order.into_iter().enumerate().map(move |(place, bot)| (place * WEALTH_GROUPS / count, bot))
 }
 
 fn units(purchase: &Purchase) -> f64 {
