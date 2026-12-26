@@ -107,6 +107,28 @@ fn with_old_money(mut config: WorldConfig) -> WorldConfig {
 /// Товары, которые были в мире до этапа 2д.1.
 const BEFORE_HOMES: [Good; 5] = [Good::Food, Good::Clothes, Good::Tools, Good::Shows, Good::Phones];
 
+/// Товары, которые были в мире на этапе 2д.1.
+const WITH_HOMES: [Good; 7] = [
+    Good::Food,
+    Good::Clothes,
+    Good::Tools,
+    Good::Shows,
+    Good::Phones,
+    Good::Housing,
+    Good::Furniture,
+];
+
+/// Мир этапа 2д.1, шесть лет. Файл снят с ядра этапа 2д.1 и больше не обновляется.
+#[test]
+fn stage_two_d_one_world_is_unchanged() {
+    assert_eq!(history_hash(stage_two_d_one(), &WITH_HOMES, 72), include_str!("stage-2d1.txt").trim());
+}
+
+/// Настройки этапа 2д.1.
+fn stage_two_d_one() -> WorldConfig {
+    default_world().config().clone()
+}
+
 /// Мир этапа 2в.1, шесть лет. Файл снят с ядра этапа 2в.1 и больше не обновляется.
 #[test]
 fn stage_two_c_one_world_is_unchanged() {
@@ -115,7 +137,7 @@ fn stage_two_c_one_world_is_unchanged() {
 
 /// Настройки этапа 2в.1.
 fn stage_two_c_one() -> WorldConfig {
-    let mut config = default_world().config().clone();
+    let mut config = stage_two_d_one();
     config.switches.leftover_floor = false;
     config.switches.housing = false;
     config.switches.furniture = false;
