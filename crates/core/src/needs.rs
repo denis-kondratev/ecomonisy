@@ -15,11 +15,13 @@ pub(crate) enum Need {
     /// Удобство.
     Comfort,
     Pleasure,
+    /// Развитие: уроки.
+    Development,
     Status,
 }
 
 impl Need {
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 9;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Food,
         Self::Clothes,
@@ -28,6 +30,7 @@ impl Need {
         Self::Connection,
         Self::Comfort,
         Self::Pleasure,
+        Self::Development,
         Self::Status,
     ];
 }
@@ -36,8 +39,16 @@ impl Need {
 pub(crate) type Effects = [f64; Need::COUNT];
 
 /// Товары, которые бот покупает для себя.
-pub(crate) const PERSONAL: [Good; 7] =
-    [Good::Food, Good::Clothes, Good::Shows, Good::Phones, Good::Housing, Good::Furniture, Good::Medicine];
+pub(crate) const PERSONAL: [Good; 8] = [
+    Good::Food,
+    Good::Clothes,
+    Good::Shows,
+    Good::Phones,
+    Good::Housing,
+    Good::Furniture,
+    Good::Medicine,
+    Good::Lessons,
+];
 
 impl World {
     /// Производитель еды сначала ест своё и продаёт остальное, в том числе остатки от прошлой профессии.
@@ -71,7 +82,7 @@ impl World {
             Good::Shows => to_qty(f64::from(u8::from(self.wants_show(bot)))),
             Good::Phones => to_qty(f64::from(u8::from(self.is_ready_for_phone(bot)))),
             // Сколько чужой работы стоит купить, зависит от цены: это решается у прилавка.
-            Good::Housing | Good::Medicine => 0,
+            Good::Housing | Good::Medicine | Good::Lessons => 0,
             Good::Furniture => to_qty(self.room_for(good, bot)),
         };
         (target - self.goods.own(good, bot)).max(0)
@@ -115,6 +126,7 @@ impl World {
             self.goods.wear(Good::Clothes, bot, worn)?;
 
             self.live_at_home(bot, &mut gains)?;
+            self.enjoy(bot, &mut gains, Good::Lessons, to_units(self.goods.own(Good::Lessons, bot)));
 
             // Билет действует в день покупки.
             let tickets = self.goods.own(Good::Shows, bot);
@@ -156,6 +168,7 @@ impl World {
             Good::Food => effects[Need::Food as usize] = needs.food.effect,
             Good::Clothes => effects[Need::Clothes as usize] = needs.clothes.effect * useful,
             Good::Tools | Good::Housing | Good::Medicine => {}
+            Good::Lessons => effects[Need::Development as usize] = needs.development.effect,
             Good::Furniture => effects[Need::Comfort as usize] = needs.comfort.effect * useful,
             Good::Shows => effects[Need::Pleasure as usize] = needs.pleasure.effect * useful,
             Good::Phones => {
@@ -237,7 +250,9 @@ impl World {
             Good::Shows => 1.0,
             // Телефон служит долго, поэтому за день тратится малая его часть.
             Good::Phones => 1.0 / self.config.phones.lifetime,
-            Good::Housing | Good::Furniture | Good::Medicine => return self.money_benefit(good, bot, 1.0),
+            Good::Housing | Good::Furniture | Good::Medicine | Good::Lessons => {
+                return self.money_benefit(good, bot, 1.0);
+            }
         };
         let effects = self.effects(good, bot);
         let used = Need::ALL.into_iter().filter(|&need| effects[need as usize] > 0.0);
@@ -252,6 +267,7 @@ impl World {
             Need::Health => self.is_available(Good::Medicine),
             Need::Comfort => self.is_available(Good::Furniture),
             Need::Connection | Need::Status => self.is_available(Good::Phones),
+            Need::Development => self.is_available(Good::Lessons),
             Need::Pleasure => self.is_available(Good::Shows) || self.is_available(Good::Phones),
         }
     }

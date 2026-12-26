@@ -141,6 +141,7 @@ impl World {
         self.review_work();
         self.close_services()?;
         self.practise();
+        self.learn()?;
         self.spread_fame();
         self.continue_training();
         self.reconsider_professions(&earnings)?;
@@ -244,6 +245,8 @@ impl World {
             Good::Housing => self.config.switches.housing,
             Good::Furniture => self.config.switches.housing && self.config.switches.furniture,
             Good::Medicine => self.config.switches.medicine,
+            // Без опыта учить нечему.
+            Good::Lessons => self.config.switches.lessons && self.config.switches.skill,
         }
     }
 

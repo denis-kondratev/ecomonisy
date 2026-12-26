@@ -143,7 +143,7 @@ impl World {
             && !self.may_find(good, &self.shopper(good, bot, usual, pace), fair)
     }
 
-    /// Нанять мастера на часть дня: построить дом или вылечиться. Голодному не до того.
+    /// Нанять мастера на часть дня: построить дом, вылечиться или взять урок. Голодному не до того.
     fn hiring_wish(&self, good: Good, bot: usize, fair: &mut Fair) -> Wish {
         let market_price = self.market_price[good as usize];
         let nothing = Wish::plain(good, 0, market_price, 0.0, 0.0);
@@ -155,13 +155,22 @@ impl World {
         }
         let purpose = match good {
             Good::Medicine => Purpose::MedicineOffers,
+            Good::Lessons => Purpose::LessonOffers,
             _ => Purpose::HousingOffers,
         };
         let mut rng = self.rng(bot, purpose);
-        let price = self.find_offers(good, bot, fair, &mut rng);
+        let mut price = self.find_offers(good, bot, fair, &mut rng);
+        // Дом себе построить и вылечить себя можно, а выучить самого себя – нет.
+        let own_price = (good != Good::Lessons).then_some(market_price);
+        if own_price.is_none() {
+            let Some(&cheapest) = fair.offers_mut(good).first() else {
+                return nothing;
+            };
+            price = self.price(good, cheapest);
+        }
         let qty = self.worth_taking(good, &shopper, 1.0, price);
         let value = if qty > 0 { self.benefit(good, bot) / price } else { 0.0 };
-        Wish { shopper: Some(shopper), ..Wish::plain(good, qty, price, value, market_price) }
+        Wish { shopper: Some(shopper), own_price, ..Wish::plain(good, qty, price, value, market_price) }
     }
 
     /// С чем бот подходит к прилавку: сколько может отложить и на что уже копит.

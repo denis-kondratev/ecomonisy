@@ -84,6 +84,7 @@ impl World {
                 housing.worth * money * want / self.home_size(bot).max(to_units(1))
             }
             Good::Medicine => self.medicine_worth(shopper),
+            Good::Lessons => self.lesson_worth(shopper),
             Good::Food | Good::Tools => 0.0,
         }
     }
@@ -226,6 +227,7 @@ impl World {
                 let size = self.home_size(shopper.bot);
                 to_qty(size.max(to_units(1)) * worth / price - size)
             }
+            Good::Lessons => to_qty(self.lesson_left(shopper.bot)),
             Good::Medicine => to_qty(self.medicine_worth_taking(shopper.bot, worth, price)),
             _ => UNIT,
         }
@@ -501,7 +503,9 @@ mod tests {
         };
         // Сначала в тысячу раз, чтобы округление до монеты ничего не решало.
         let base = scaled(1000);
-        for good in [Good::Clothes, Good::Shows, Good::Housing, Good::Furniture, Good::Medicine] {
+        for good in
+            [Good::Clothes, Good::Shows, Good::Housing, Good::Furniture, Good::Medicine, Good::Lessons]
+        {
             let count = base.iter().filter(|purchase| purchase.0 == good).count();
             assert!(count > 3, "{good:?}: {count}");
         }

@@ -25,10 +25,12 @@ pub enum Good {
     Furniture,
     /// Время врача.
     Medicine,
+    /// Время учителя. Единица – урок одному ученику.
+    Lessons,
 }
 
 impl Good {
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 9;
     /// Новые товары – только в конец: по этому порядку боты получают таланты.
     pub const ALL: [Self; Self::COUNT] = [
         Self::Food,
@@ -39,6 +41,7 @@ impl Good {
         Self::Housing,
         Self::Furniture,
         Self::Medicine,
+        Self::Lessons,
     ];
 
     /// Имя в настройках и CSV.
@@ -52,6 +55,7 @@ impl Good {
             Self::Housing => "housing",
             Self::Furniture => "furniture",
             Self::Medicine => "medicine",
+            Self::Lessons => "lessons",
         }
     }
 
@@ -72,7 +76,7 @@ impl Good {
 
     /// Мастера нанимают на любую часть дня. Утром ещё не известно, сколько он сегодня проработает.
     pub fn is_hired(self) -> bool {
-        matches!(self, Self::Housing | Self::Medicine)
+        matches!(self, Self::Housing | Self::Medicine | Self::Lessons)
     }
 
     /// Помогают ли в этом деле инструменты и машины. Артисту – нет.

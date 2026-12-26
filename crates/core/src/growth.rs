@@ -25,7 +25,7 @@ impl World {
     }
 
     /// Во сколько раз опыт ускоряет работу: от 1 у новичка до `top_skill`.
-    fn skill_factor(&self, profession: Good, bot: usize) -> f64 {
+    pub(crate) fn skill_factor(&self, profession: Good, bot: usize) -> f64 {
         if !self.config.switches.skill {
             return 1.0;
         }

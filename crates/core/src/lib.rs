@@ -11,6 +11,7 @@ pub mod goods;
 mod growth;
 mod home;
 pub mod ledger;
+mod lessons;
 mod market;
 pub mod math;
 mod medicine;
