@@ -86,7 +86,9 @@ impl World {
             let price = match good {
                 Good::Food | Good::Clothes => self.find_offers(good, bot, fair, rng),
                 _ if qty == 0 => self.market_price[good as usize],
-                Good::Furniture | Good::Phones if self.is_hopeless(good, bot, usual, pace, fair) => {
+                Good::Furniture | Good::Phones | Good::Shows
+                    if self.is_hopeless(good, bot, usual, pace, fair) =>
+                {
                     fair.offers_mut(good).clear();
                     self.market_price[good as usize]
                 }
@@ -133,13 +135,13 @@ impl World {
         self.daily_saving(usual).min(usual - food_cost as Money).max(0)
     }
 
-    /// Не нашёл бы ничего подходящего, даже обойдя весь рынок. Телефоны проверяем, только пока никто не
+    /// Не нашёл бы ничего подходящего, даже обойдя весь рынок. Телефоны и билеты проверяем, только пока никто не
     /// распродался: иначе пропущенный поиск изменил бы то, что увидят следующие.
     fn is_hopeless(&self, good: Good, bot: usize, usual: Money, pace: Money, fair: &Fair) -> bool {
         self.is_judged_by_quality(good)
             // Свою вещь мастер ценит не по той цене, которую просит с других.
             && !self.has_goods(good, bot)
-            && (good != Good::Phones || fair.is_fresh(good))
+            && (good == Good::Furniture || fair.is_fresh(good))
             && !self.may_find(good, &self.shopper(good, bot, usual, pace), fair)
     }
 
@@ -391,7 +393,7 @@ impl World {
 
     /// Округляет вниз до целых штук, если товар не делится.
     pub(crate) fn whole_lots(&self, good: Good, qty: Qty) -> Qty {
-        qty - qty % self.lot(good)
+        if self.config.goods.get(good).whole_units { qty - qty % UNIT } else { qty }
     }
 
     /// Наименьшее количество, которое можно продать.

@@ -160,7 +160,14 @@ impl World {
         if known_tools == tools {
             return factor;
         }
-        let factor = count();
+        let factor = match self.capital_table.get(tools as usize) {
+            Some(cell) if cell.get().is_nan() => {
+                cell.set(count());
+                cell.get()
+            }
+            Some(cell) => cell.get(),
+            None => count(),
+        };
         known.set((tools, factor));
         factor
     }

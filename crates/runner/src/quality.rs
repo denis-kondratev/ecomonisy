@@ -14,7 +14,8 @@ const MAIN_SHARE: f64 = 0.8;
 
 #[derive(Default)]
 pub struct QualityDiary {
-    purchases: Vec<Purchase>,
+    /// По товарам, за год. Место под них не освобождаем: выделять его заново каждый год долго.
+    purchases: [Vec<Purchase>; Good::COUNT],
     /// Работающие телефоны, которые сменили на лучшие.
     replaced: f64,
     homes: [Home; WEALTH_GROUPS],
@@ -44,6 +45,12 @@ impl PhoneGroup {
     /// Среднее качество телефонов, которыми группа владеет в конце года.
     pub fn owned_quality(&self) -> Option<f64> {
         (self.last_owners > 0.0).then(|| self.last_quality / self.last_owners)
+    }
+
+    #[cfg(test)]
+    pub fn owning(quality: Option<f64>) -> Self {
+        let (last_owners, last_quality) = quality.map_or((0.0, 0.0), |quality| (1.0, quality));
+        Self { last_owners, last_quality, ..Self::default() }
     }
 
     /// Доли – от всех ботов группы.
@@ -172,7 +179,9 @@ impl QualityDiary {
 
     /// Вызывается каждый вечер.
     pub fn record(&mut self, world: &World) {
-        self.purchases.extend(world.purchases());
+        for purchase in world.purchases() {
+            self.purchases[purchase.good as usize].push(*purchase);
+        }
         self.replaced += world.goods().flows(Good::Phones).discarded as f64 / 1000.0;
         if world.day().is_multiple_of(DAYS_PER_MONTH) && world.is_available(Good::Housing) {
             self.visit_homes(world);
@@ -182,7 +191,8 @@ impl QualityDiary {
         }
         if world.day().is_multiple_of(DAYS_PER_YEAR) {
             let money: f64 = world.bot_money().iter().map(|&money| money as f64).sum();
-            let mut year = summarize(&std::mem::take(&mut self.purchases), money);
+            let mut year = summarize(&self.purchases, money);
+            self.purchases.iter_mut().for_each(Vec::clear);
             year.phones_replaced = std::mem::take(&mut self.replaced);
             year.homes = world.is_available(Good::Housing).then(|| {
                 std::mem::take(&mut self.homes).map(|sum| Home {
@@ -259,20 +269,16 @@ fn units(purchase: &Purchase) -> f64 {
     purchase.qty as f64 / 1000.0
 }
 
-fn summarize(purchases: &[Purchase], money: f64) -> QualityYear {
+fn summarize(purchases: &[Vec<Purchase>; Good::COUNT], money: f64) -> QualityYear {
     let mut year = QualityYear::default();
-    for purchase in purchases {
+    for purchase in purchases.iter().flatten() {
         year.fifth_spent[usize::from(purchase.fifth)] += purchase.cost as f64;
     }
     if money > 0.0 {
         year.turnover = year.fifth_spent.iter().sum::<f64>() / money / f64::from(DAYS_PER_YEAR);
     }
-    let mut by_good: [Vec<Purchase>; Good::COUNT] = Default::default();
-    for purchase in purchases {
-        by_good[purchase.good as usize].push(*purchase);
-    }
-    for (good, bought) in Good::ALL.into_iter().zip(by_good) {
-        let Some(quality) = QualityStats::of(&bought) else {
+    for (good, bought) in Good::ALL.into_iter().zip(purchases) {
+        let Some(quality) = QualityStats::of(bought) else {
             continue;
         };
         let mut item = GoodYear {
@@ -283,7 +289,7 @@ fn summarize(purchases: &[Purchase], money: f64) -> QualityYear {
             fifth_quality: quality.fifths,
             ..GoodYear::default()
         };
-        for purchase in &bought {
+        for purchase in bought {
             let fifth = usize::from(purchase.fifth);
             item.fifth_sold[fifth] += units(purchase);
             item.fifth_spent[fifth] += purchase.cost as f64;
@@ -291,10 +297,10 @@ fn summarize(purchases: &[Purchase], money: f64) -> QualityYear {
         item.fifth_price = std::array::from_fn(|i| {
             (item.fifth_sold[i] > 0.0).then(|| item.fifth_spent[i] / item.fifth_sold[i])
         });
-        (item.makers, _) = main_makers(&bought, |_| true);
+        (item.makers, _) = main_makers(bought, |_| true);
         let (simple, fine);
-        (item.simple_makers, simple) = main_makers(&bought, |quality| quality < SIMPLE_BELOW);
-        (item.fine_makers, fine) = main_makers(&bought, |quality| quality >= FINE_FROM);
+        (item.simple_makers, simple) = main_makers(bought, |quality| quality < SIMPLE_BELOW);
+        (item.fine_makers, fine) = main_makers(bought, |quality| quality >= FINE_FROM);
         (item.simple_share, item.fine_share) = (simple / item.sold, fine / item.sold);
         year.goods.insert(good.key(), item);
     }
@@ -326,6 +332,10 @@ fn main_makers(purchases: &[Purchase], suits: fn(f64) -> bool) -> (u32, f64) {
 mod tests {
     use super::*;
 
+    fn by_good(purchases: &[Purchase]) -> [Vec<Purchase>; Good::COUNT] {
+        Good::ALL.map(|good| purchases.iter().filter(|p| p.good == good).copied().collect())
+    }
+
     fn purchase(seller: usize, units: i64, cost: i64, quality: f64, fifth: u8) -> Purchase {
         Purchase { good: Good::Phones, buyer: 0, seller, qty: units * 1000, cost, quality, fifth }
     }
@@ -338,7 +348,7 @@ mod tests {
             purchase(3, 1, 100, 1.0, 1),
             purchase(4, 10, 9000, 9.0, 4),
         ];
-        let year = summarize(&purchases, 100_000.0);
+        let year = summarize(&by_good(&purchases), 100_000.0);
         assert!((year.turnover - 0.1 / 360.0).abs() < 1e-12);
         let phones = year.of(Good::Phones).unwrap();
         assert_eq!((phones.sold, phones.quality), (20.0, 5.0));

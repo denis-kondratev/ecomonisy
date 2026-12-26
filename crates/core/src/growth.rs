@@ -98,6 +98,9 @@ impl World {
     }
 
     fn machine_factor(&self, bot: usize) -> f64 {
+        if self.goods.installed(bot) == 0 {
+            return 1.0;
+        }
         (0..self.working_machines(bot)).fold(1.0, |factor, _| factor * self.config.machines.gain)
     }
 

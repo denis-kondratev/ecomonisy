@@ -138,7 +138,7 @@ impl World {
 
     fn best_offers(&self, good: Good, sellers: &[usize]) -> Vec<(f64, f64)> {
         // Где заранее не смотрят, хорошо ли искать, хватает самой низкой цены.
-        if matches!(good, Good::Food | Good::Clothes | Good::Shows) {
+        if matches!(good, Good::Food | Good::Clothes) {
             return Vec::new();
         }
         let offers = sellers.iter().map(|&bot| (self.price(good, bot), self.goods.shop_quality(good, bot)));

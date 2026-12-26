@@ -40,4 +40,4 @@ pub use social::live_nearby;
 pub use stats::{
     GoodStats, HomeStats, PriceSpread, QualityStats, Stats, TRAIT_GROUPS, Tier, TraitStats, WEALTH_GROUPS,
 };
-pub use world::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, World};
+pub use world::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Recovery, World};

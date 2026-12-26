@@ -45,9 +45,20 @@ impl World {
     /// Утро: уровень каждого, каким он был вчера вечером, и чего бот хочет. Знакомые, которые живут лучше,
     /// поднимают желаемый уровень завистливого выше его собственного потолка, но никогда не опускают.
     pub(crate) fn review_levels(&mut self) {
-        for bot in 0..self.bots.len() {
-            self.bots.level[bot] = self.level(bot);
+        // То же, что `level`, но по потребностям: так быстрее.
+        let mut levels = vec![0.0; self.bots.len()];
+        let threshold = self.config.needs.threshold;
+        for need in Need::ALL.into_iter().filter(|&need| self.can_be_satisfied(need)) {
+            for (level, satisfaction) in levels.iter_mut().zip(&self.bots.satisfaction[need as usize]) {
+                *level += (satisfaction / threshold).min(1.0);
+            }
         }
+        if self.config.switches.reserve {
+            for (bot, level) in levels.iter_mut().enumerate() {
+                *level += self.reserve_closed(bot);
+            }
+        }
+        self.bots.level = levels;
         for bot in 0..self.bots.len() {
             let friends = &self.bots.friends[bot];
             let theirs = friends.iter().map(|&friend| self.bots.level[friend as usize]).sum::<f64>();

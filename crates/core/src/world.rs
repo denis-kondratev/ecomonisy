@@ -35,12 +35,29 @@ pub struct World {
     /// Инструменты бота и во сколько раз они увеличивают выпуск. Только чтобы не считать степень заново.
     #[serde(skip)]
     pub(crate) known_capital: Vec<Cell<(Qty, f64)>>,
+    /// Та же степень по числу инструментов: у разных ботов и в разные дни оно часто совпадает. `NaN` – ещё не считали.
+    #[serde(skip)]
+    pub(crate) capital_table: Vec<Cell<f64>>,
     /// То же для степени от доли рабочего дня.
     #[serde(skip)]
     pub(crate) known_labor: Vec<Cell<(f64, f64)>>,
     /// Настройки, для которых посчитаны эти степени.
     #[serde(skip)]
     known_for: [f64; 3],
+}
+
+/// До 64 инструментов у бота, счёт – в тысячных.
+const CAPITAL_TABLE: usize = 1 << 16;
+
+/// Болезнь за день, в долях полной тяжести.
+#[derive(Clone, Copy, Debug)]
+pub struct Recovery {
+    /// Осталось к вечеру.
+    pub illness: f64,
+    /// Снял врач.
+    pub cured: f64,
+    /// Прошло само.
+    pub rested: f64,
 }
 
 /// Что видно об одном боте снаружи.
@@ -123,6 +140,7 @@ impl World {
             sales_today: Default::default(),
             month: MonthTotals::default(),
             known_capital: Vec::new(),
+            capital_table: Vec::new(),
             known_labor: Vec::new(),
             known_for: [f64::NAN; 3],
         })
@@ -138,6 +156,7 @@ impl World {
         if self.known_for != powers {
             self.known_for = powers;
             self.known_capital = vec![Cell::new((-1, 0.0)); self.bots.len()];
+            self.capital_table = vec![Cell::new(f64::NAN); CAPITAL_TABLE];
             self.known_labor = vec![Cell::new((1.0, 1.0)); self.bots.len()];
         }
         self.start_month_if_needed();
@@ -285,6 +304,20 @@ impl World {
 
     pub fn bot_money(&self) -> Vec<Money> {
         (0..self.bots.len()).map(|bot| self.money(bot)).collect()
+    }
+
+    /// Что стало сегодня с болезнью бота.
+    pub fn recovery(&self, bot: usize) -> Recovery {
+        Recovery {
+            illness: self.bots.illness[bot],
+            cured: self.bots.cured_today[bot],
+            rested: self.bots.rested_today[bot],
+        }
+    }
+
+    /// Пятая часть ботов по деньгам на начало месяца, к которой относится бот: 0 – беднейшие.
+    pub fn wealth_fifth(&self, bot: usize) -> usize {
+        usize::from(self.month.fifth_of(bot))
     }
 
     /// Отпечаток полного состояния (FNV-1a): совпал – миры одинаковы.

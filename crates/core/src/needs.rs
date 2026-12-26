@@ -182,23 +182,29 @@ impl World {
         self.effects_of(good, bot, self.goods.own_quality(good, bot))
     }
 
+    /// Почти все товары закрывают одну потребность. `None` – ни одной или сразу несколько, как телефон.
+    fn single_effect(&self, good: Good, quality: f64) -> Option<(Need, f64)> {
+        let needs = &self.config.needs;
+        match good {
+            Good::Food => Some((Need::Food, needs.food.effect)),
+            Good::Clothes => Some((Need::Clothes, needs.clothes.effect * Self::usefulness(quality))),
+            Good::Lessons => Some((Need::Development, needs.development.effect)),
+            Good::Furniture => Some((Need::Comfort, needs.comfort.effect * Self::usefulness(quality))),
+            Good::Shows => Some((Need::Pleasure, needs.pleasure.effect * Self::usefulness(quality))),
+            Good::Tools | Good::Housing | Good::Medicine | Good::Phones => None,
+        }
+    }
+
     /// То же для вещи любого качества. Статус даёт не само качество, а сравнение со знакомыми.
     fn effects_of(&self, good: Good, bot: usize, quality: f64) -> Effects {
-        let needs = &self.config.needs;
-        let useful = Self::usefulness(quality);
         let mut effects = Effects::default();
-        match good {
-            Good::Food => effects[Need::Food as usize] = needs.food.effect,
-            Good::Clothes => effects[Need::Clothes as usize] = needs.clothes.effect * useful,
-            Good::Tools | Good::Housing | Good::Medicine => {}
-            Good::Lessons => effects[Need::Development as usize] = needs.development.effect,
-            Good::Furniture => effects[Need::Comfort as usize] = needs.comfort.effect * useful,
-            Good::Shows => effects[Need::Pleasure as usize] = needs.pleasure.effect * useful,
-            Good::Phones => {
-                effects[Need::Connection as usize] = needs.connection.effect * useful;
-                effects[Need::Pleasure as usize] = self.config.phones.pleasure * useful;
-                effects[Need::Status as usize] = needs.status.effect * self.phone_status(bot, quality);
-            }
+        if let Some((need, effect)) = self.single_effect(good, quality) {
+            effects[need as usize] = effect;
+        } else if good == Good::Phones {
+            let (needs, useful) = (&self.config.needs, Self::usefulness(quality));
+            effects[Need::Connection as usize] = needs.connection.effect * useful;
+            effects[Need::Pleasure as usize] = self.config.phones.pleasure * useful;
+            effects[Need::Status as usize] = needs.status.effect * self.phone_status(bot, quality);
         }
         effects
     }
@@ -241,7 +247,12 @@ impl World {
         if share == 0.0 {
             return;
         }
-        for (gain, effect) in gains.iter_mut().zip(self.effects(good, bot)) {
+        let quality = self.goods.own_quality(good, bot);
+        if let Some((need, effect)) = self.single_effect(good, quality) {
+            gains[need as usize] += effect * share;
+            return;
+        }
+        for (gain, effect) in gains.iter_mut().zip(self.effects_of(good, bot, quality)) {
             *gain += effect * share;
         }
     }
