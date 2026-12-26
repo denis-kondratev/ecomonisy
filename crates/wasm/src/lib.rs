@@ -76,6 +76,23 @@ impl Simulation {
         (0..self.world.bot_professions().len()).map(percent).collect()
     }
 
+    /// Размер дома каждого бота в процентах от обычного.
+    #[wasm_bindgen(js_name = botHomes)]
+    pub fn bot_homes(&self) -> Vec<f32> {
+        let usual = self.world.config().housing.usual_size;
+        let percent = |bot| (self.world.bot(bot).home / usual * 100.0) as f32;
+        (0..self.world.bot_professions().len()).map(percent).collect()
+    }
+
+    /// Всё, что видно об одном боте (`BotView`), в JSON. Деньги – в минимальных единицах.
+    #[wasm_bindgen(js_name = botJson)]
+    pub fn bot_json(&self, bot: usize) -> Result<String, JsError> {
+        if bot >= self.world.bot_professions().len() {
+            return Err(JsError::new(&format!("нет бота с номером {bot}")));
+        }
+        Ok(serde_json::to_string(&self.world.bot(bot))?)
+    }
+
     pub fn fingerprint(&self) -> String {
         format!("{:016x}", self.world.fingerprint())
     }

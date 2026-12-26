@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, expect, test } from "vitest";
+import { describeBot } from "./card";
 import {
   advance,
   CLOTHES,
   DAYS_PER_MONTH,
   MINOR_UNITS,
   PHONES,
+  readBot,
   readStats,
   SHOWS,
   type Stats,
@@ -158,6 +160,34 @@ test("качество телефона на карте – у тех же вл�
   expect(turnover).toBeLessThan(0.05);
 });
 
+test("дома на карте, в карточке и в показателях – одни и те же", () => {
+  const simulation = new Simulation(config);
+  // На старте у каждого обычный дом и три вещи.
+  expect(readStats(simulation).homes).toEqual(Array(5).fill({ size: 1, furniture: 3 }));
+  simulation.step(1080);
+  const homes = readStats(simulation).homes ?? [];
+  const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+  const sizes = [...simulation.botHomes()].map((size) => size / 100);
+  expect(mean(homes.map(({ size }) => size))).toBeCloseTo(mean(sizes), 4);
+  expect(homes[4]?.size).toBeGreaterThan(homes[0]?.size ?? 0);
+  const kinds = VIEWS.homes.read(simulation);
+  expect(Math.max(...kinds)).toBeLessThan(VIEWS.homes.kinds.length);
+  expect(new Set(kinds).size).toBeGreaterThan(1);
+
+  const bots = sizes.map((_, bot) => readBot(simulation, bot));
+  expect(mean(bots.map(({ furniture }) => furniture))).toBeCloseTo(
+    mean(homes.map(({ furniture }) => furniture)),
+    4,
+  );
+  expect(bots.map(({ home }) => home)).toEqual(sizes);
+  const total = bots.reduce((sum, { money }) => sum + money, 0);
+  expect(total).toBeCloseTo(readStats(simulation).money, 3);
+  const facts = new Map(describeBot(bots[0] as (typeof bots)[number]));
+  expect(facts.get("Дом, обычных")).toBe(sizes[0]?.toFixed(2).replace(".", ","));
+  expect(facts.has("Мебель")).toBe(true);
+  expect(() => simulation.botJson(1000)).toThrow("нет бота");
+});
+
 test("без запаса времени проживается ровно один день", () => {
   const simulation = new Simulation(config);
   expect(advance(simulation, 100, 0, () => {})).toBe(1);
@@ -186,6 +216,7 @@ test("группы сводятся за последний год по свое
     phoneKnownShare: 0.5,
     largestHall: 0,
     largestAudience: 0,
+    homes: null,
     goods: [],
     traits: {
       resolve: groups(income, day),

@@ -8,7 +8,9 @@ import {
   Matrix4,
   MeshLambertMaterial,
   PerspectiveCamera,
+  Raycaster,
   Scene,
+  Vector2,
   WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -18,6 +20,8 @@ const SPACING = 1.6;
 const FULL_ASPECT = 1.3;
 const FULL_FOV = 52;
 const LOW_HEIGHT = 0.35;
+/** Сдвиг больше – это вращение мира, а не нажатие. */
+const CLICK_SLOP = 5;
 
 /** Чем бот отличается на карте. */
 export interface Kind {
@@ -35,7 +39,8 @@ export class WorldScene {
   private readonly bots: InstancedMesh;
   private readonly side: number;
 
-  constructor(container: HTMLElement, population: number) {
+  /** `onPick` получает номер бота, на кубик которого нажали. */
+  constructor(container: HTMLElement, population: number, onPick: (bot: number) => void) {
     this.scene.background = new Color("#14171c");
     this.scene.add(new AmbientLight("#ffffff", 1.5));
     const sun = new DirectionalLight("#ffffff", 2.5);
@@ -57,6 +62,16 @@ export class WorldScene {
     // Вертикальное движение пальца прокручивает страницу, горизонтальное вращает мир.
     this.renderer.domElement.style.touchAction = "pan-y";
     this.controls.addEventListener("change", () => this.render());
+
+    let pressed = { x: 0, y: 0 };
+    this.renderer.domElement.addEventListener("pointerdown", ({ clientX: x, clientY: y }) => {
+      pressed = { x, y };
+    });
+    this.renderer.domElement.addEventListener("click", ({ clientX, clientY }) => {
+      if (Math.hypot(clientX - pressed.x, clientY - pressed.y) > CLICK_SLOP) return;
+      const bot = this.pick(clientX, clientY);
+      if (bot !== undefined) onPick(bot);
+    });
 
     container.append(this.renderer.domElement);
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -89,6 +104,19 @@ export class WorldScene {
     this.bots.instanceMatrix.needsUpdate = true;
     if (this.bots.instanceColor) this.bots.instanceColor.needsUpdate = true;
     this.render();
+  }
+
+  private pick(x: number, y: number): number | undefined {
+    const box = this.renderer.domElement.getBoundingClientRect();
+    const point = new Vector2(
+      ((x - box.left) / box.width) * 2 - 1,
+      1 - ((y - box.top) / box.height) * 2,
+    );
+    const ray = new Raycaster();
+    ray.setFromCamera(point, this.camera);
+    // Высота кубиков меняется, а границы мира three.js запоминает с первого раза.
+    this.bots.computeBoundingSphere();
+    return ray.intersectObject(this.bots)[0]?.instanceId;
   }
 
   private render(): void {
