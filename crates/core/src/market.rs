@@ -201,26 +201,28 @@ impl World {
         let may_stop_early = !matches!(good, Good::Food | Good::Clothes);
         let own = usize::from(stock[buyer] >= lot);
         let sold_out = &fair.sold_out[good as usize];
+        let mut present = if by_reach { crowd.present() } else { sellers.len() };
+        let mut total = crowd.total();
         // Повторы, распроданные и сам покупатель расходуют попытки, поэтому берём их с запасом.
         for _ in 0..limit * 4 {
-            let nobody = if by_reach { crowd.total() == 0 } else { sellers.is_empty() };
+            let nobody = if by_reach { total == 0 } else { sellers.is_empty() };
             if nobody || met.len() == limit {
                 break;
             }
-            let present = if by_reach { crowd.present() } else { sellers.len() };
             if may_stop_early && met.len() + own == present {
                 // Больше встретить некого.
                 break;
             }
-            let pick =
-                if by_reach { crowd.pick(rng.below_u64(crowd.total())) } else { rng.below(sellers.len()) };
+            let pick = if by_reach { crowd.pick(rng.below_u64(total)) } else { rng.below(sellers.len()) };
             let seller = sellers[pick];
             if stock[seller] < lot {
                 sold_out.set(sold_out.get() - 1);
                 if by_reach {
                     crowd.remove(pick);
+                    (present, total) = (crowd.present(), crowd.total());
                 } else {
                     sellers.swap_remove(pick);
+                    present = sellers.len();
                 }
             } else if seen[seller] != search {
                 seen[seller] = search;

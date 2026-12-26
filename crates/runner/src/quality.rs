@@ -19,6 +19,7 @@ pub struct QualityDiary {
     replaced: f64,
     homes: [Home; WEALTH_GROUPS],
     phones: [PhoneGroup; WEALTH_GROUPS],
+    barriers: bool,
     years: Vec<QualityYear>,
 }
 
@@ -164,6 +165,11 @@ impl QualityYear {
 }
 
 impl QualityDiary {
+    /// `barriers` – разбирать ли, почему у бота нет телефона. Это заметно замедляет прогон.
+    pub fn new(barriers: bool) -> Self {
+        Self { barriers, ..Self::default() }
+    }
+
     /// Вызывается каждый вечер.
     pub fn record(&mut self, world: &World) {
         self.purchases.extend(world.purchases());
@@ -192,20 +198,26 @@ impl QualityDiary {
     }
 
     fn visit_phones(&mut self, world: &World) {
-        let offers = world.phone_offers();
+        let offers = if self.barriers { world.phone_offers() } else { Vec::new() };
         let is_last = world.day().is_multiple_of(DAYS_PER_YEAR);
         for (fifth, bot) in by_fifths(world) {
             let group = &mut self.phones[fifth];
             group.months += 1.0;
-            let Some(barrier) = world.phone_barrier(bot, &offers) else {
+            if world.has_phone(bot) {
                 group.owners += 1.0;
                 if is_last {
                     group.last_owners += 1.0;
                     group.last_quality += world.bot(bot).phone_quality;
                 }
                 continue;
-            };
+            }
             group.without += 1.0;
+            if !self.barriers {
+                continue;
+            }
+            let Some(barrier) = world.phone_barrier(bot, &offers) else {
+                continue;
+            };
             group.reasons[barrier.reason as usize] += 1.0;
             if let Some(goal) = barrier.goal {
                 group.goals[goal as usize] += 1.0;
@@ -255,8 +267,11 @@ fn summarize(purchases: &[Purchase], money: f64) -> QualityYear {
     if money > 0.0 {
         year.turnover = year.fifth_spent.iter().sum::<f64>() / money / f64::from(DAYS_PER_YEAR);
     }
-    for good in Good::ALL {
-        let bought: Vec<Purchase> = purchases.iter().filter(|p| p.good == good).copied().collect();
+    let mut by_good: [Vec<Purchase>; Good::COUNT] = Default::default();
+    for purchase in purchases {
+        by_good[purchase.good as usize].push(*purchase);
+    }
+    for (good, bought) in Good::ALL.into_iter().zip(by_good) {
         let Some(quality) = QualityStats::of(&bought) else {
             continue;
         };

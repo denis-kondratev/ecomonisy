@@ -134,6 +134,7 @@ impl World {
         let consumption = self.config.consumption.clone();
         let daily_food = to_qty(consumption.food_per_day);
         let wardrobe = to_qty(consumption.wardrobe);
+        let decay = Need::ALL.map(|need| self.config.needs.decay(need));
         for bot in 0..self.bots.len() {
             self.forage_if_destitute(bot)?;
 
@@ -160,7 +161,7 @@ impl World {
             if self.config.switches.quality {
                 self.keep_afterglow(bot, &mut gains, tickets > 0);
             }
-            self.satisfy(bot, &gains);
+            self.satisfy(bot, &gains, &decay);
         }
         Ok(())
     }
@@ -205,8 +206,8 @@ impl World {
     /// Польза телефона за день. Связь и статус даёт только он, поэтому считаем их такими, какими они станут
     /// без телефона: иначе бот, у которого телефон сломался вчера, брал бы первый попавшийся.
     pub(crate) fn phone_benefit(&self, bot: usize, quality: f64) -> f64 {
-        let effects = self.effects_of(Good::Phones, bot, quality);
         let needs = &self.config.needs;
+        let useful = Self::usefulness(quality);
         let gate = |need: Need| {
             let lower = Need::ALL[..need as usize].iter().copied();
             let lower = lower.filter(|&need| need != Need::Connection && self.can_be_satisfied(need));
@@ -214,9 +215,13 @@ impl World {
         };
         let lone = |need: Need| self.taste(need, bot) * gate(need) * self.satiety(bot);
         let joy = 1.0 - self.after_decay(Need::Pleasure, bot);
-        effects[Need::Connection as usize] * lone(Need::Connection)
-            + effects[Need::Pleasure as usize] * lone(Need::Pleasure) * joy
-            + effects[Need::Status as usize] * lone(Need::Status)
+        let status = lone(Need::Status);
+        // Кому статус не нужен, тот к знакомым и не присматривается.
+        let status =
+            if status == 0.0 { 0.0 } else { needs.status.effect * self.phone_status(bot, quality) * status };
+        needs.connection.effect * useful * lone(Need::Connection)
+            + self.config.phones.pleasure * useful * lone(Need::Pleasure) * joy
+            + status
     }
 
     /// Польза единицы товара такого качества, в тех же мерках, что и `benefit`.
@@ -233,6 +238,9 @@ impl World {
 
     /// Добавляет пользу от сегодняшнего потребления. `share` – доля от дневной нормы.
     pub(crate) fn enjoy(&self, bot: usize, gains: &mut Effects, good: Good, share: f64) {
+        if share == 0.0 {
+            return;
+        }
         for (gain, effect) in gains.iter_mut().zip(self.effects(good, bot)) {
             *gain += effect * share;
         }
@@ -254,11 +262,11 @@ impl World {
     }
 
     /// Удовлетворённость убывает каждый день и растёт от всего, чем бот сегодня пользовался.
-    fn satisfy(&mut self, bot: usize, gains: &Effects) {
-        for need in Need::ALL {
-            let decay = self.config.needs.decay(need);
-            let value = &mut self.bots.satisfaction[need as usize][bot];
-            *value = (*value - decay + gains[need as usize]).clamp(0.0, 1.0);
+    fn satisfy(&mut self, bot: usize, gains: &Effects, decay: &Effects) {
+        let needs = self.bots.satisfaction.iter_mut().zip(decay).zip(gains);
+        for ((satisfaction, decay), gain) in needs {
+            let value = &mut satisfaction[bot];
+            *value = (*value - decay + gain).clamp(0.0, 1.0);
         }
     }
 
@@ -350,6 +358,10 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decays(world: &World) -> Effects {
+        Need::ALL.map(|need| world.config.needs.decay(need))
+    }
     use crate::Goods;
     use crate::config::default_config;
     use crate::goods::UNIT;
@@ -441,7 +453,7 @@ mod tests {
         world.enjoy(0, &mut gains, Good::Food, 0.4);
         world.enjoy(0, &mut gains, Good::Clothes, 1.0);
         world.enjoy(0, &mut gains, Good::Tools, 1.0);
-        world.satisfy(0, &gains);
+        world.satisfy(0, &gains, &decays(&world));
         let needs = &world.config.needs;
         let mut expected = Need::ALL.map(|need| 0.5 - needs.decay(need));
         expected[Need::Food as usize] += 0.6 * needs.food.effect;
@@ -505,7 +517,7 @@ mod tests {
             let mut gains = Effects::default();
             world.enjoy(0, &mut gains, Good::Shows, to_units(ticket));
             gains[Need::Food as usize] = 1.0;
-            world.satisfy(1, &gains);
+            world.satisfy(1, &gains, &decays(&world));
         }
         // Первый поход ещё зависит от стартового настроения.
         assert!(visits[1..].windows(2).all(|days| days[1] - days[0] == 7), "{visits:?}");

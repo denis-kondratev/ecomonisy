@@ -38,6 +38,9 @@ pub struct World {
     /// То же для степени от доли рабочего дня.
     #[serde(skip)]
     pub(crate) known_labor: Vec<Cell<(f64, f64)>>,
+    /// Настройки, для которых посчитаны эти степени.
+    #[serde(skip)]
+    known_for: [f64; 3],
 }
 
 /// Что видно об одном боте снаружи.
@@ -121,6 +124,7 @@ impl World {
             month: MonthTotals::default(),
             known_capital: Vec::new(),
             known_labor: Vec::new(),
+            known_for: [f64::NAN; 3],
         })
     }
 
@@ -128,10 +132,14 @@ impl World {
     pub fn step(&mut self) -> Result<(), SimError> {
         self.day += 1;
         self.goods.start_day();
-        self.known_capital.clear();
-        self.known_capital.resize(self.bots.len(), Cell::new((-1, 0.0)));
-        self.known_labor.clear();
-        self.known_labor.resize(self.bots.len(), Cell::new((1.0, 1.0)));
+        // Прошлые ответы верны, пока не изменились сами настройки: степени от них зависят.
+        let powers = (self.config.production.capital_exponent, self.config.production.bare_hands);
+        let powers = [powers.0, powers.1, self.config.production.labor_exponent];
+        if self.known_for != powers {
+            self.known_for = powers;
+            self.known_capital = vec![Cell::new((-1, 0.0)); self.bots.len()];
+            self.known_labor = vec![Cell::new((1.0, 1.0)); self.bots.len()];
+        }
         self.start_month_if_needed();
         self.review_desires();
         self.fall_ill();

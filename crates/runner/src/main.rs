@@ -89,6 +89,8 @@ pub struct Run {
 struct Details {
     bots: bool,
     wealth: bool,
+    /// Почему у бота нет телефона.
+    phones: bool,
 }
 
 /// Бот в конце года.
@@ -215,7 +217,11 @@ fn main() -> Result<ExitCode, AnyError> {
         None
     };
 
-    let details = Details { bots: args.bots_csv.is_some(), wealth: args.wealth_csv.is_some() };
+    let details = Details {
+        bots: args.bots_csv.is_some(),
+        wealth: args.wealth_csv.is_some(),
+        phones: args.quality_csv.is_some(),
+    };
     let started = Instant::now();
     let results: Vec<Result<Run, String>> = (config.seed..end)
         .into_par_iter()
@@ -332,7 +338,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
     let mut wealth = details.wealth.then(|| WealthDiary::new(&world));
     let mut trend = TrendDiary::new(&world);
     let mut skill = SkillDiary::new(days);
-    let mut quality = QualityDiary::default();
+    let mut quality = QualityDiary::new(details.phones);
     let mut lowest_price = [f64::INFINITY; Good::COUNT];
     for _ in 0..days {
         world.step().map_err(|e| format!("seed {seed}, день {}: {e}", world.day()))?;
@@ -379,7 +385,7 @@ mod tests {
     #[test]
     fn bot_diary_covers_every_year_and_notices_moves() {
         let config = WorldConfig::from_toml(include_str!("../../../configs/default.toml")).unwrap();
-        let run = run(config, 2 * DAYS_PER_YEAR, Details { bots: true, wealth: false }).unwrap();
+        let run = run(config, 2 * DAYS_PER_YEAR, Details { bots: true, ..Details::default() }).unwrap();
         assert_eq!(run.bot_years.len(), 2000);
         for year in &run.bot_years {
             let farmer = year.view.profession == Good::Food;

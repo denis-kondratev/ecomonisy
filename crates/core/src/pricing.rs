@@ -58,15 +58,18 @@ impl World {
         &mut self,
         earnings: &[Option<Earnings>; Good::COUNT],
     ) -> Result<(), SimError> {
-        for bot in 0..self.bots.len() {
-            for good in Good::ALL {
-                let lies_unsold = self.has_goods(good, bot) && !self.bots.sold_today[good as usize][bot];
-                let days = &mut self.bots.unsold_days[good as usize][bot];
-                *days = if lies_unsold { *days + 1 } else { 0 };
+        for good in Good::ALL {
+            let lot = self.lot(good);
+            let sold = &self.bots.sold_today[good as usize];
+            let shelves = self.goods.shops(good).iter().zip(sold);
+            for (days, (&stock, &sold)) in self.bots.unsold_days[good as usize].iter_mut().zip(shelves) {
+                *days = if stock >= lot && !sold { *days + 1 } else { 0 };
             }
-            for good in Good::ALL {
+        }
+        for good in Good::ALL {
+            for bot in 0..self.bots.len() {
                 // Остатки от прошлой профессии: распродажа, пока не купят.
-                if good != self.bots.profession[bot] && self.has_goods(good, bot) {
+                if self.has_goods(good, bot) && good != self.bots.profession[bot] {
                     let price = self.price(good, bot) * (1.0 - self.config.pricing.max_step);
                     self.bots.price[good as usize][bot] = price.max(MIN_PRICE);
                     self.stop_sale_at_floor(good, bot)?;
