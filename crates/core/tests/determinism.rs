@@ -127,6 +127,17 @@ const WITH_CARE: [Good; 9] = [
     Good::Lessons,
 ];
 
+/// Мир этапа 2г, шесть лет. Файл снят с ядра этапа 2г и больше не обновляется.
+#[test]
+fn stage_two_g_world_is_unchanged() {
+    assert_eq!(history_hash(stage_two_g(), &WITH_CARE, 72), include_str!("stage-2g.txt").trim());
+}
+
+/// Настройки этапа 2г.
+fn stage_two_g() -> WorldConfig {
+    default_world().config().clone()
+}
+
 /// Мир с сёлами и первыми торговцами, которые продают по местной цене и никому в чужом селе не известны, шесть лет.
 /// Файл снят с ядра до правил `trader_discount` и `trader_fame` и больше не обновляется.
 #[test]
@@ -136,7 +147,7 @@ fn world_of_first_traders_is_unchanged() {
 
 /// Сёла без правил цены и заметности торговца.
 fn first_traders() -> WorldConfig {
-    let mut config = default_world().config().clone();
+    let mut config = stage_two_g();
     (config.switches.trader_discount, config.switches.trader_fame) = (false, false);
     config
 }
@@ -149,7 +160,7 @@ fn stage_two_d_two_world_is_unchanged() {
 
 /// Настройки этапа 2д.2.
 fn stage_two_d_two() -> WorldConfig {
-    let mut config = default_world().config().clone();
+    let mut config = stage_two_g();
     config.furniture.plenty_power = 1.0;
     let switches = &mut config.switches;
     (switches.distance, switches.land, switches.traders) = (false, false, false);
