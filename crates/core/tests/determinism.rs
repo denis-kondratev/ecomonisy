@@ -153,7 +153,9 @@ fn stage_three_a_one_world_is_unchanged() {
 
 /// Настройки этапа 3а.1.
 fn stage_three_a_one() -> WorldConfig {
-    default_world().config().clone()
+    let mut config = default_world().config().clone();
+    config.switches.division = false;
+    config
 }
 
 /// Мир этапа 3а, шесть лет. Файл снят с ядра этапа 3а и больше не обновляется.

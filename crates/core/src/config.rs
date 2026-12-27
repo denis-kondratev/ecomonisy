@@ -41,6 +41,8 @@ pub struct WorldConfig {
     pub land: Land,
     pub traders: Traders,
     pub firms: Firms,
+    /// Выигрыш от разделения труда: впятером каждый успевает в `5^division` раз больше.
+    pub division: PerGood<f64>,
 }
 
 /// Механики, которые можно отключить, чтобы проверить их вклад.
@@ -124,6 +126,8 @@ pub struct Switches {
     /// Фирму встречают во столько раз чаще, сколько в ней людей вместе с владельцем. Без охвата (`reach`) всех
     /// встречают одинаково, и правило ничего не даёт.
     pub firm_reach: bool,
+    /// Чем больше людей в фирме работает сегодня, тем больше успевает каждый.
+    pub division: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -956,6 +960,9 @@ impl WorldConfig {
         check("firms.caution", firms.caution, 0.0, 1.0)?;
         check("firms.search_days", firms.search_days, 1, MAX_DAYS as u32)?;
         check("firms.wish_decline", firms.wish_decline, 0.0, 1.0)?;
+        for good in Good::ALL {
+            check(&format!("division.{}", good.key()), *self.division.get(good), 0.0, 1.0)?;
+        }
         if self.switches.traders && !self.switches.distance {
             return Err(ConfigError(
                 "switches.traders: без расстояний (switches.distance) возить некуда".into(),
@@ -1012,7 +1019,7 @@ pub(crate) fn default_config() -> WorldConfig {
     // Старые правила проще проверять на одном рынке для всех.
     let switches = &mut config.switches;
     (switches.distance, switches.land, switches.traders) = (false, false, false);
-    switches.firms = false;
+    (switches.firms, switches.division) = (false, false);
     config
 }
 
