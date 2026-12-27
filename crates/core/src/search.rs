@@ -47,16 +47,27 @@ impl PriceSearch {
 impl World {
     /// Каждый пересматривает цену своего товара в свой день. Все видят цены, какими они были до пересмотра.
     pub(crate) fn search_prices(&mut self, earnings: &[Option<Earnings>; Good::COUNT]) {
-        let sellers = Good::ALL.map(|good| self.workers_of(good));
+        let sellers = self.sellers_by_trade();
+        // На одном рынке видно всех конкурентов, а в селе – только своих.
+        let mut neighbours: Vec<[Vec<usize>; Good::COUNT]> = Vec::new();
+        if self.config.switches.distance {
+            neighbours.resize(self.villages.count, Default::default());
+            for good in Good::ALL {
+                for &bot in &sellers[good as usize] {
+                    neighbours[self.village(bot)][good as usize].push(bot);
+                }
+            }
+        }
         let mut changes = Vec::new();
         for good in Good::ALL {
             for &bot in &sellers[good as usize] {
-                let wanted = self.full_output(bot) * self.health(bot);
+                let wanted = self.expected_sales(bot);
                 let search = &mut self.bots.price_search[bot];
                 search.days += 1;
                 search.wanted += wanted;
                 if self.is_price_review(bot, good) {
-                    let rivals = self.rivals_price(bot, good, &sellers[good as usize]);
+                    let seen = neighbours.get(self.village(bot)).unwrap_or(&sellers);
+                    let rivals = self.rivals_price(bot, good, &seen[good as usize]);
                     let failed = self
                         .failed_change(bot)
                         .map(|before| before.price * self.goods.shop_quality(good, bot) / before.quality);
@@ -79,6 +90,22 @@ impl World {
             });
             *search = PriceSearch { before, ..PriceSearch::default() };
         }
+    }
+
+    /// Мастера и торговцы, которые сейчас продают такой груз. Залежавшийся груз уже распродают по другому правилу.
+    fn sellers_by_trade(&self) -> [Vec<usize>; Good::COUNT] {
+        let mut sellers: [Vec<usize>; Good::COUNT] = Default::default();
+        for bot in (0..self.bots.len()).filter(|&bot| !self.is_training(bot)) {
+            let profession = self.bots.profession[bot];
+            if profession != Good::Trade {
+                sellers[profession as usize].push(bot);
+            } else if let Some(good) = self.cargo_on_sale(bot)
+                && !self.is_cargo_stale(bot)
+            {
+                sellers[good as usize].push(bot);
+            }
+        }
+        sellers
     }
 
     pub(crate) fn workers_of(&self, good: Good) -> Vec<usize> {
@@ -108,7 +135,7 @@ impl World {
     /// Товар давно лежит без единой продажи: ждать, пока их наберётся достаточно для суда о цене, бессмысленно.
     /// Без этого слабый мастер пересматривал цену раз в несколько месяцев и не успевал за дешевеющим рынком.
     fn waits_in_vain(&self, bot: usize) -> bool {
-        self.config.switches.stale_review && self.lies_stale(self.bots.profession[bot], bot)
+        self.config.switches.stale_review && self.lies_stale(self.product(bot), bot)
     }
 
     /// Хватает ли обычных продаж за срок, чтобы по их числу судить о цене.
@@ -153,7 +180,7 @@ impl World {
     fn price_step(&self, bot: usize, rivals: Option<f64>) -> f64 {
         let config = &self.config.pricing.search;
         let search = &self.bots.price_search[bot];
-        let price = self.price(self.bots.profession[bot], bot);
+        let price = self.price(self.product(bot), bot);
         let gap = rivals.map_or(0.0, |rivals| rivals / price - 1.0);
         let (hot, weak) = if self.sells_rarely(bot) {
             self.phone_demand(bot, search.sold)

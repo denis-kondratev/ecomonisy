@@ -1,4 +1,4 @@
-import { GOODS, PHONES, TRAINING } from "./economy";
+import { CARRIED, GOODS, PHONES, PROFESSIONS, TRAINING } from "./economy";
 import type { Kind } from "./scene";
 import type { Simulation } from "./wasm/economy_wasm.js";
 
@@ -39,19 +39,58 @@ const LEVEL_KINDS = [
   { to: Number.POSITIVE_INFINITY, name: "9–10", color: "#fff0e6" },
 ];
 
-export const VIEWS: Record<
-  "professions" | "phones" | "quality" | "skill" | "homes" | "levels",
-  View
-> = {
+/** Сёла идут рядами по четыре. Соседние должны заметно различаться. */
+const VILLAGE_COLORS = [
+  ["#338ced", "#e0a63a", "#2f9e83", "#c4628f"],
+  ["#c98d5a", "#7b6fd0", "#d05b4a", "#6fae45"],
+  ["#4cb3b0", "#b45fc0", "#d9c25a", "#4a76c4"],
+  ["#dd7f6a", "#5f9b5a", "#9b8cf0", "#a8763a"],
+].flat();
+
+/** Верхние границы цены в селе к средней по всем сёлам. */
+const PRICE_KINDS = [
+  { to: 0.8, name: "Дешевле на 20% и больше", color: "#2f7fd1" },
+  { to: 0.95, name: "Дешевле на 5–20%", color: "#86b6e6" },
+  { to: 1.05, name: "Как у всех", color: "#d5dae0" },
+  { to: 1.2, name: "Дороже на 5–20%", color: "#eba071" },
+  { to: Number.POSITIVE_INFINITY, name: "Дороже на 20% и больше", color: "#d9542b" },
+];
+
+const priceView = (good: number): View => ({
+  about:
+    `${GOODS[good]?.name}: почём вещь одинакового качества в каждом селе по сравнению со средней ценой сёл. ` +
+    "Один кубик – один бот, он стоит в своём селе. Низкий серый – в селе этот товар месяц не продавали.",
+  kinds: [{ name: "Не продавали", color: "#343b46", low: true }, ...PRICE_KINDS],
+  read: (simulation) => {
+    const prices = simulation.villagePrices(good);
+    const known = prices.filter((price) => price > 0);
+    const mean = known.reduce((sum, price) => sum + price, 0) / known.length;
+    const kinds = Array.from(prices, (price) =>
+      price > 0 ? 1 + PRICE_KINDS.findIndex(({ to }) => price / mean < to) : 0,
+    );
+    return simulation.botVillages().map((village) => kinds[village] ?? 0);
+  },
+});
+
+/** Раскраска по цене одного товара. */
+export const PRICE_VIEWS = CARRIED.map((good) => ({
+  key: `price-${good}`,
+  name: `цена: ${GOODS[good].name.toLowerCase()}`,
+  view: priceView(good),
+}));
+
+export const VIEWS = {
   professions: {
     about: "Один кубик – один бот. Низкий серый кубик учится новой профессии.",
     kinds: [
-      ...GOODS.map(({ worker, color }) => ({ name: worker, color })),
+      ...PROFESSIONS.map(({ worker, color }) => ({ name: worker, color })),
       { ...TRAINING, low: true },
     ],
     read: (simulation) => {
       const training = simulation.botTraining();
-      return simulation.botProfessions().map((good, bot) => (training[bot] ? GOODS.length : good));
+      return simulation
+        .botProfessions()
+        .map((good, bot) => (training[bot] ? PROFESSIONS.length : good));
     },
   },
   phones: {
@@ -107,4 +146,16 @@ export const VIEWS: Record<
         LEVEL_KINDS.findIndex(({ to }) => level < to),
       ),
   },
-};
+  villages: {
+    about:
+      "Один кубик – один бот. Мир поделён на 16 сёл, у каждого свой рынок, свои цены и своя земля: где-то " +
+      "лучше растёт еда, где-то удобнее шить. До соседнего села – шестая часть рабочего дня.",
+    kinds: VILLAGE_COLORS.map((color, i) => ({ name: `Село ${i + 1}`, color })),
+    read: (simulation) => simulation.botVillages(),
+  },
+} satisfies Record<string, View>;
+
+export const findView = (key: string): View =>
+  PRICE_VIEWS.find((option) => option.key === key)?.view ??
+  VIEWS[key as keyof typeof VIEWS] ??
+  VIEWS.professions;

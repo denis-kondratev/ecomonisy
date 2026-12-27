@@ -18,6 +18,15 @@ export const GOODS = [
   { name: "Уроки", worker: "Учителя", color: "#9fe6f5" },
 ] as const;
 
+/** Десятая профессия. Своего товара и цены у торговца нет. */
+const TRADE = { name: "Торговля", worker: "Торговцы", color: "#b98b66" } as const;
+
+/** Все профессии, первые – в порядке `GOODS`. */
+export const PROFESSIONS = [...GOODS, TRADE] as const;
+
+/** Что торговцы возят между сёлами: номера в `GOODS`. */
+export const CARRIED = [0, 1, 2, 4, 6] as const;
+
 /** Номера в `GOODS`. */
 export const CLOTHES = 1;
 export const SHOWS = 3;
@@ -136,9 +145,32 @@ export interface LifeStats {
   illness: number;
 }
 
+/** Сёла и торговля между ними. */
+export interface TradeStats {
+  /** Какую долю от купленного для себя торговцы закупили за месяц. */
+  resold: number;
+  /** Торговцев в дороге. */
+  onRoad: number;
+  /** Насколько сёла расходятся в цене каждого товара. `null` – не возят или почти нигде не продавали. */
+  spread: (number | null)[];
+  /** Монет на жителя. */
+  poorestVillage: number;
+  richestVillage: number;
+}
+
+/** Повозка торговца. */
+export interface Cart {
+  /** Номер в `GOODS`. `null` – пустая. */
+  cargo: number | null;
+  units: number;
+  /** Куда едет. `null` – стоит в селе. */
+  heading: number | null;
+  daysLeft: number;
+}
+
 /** Один бот. */
 export interface Bot {
-  /** Номер в `GOODS`. */
+  /** Номер в `PROFESSIONS`. */
   profession: number;
   training: boolean;
   /** Монет. */
@@ -164,6 +196,11 @@ export interface Bot {
   level: number;
   ceiling: number;
   desired: number;
+  /** Родное село и село, где бот сейчас. Нумерация с нуля. В дороге – то, из которого он выехал. */
+  homeVillage: number;
+  village: number;
+  /** `null` – бот не торгует. */
+  cart: Cart | null;
   /** Черты характера, от 0 до 1. */
   traits: Record<Trait, number>;
 }
@@ -207,7 +244,10 @@ export interface Stats {
   homes: HomeStats[] | null;
   /** Те же пять частей. */
   life: LifeStats[];
+  /** По порядку `PROFESSIONS`. */
   goods: GoodStats[];
+  /** `null` – сёл в этом мире нет. */
+  trade: TradeStats | null;
   traits: Record<Trait, TraitStats[]>;
 }
 
@@ -247,6 +287,13 @@ interface CoreStats {
     machines: number;
     quality: QualityStats | null;
   }[];
+  trade: {
+    resold: number;
+    on_road: number;
+    spread: (number | null)[];
+    poorest_village: number;
+    richest_village: number;
+  } | null;
   resolve_groups: CoreTraitStats[];
   ambition_groups: CoreTraitStats[];
   envy_groups: CoreTraitStats[];
@@ -307,6 +354,13 @@ export function readStats(simulation: Simulation): Stats {
       machines: good.machines,
       quality: good.quality && readQuality(good.quality),
     })),
+    trade: core.trade && {
+      resold: core.trade.resold,
+      onRoad: core.trade.on_road,
+      spread: core.trade.spread,
+      poorestVillage: core.trade.poorest_village / MINOR_UNITS,
+      richestVillage: core.trade.richest_village / MINOR_UNITS,
+    },
     traits: {
       resolve: core.resolve_groups.map(readGroup),
       ambition: core.ambition_groups.map(readGroup),
@@ -332,11 +386,22 @@ interface CoreBot {
   level: number;
   ceiling: number;
   desired_level: number;
+  home_village: number;
+  village: number;
+  cart: {
+    cargo: string | null;
+    units: number;
+    heading: number | null;
+    days_left: number;
+  } | null;
   resolve: number;
   ambition: number;
   envy: number;
   frugality: number;
 }
+
+/** Как ядро называет товары, в порядке `GOODS`. */
+const CARGO_NAMES = ["food", "clothes", "tools", "shows", "phones", "housing", "furniture"];
 
 export function readBot(simulation: Simulation, bot: number): Bot {
   const core: CoreBot = JSON.parse(simulation.botJson(bot));
@@ -358,6 +423,14 @@ export function readBot(simulation: Simulation, bot: number): Bot {
     level: core.level,
     ceiling: core.ceiling,
     desired: core.desired_level,
+    homeVillage: core.home_village,
+    village: core.village,
+    cart: core.cart && {
+      cargo: core.cart.cargo === null ? null : CARGO_NAMES.indexOf(core.cart.cargo),
+      units: core.cart.units,
+      heading: core.cart.heading,
+      daysLeft: core.cart.days_left,
+    },
     traits: {
       resolve: core.resolve,
       ambition: core.ambition,

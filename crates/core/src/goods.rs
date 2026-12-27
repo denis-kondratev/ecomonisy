@@ -27,10 +27,12 @@ pub enum Good {
     Medicine,
     /// Время учителя. Единица – урок одному ученику.
     Lessons,
+    /// Торговля. Своего товара и цены у неё нет, «выпуск» – сколько груза помещается в повозку.
+    Trade,
 }
 
 impl Good {
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 10;
     /// Новые товары – только в конец: по этому порядку боты получают таланты.
     pub const ALL: [Self; Self::COUNT] = [
         Self::Food,
@@ -42,6 +44,7 @@ impl Good {
         Self::Furniture,
         Self::Medicine,
         Self::Lessons,
+        Self::Trade,
     ];
 
     /// Имя в настройках и CSV.
@@ -56,6 +59,7 @@ impl Good {
             Self::Furniture => "furniture",
             Self::Medicine => "medicine",
             Self::Lessons => "lessons",
+            Self::Trade => "trade",
         }
     }
 
@@ -77,6 +81,11 @@ impl Good {
     /// Мастера нанимают на любую часть дня. Утром ещё не известно, сколько он сегодня проработает.
     pub fn is_hired(self) -> bool {
         matches!(self, Self::Housing | Self::Medicine | Self::Lessons)
+    }
+
+    /// Товар, который можно отвезти в другое село. Его выпуск зависит и от земли.
+    pub fn is_carried(self) -> bool {
+        matches!(self, Self::Food | Self::Clothes | Self::Tools | Self::Phones | Self::Furniture)
     }
 
     /// Помогают ли в этом деле инструменты и машины. Артисту – нет.
@@ -211,6 +220,11 @@ impl Goods {
         &self.stores[good as usize].shop
     }
 
+    /// Среднее качество товара на продажу у всех ботов.
+    pub(crate) fn shop_qualities(&self, good: Good) -> &[f64] {
+        &self.stores[good as usize].shop_quality
+    }
+
     /// Среднее качество личных вещей бота.
     pub fn own_quality(&self, good: Good, bot: usize) -> f64 {
         self.stores[good as usize].own_quality[bot]
@@ -270,6 +284,15 @@ impl Goods {
         let quality = store.shop_quality[from];
         store.own_quality[to] = mixed(store.own[to], store.own_quality[to], qty, quality);
         store.own[to] += qty;
+        Ok(())
+    }
+
+    /// Передаёт товар с одной полки на другую: купили, чтобы перепродать.
+    pub fn pass_on(&mut self, good: Good, from: usize, to: usize, qty: Qty) -> Result<(), GoodsError> {
+        let store = &mut self.stores[good as usize];
+        withdraw(&mut store.shop, good, from, qty)?;
+        store.shop_quality[to] = mixed(store.shop[to], store.shop_quality[to], qty, store.shop_quality[from]);
+        store.shop[to] += qty;
         Ok(())
     }
 

@@ -8,8 +8,13 @@ impl World {
     /// Каждый бот работает по своей профессии. Товар поступает на продажу.
     pub(crate) fn produce(&mut self) -> Result<(), SimError> {
         for bot in 0..self.bots.len() {
+            let day = self.time_after_road(bot);
+            if self.is_trader(bot) {
+                self.start_trading_day(bot)?;
+                continue;
+            }
             let full_output = self.full_output(bot);
-            let labor = self.labor(bot, full_output);
+            let labor = self.labor(bot, full_output) * day;
             self.bots.labor[bot] = labor;
             let worked = if self.bots.profession[bot].is_hired() { 0.0 } else { labor };
             self.bots.income_today[bot] = -self.wear_cost(bot, worked);
@@ -28,6 +33,19 @@ impl World {
             if !profession.is_hired() {
                 self.wear_tools(bot, labor)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Торговец ничего не делает сам. Он занят, пока едет или продаёт, а повозка портится в дороге.
+    fn start_trading_day(&mut self, bot: usize) -> Result<(), SimError> {
+        let (busy, rides) = self.trading_day(bot);
+        self.bots.labor[bot] = busy;
+        let written_off = std::mem::take(&mut self.bots.cart[bot].written_off);
+        self.bots.income_today[bot] = -self.wear_cost(bot, rides) - written_off;
+        (self.bots.made_today[bot], self.bots.taken_today[bot]) = (0, 0);
+        if rides > 0.0 {
+            self.wear_tools(bot, rides)?;
         }
         Ok(())
     }
@@ -54,7 +72,9 @@ impl World {
             if !self.bots.profession[bot].is_hired() || self.bots.made_today[bot] == 0 {
                 continue;
             }
-            let labor = self.bots.taken_today[bot] as f64 / self.bots.made_today[bot] as f64;
+            // Утром могла пропасть часть дня: вчера бот ездил за покупками.
+            let morning = self.bots.labor[bot];
+            let labor = morning * (self.bots.taken_today[bot] as f64 / self.bots.made_today[bot] as f64);
             self.bots.labor[bot] = labor;
             self.bots.income_today[bot] -= self.wear_cost(bot, labor);
             self.wear_tools(bot, labor)?;
@@ -68,6 +88,9 @@ impl World {
         if self.bots.profession[bot].is_hired() {
             let capacity = self.bots.capacity[bot];
             return if capacity > 0.0 { (self.bots.sales[bot] / capacity).min(1.0) } else { 0.0 };
+        }
+        if self.bots.profession[bot] == Good::Trade {
+            return f64::from(u8::from(self.bots.cart[bot].was_full));
         }
         self.bots.labor[bot]
     }

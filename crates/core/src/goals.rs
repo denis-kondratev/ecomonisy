@@ -33,7 +33,7 @@ impl World {
 
     /// Цель в деньгах. Она измеряется в стоимости дневной еды, поэтому не зависит от общего уровня цен.
     pub(crate) fn desired_income(&self, bot: usize) -> f64 {
-        self.bots.goal[bot] * self.config.consumption.food_per_day * self.market_price[Good::Food as usize]
+        self.bots.goal[bot] * self.config.consumption.food_per_day * self.home_price(Good::Food, bot)
     }
 
     /// Довольный бот не ищет лучшей цены и другой профессии.

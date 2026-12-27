@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::goods::{Qty, to_units, total_units};
 use crate::level::{LOWEST_CEILING, TOP_LEVEL};
 use crate::market::{Purchase, Sales};
+use crate::math::ln;
 use crate::needs::Need;
 use crate::{DAYS_PER_MONTH, Good, Money, World};
 
@@ -43,6 +44,8 @@ pub struct Stats {
     pub life: [LifeStats; WEALTH_GROUPS],
     /// По порядку `Good::ALL`.
     pub goods: [GoodStats; Good::COUNT],
+    /// `None` – сёл в мире нет, рынок один на всех.
+    pub trade: Option<TradeStats>,
     /// От самых нерешительных к самым решительным.
     pub resolve_groups: [TraitStats; TRAIT_GROUPS],
     /// От самых скромных к самым амбициозным. Крайние группы малы: характер распределён колоколом.
@@ -54,6 +57,24 @@ pub struct Stats {
     /// От самого низкого личного потолка к самому высокому.
     pub ceiling_groups: [TraitStats; TRAIT_GROUPS],
 }
+
+/// Сёла и торговля между ними.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct TradeStats {
+    /// За месяц торговцы закупили товара на такую долю от всего, что куплено для себя.
+    pub resold: f64,
+    /// Торговцы, которые сейчас в дороге.
+    pub on_road: u32,
+    /// Насколько сёла расходятся в цене за месяц, с поправкой на качество: стандартное отклонение логарифма.
+    /// `None` – товар не возят или его продавали меньше чем в трёх сёлах.
+    pub spread: [Option<f64>; Good::COUNT],
+    /// Деньги на жителя в самом бедном и в самом богатом селе.
+    pub poorest_village: f64,
+    pub richest_village: f64,
+}
+
+/// Меньше сёл с продажами – и разброс цен не измерить.
+const MIN_PRICED_VILLAGES: usize = 3;
 
 /// Среднее на одного бота в конец дня.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -78,7 +99,8 @@ pub struct HomeStats {
 /// Товар и профессия, которая его делает.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct GoodStats {
-    /// Средняя цена проданной единицы, без продаж – последняя известная. `None` – товара в мире ещё нет.
+    /// Средняя цена проданной единицы, без продаж – последняя известная. `None` – товара в мире ещё нет, а у
+    /// торговли своей цены не бывает.
     pub price: Option<f64>,
     /// Цены, которые просят работники профессии в конец дня. `None` – никто не работает.
     pub asked: Option<PriceSpread>,
@@ -123,41 +145,54 @@ const EDGE_SHARE: f64 = 0.1;
 impl QualityStats {
     /// `None` – ничего не купили.
     pub fn of(purchases: &[Purchase]) -> Option<Self> {
-        let mut sorted: Vec<&Purchase> = purchases.iter().filter(|purchase| purchase.qty > 0).collect();
+        // Сортируем короткие записи, а не ссылки: за год покупок сотни тысяч.
+        let bought = purchases.iter().filter(|purchase| purchase.qty > 0);
+        let mut sorted: Vec<Bought> = bought
+            .map(|purchase| Bought {
+                quality: purchase.quality,
+                units: to_units(purchase.qty),
+                cost: purchase.cost as f64,
+                fifth: purchase.fifth,
+            })
+            .collect();
         if sorted.is_empty() {
             return None;
         }
         sorted.sort_by(|a, b| a.quality.total_cmp(&b.quality));
-        let average = |purchases: &mut dyn Iterator<Item = &&Purchase>| {
-            let (mut units, mut quality) = (0.0, 0.0);
-            for purchase in purchases {
-                units += to_units(purchase.qty);
-                quality += to_units(purchase.qty) * purchase.quality;
+        let average = |sums: (f64, f64)| (sums.0 > 0.0).then_some(sums.1 / sums.0);
+        let (mut all, mut fifths) = ((0.0, 0.0), [(0.0, 0.0); WEALTH_GROUPS]);
+        for bought in &sorted {
+            for sums in [&mut all, &mut fifths[usize::from(bought.fifth)]] {
+                sums.0 += bought.units;
+                sums.1 += bought.units * bought.quality;
             }
-            (units > 0.0).then_some(quality / units)
-        };
+        }
         Some(Self {
-            mean: average(&mut sorted.iter())?,
-            simple: Tier::edge(sorted.iter().copied()),
-            fine: Tier::edge(sorted.iter().rev().copied()),
-            fifths: std::array::from_fn(|fifth| {
-                average(&mut sorted.iter().filter(|purchase| usize::from(purchase.fifth) == fifth))
-            }),
+            mean: average(all)?,
+            simple: Tier::edge(sorted.iter(), all.0),
+            fine: Tier::edge(sorted.iter().rev(), sorted.iter().rev().map(|bought| bought.units).sum()),
+            fifths: fifths.map(average),
         })
     }
 }
 
+/// Что нужно знать о покупке, чтобы посчитать средние.
+struct Bought {
+    quality: f64,
+    units: f64,
+    cost: f64,
+    fifth: u8,
+}
+
 impl Tier {
-    /// Среднее по первым `EDGE_SHARE` штук. Покупка на границе входит частью.
-    fn edge<'a>(purchases: impl Iterator<Item = &'a Purchase> + Clone) -> Self {
-        let all: f64 = purchases.clone().map(|purchase| to_units(purchase.qty)).sum();
+    /// Среднее по первым `EDGE_SHARE` штук из `all`. Покупка на границе входит частью.
+    fn edge<'a>(sorted: impl Iterator<Item = &'a Bought>, all: f64) -> Self {
         let wanted = all * EDGE_SHARE;
         let (mut left, mut quality, mut cost) = (wanted, 0.0, 0.0);
-        for purchase in purchases {
-            let units = to_units(purchase.qty);
-            let taken = units.min(left);
-            quality += taken * purchase.quality;
-            cost += taken / units * purchase.cost as f64;
+        for bought in sorted {
+            let taken = bought.units.min(left);
+            quality += taken * bought.quality;
+            cost += taken / bought.units * bought.cost;
             left -= taken;
             if left <= 0.0 {
                 break;
@@ -223,6 +258,12 @@ pub(crate) struct MonthTotals {
     /// Покупки вещей, у которых бывает качество. Их видно в `sales`, поэтому в отпечаток они не входят.
     #[serde(skip)]
     purchases: Vec<Purchase>,
+    /// Продажи в каждом селе: выручка и единицы, пересчитанные на качество 1. И закупки торговцев. Только для
+    /// показателей.
+    #[serde(skip)]
+    village_sales: Vec<[(f64, f64); Good::COUNT]>,
+    #[serde(skip)]
+    resold: f64,
 }
 
 impl MonthTotals {
@@ -269,6 +310,15 @@ impl World {
         if self.config.switches.quality {
             let judged = self.purchases.iter().filter(|purchase| purchase.good.has_quality());
             self.month.purchases.extend(judged);
+        }
+        if self.config.switches.distance {
+            self.month.village_sales.resize(self.villages.count, Default::default());
+            for purchase in &self.purchases {
+                let sold = &mut self.month.village_sales[usize::from(purchase.from)][purchase.good as usize];
+                sold.0 += purchase.cost as f64;
+                sold.1 += to_units(purchase.qty) * purchase.quality;
+            }
+            self.month.resold += self.resales.iter().map(|purchase| purchase.cost as f64).sum::<f64>();
         }
         self.month.foraged_food += i128::from(self.goods.flows(Good::Food).foraged);
         self.month.made.iter_mut().for_each(|made| made.resize(self.bots.len(), 0));
@@ -336,8 +386,10 @@ impl World {
             let i = good as usize;
             let sales = self.month.sales[i];
             GoodStats {
-                price: self.is_available(good).then(|| sales.average_price().unwrap_or(self.market_price[i])),
-                asked: self.asked_prices(good),
+                // У торговли своей цены нет.
+                price: (self.is_available(good) && good != Good::Trade)
+                    .then(|| sales.average_price().unwrap_or(self.market_price[i])),
+                asked: self.asked_prices(good).filter(|_| good != Good::Trade),
                 output: total_units(self.month.output[i]),
                 sales: total_units(sales.qty),
                 workers: workers[i],
@@ -372,6 +424,7 @@ impl World {
             homes: self.is_available(Good::Housing).then(|| self.homes()),
             life: self.life(),
             goods,
+            trade: self.config.switches.distance.then(|| self.trade_stats(&money, spent as f64)),
             resolve_groups: self.trait_stats(&money, &self.bots.resolve, &self.month.resolve),
             ambition_groups: self.trait_stats(&money, &self.bots.ambition, &self.month.ambition),
             envy_groups: self.trait_stats(&money, &self.bots.envy, &self.month.envy),
@@ -382,6 +435,35 @@ impl World {
                 &self.month.ceiling,
             ),
         }
+    }
+
+    fn trade_stats(&self, money: &[Money], spent: f64) -> TradeStats {
+        let mut villages = vec![(0.0, 0.0); self.villages.count];
+        for (bot, &money) in money.iter().enumerate() {
+            let village = &mut villages[self.home_village(bot)];
+            *village = (village.0 + money as f64, village.1 + 1.0);
+        }
+        let means = villages.iter().filter(|village| village.1 > 0.0).map(|village| village.0 / village.1);
+        let (poorest, richest) =
+            means.fold((f64::INFINITY, 0.0), |(low, high): (f64, f64), mean| (low.min(mean), high.max(mean)));
+        TradeStats {
+            resold: if spent > 0.0 { self.month.resold / spent } else { 0.0 },
+            on_road: (0..self.bots.len()).filter(|&bot| self.is_on_road(bot)).count() as u32,
+            spread: Good::ALL.map(|good| if good.is_carried() { self.price_spread(good) } else { None }),
+            poorest_village: poorest,
+            richest_village: richest,
+        }
+    }
+
+    fn price_spread(&self, good: Good) -> Option<f64> {
+        let sold = self.month.village_sales.iter().map(|village| village[good as usize]);
+        let logs: Vec<f64> =
+            sold.filter(|&(_, units)| units > 0.0).map(|(revenue, units)| ln(revenue / units)).collect();
+        if logs.len() < MIN_PRICED_VILLAGES {
+            return None;
+        }
+        let mean = logs.iter().sum::<f64>() / logs.len() as f64;
+        Some((logs.iter().map(|log| (log - mean) * (log - mean)).sum::<f64>() / logs.len() as f64).sqrt())
     }
 
     fn homes(&self) -> [HomeStats; WEALTH_GROUPS] {
@@ -561,6 +643,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn trade_is_shown_only_for_a_world_with_villages() {
+        let mut world = World::new(crate::config::mixed_config()).unwrap();
+        world.step().unwrap();
+        assert_eq!(world.stats().trade, None);
+
+        let mut config = crate::config::village_config();
+        config.goods.food.initial_share = 0.4;
+        config.goods.clothes.initial_share = 0.5;
+        config.goods.trade.initial_share = 0.1;
+        let mut world = World::new(config).unwrap();
+        let (mut resold, mut spent) = (0.0, 0.0);
+        for _ in 0..DAYS_PER_MONTH {
+            world.step().unwrap();
+            resold += world.resales().iter().map(|purchase| purchase.cost as f64).sum::<f64>();
+            spent += world.purchases().iter().map(|purchase| purchase.cost as f64).sum::<f64>();
+        }
+        let trade = world.stats().trade.unwrap();
+        assert!(resold > 0.0 && (trade.resold - resold / spent).abs() < 1e-9);
+        assert!(trade.spread[Good::Food as usize].unwrap() > 0.0);
+        assert_eq!(trade.spread[Good::Lessons as usize], None, "учителя ездят сами");
+        assert!(trade.poorest_village < trade.richest_village);
+    }
+
     /// Голодают 300 ботов из 1000 в первый день и никто во второй.
     #[test]
     fn hungry_share_is_averaged_over_days() {
@@ -667,6 +773,9 @@ mod tests {
             cost,
             quality,
             fifth,
+            from: 0,
+            to: 0,
+            road: 0.0,
         };
         let stats =
             QualityStats::of(&[sale(1, 900, 9.0, 4), sale(8, 1600, 2.0, 1), sale(1, 100, 1.0, 1)]).unwrap();

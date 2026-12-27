@@ -7,6 +7,7 @@ import {
   DAYS_PER_MONTH,
   MINOR_UNITS,
   PHONES,
+  PROFESSIONS,
   readBot,
   readStats,
   SHOWS,
@@ -15,7 +16,7 @@ import {
   traineeCount,
 } from "./economy";
 import { formatDate, formatMonth, price } from "./format";
-import { VIEWS } from "./views";
+import { PRICE_VIEWS, VIEWS } from "./views";
 import { initSync, Simulation } from "./wasm/economy_wasm.js";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url));
@@ -208,10 +209,63 @@ test("уровень, запас и болезни в карточке, на к�
     bots.filter((bot) => bot.level < 4).length,
   );
   // Врачи и учителя есть, и им платят.
-  expect(goods).toHaveLength(9);
-  expect(goods.slice(7).every(({ workers, price }) => workers > 0 && (price ?? 0) > 0)).toBe(true);
+  expect(goods).toHaveLength(PROFESSIONS.length);
+  expect(goods.slice(7, 9).every(({ workers, price }) => workers > 0 && (price ?? 0) > 0)).toBe(
+    true,
+  );
   const sick = bots.find((bot) => bot.illness > 0) as (typeof bots)[number];
   expect(new Map(describeBot(sick)).get("Здоровье")).toContain("болеет");
+});
+
+test("сёла и повозки на карте, в карточке и в показателях – одни и те же", () => {
+  const simulation = new Simulation(config);
+  // Пока ничего не продали, цен в сёлах нет.
+  expect(PRICE_VIEWS[0]?.view.read(simulation).every((kind) => kind === 0)).toBe(true);
+  simulation.step(1080);
+  const villages = VIEWS.villages.read(simulation);
+  expect(new Set(villages).size).toBe(16);
+  const bots = Array.from({ length: 1000 }, (_, bot) => readBot(simulation, bot));
+  expect(bots.map(({ homeVillage }) => homeVillage)).toEqual([...villages]);
+
+  const { trade, goods } = readStats(simulation);
+  expect(goods[9]?.price).toBeNull();
+  expect(trade?.resold).toBeGreaterThan(0);
+  expect(trade?.resold).toBeLessThan(0.5);
+  expect(trade?.spread[SHOWS]).toBeNull();
+  expect(trade?.spread[CLOTHES]).toBeGreaterThan(0);
+  expect(trade?.richestVillage).toBeGreaterThan(trade?.poorestVillage ?? 0);
+  expect(bots.filter(({ cart }) => cart?.heading != null).length).toBe(trade?.onRoad);
+
+  // Одно село – одна цена. По одежде сёла расходятся.
+  const { view } = PRICE_VIEWS[1] as (typeof PRICE_VIEWS)[number];
+  const kinds = view.read(simulation);
+  const byVillage = new Map([...villages].map((village, bot) => [village, kinds[bot]]));
+  expect(kinds.every((kind, bot) => kind === byVillage.get(villages[bot] ?? 0))).toBe(true);
+  expect(new Set(kinds).size).toBeGreaterThan(1);
+  expect(Math.max(...kinds)).toBeLessThan(view.kinds.length);
+});
+
+test("в карточке торговца видно, что он везёт и куда", () => {
+  const simulation = new Simulation(config);
+  const farmer = readBot(simulation, 0);
+  expect(new Map(describeBot(farmer)).has("В повозке")).toBe(false);
+  const cart = { cargo: CLOTHES, units: 12, heading: 4, daysLeft: 2 };
+  const facts = new Map(describeBot({ ...farmer, profession: 9, cart }));
+  expect(facts.get("Дело")).toBe("Торговля");
+  expect(facts.get("Где сейчас")).toBe("едет в село 5, осталось дней: 2");
+  expect(facts.get("В повозке")).toBe("одежда, 12,0 шт.");
+  // Груз настоящего торговца ядро называет так, как ждёт карточка.
+  simulation.step(360);
+  let loaded: ReturnType<typeof readBot> | undefined;
+  for (let day = 0; day < 360 && !loaded; day++) {
+    simulation.step(1);
+    loaded = [...simulation.botProfessions().keys()]
+      .filter((bot) => simulation.botProfessions()[bot] === 9)
+      .map((bot) => readBot(simulation, bot))
+      .find((bot) => bot.cart && bot.cart.cargo !== null);
+  }
+  expect(loaded?.cart?.cargo).toBeGreaterThanOrEqual(0);
+  expect(loaded?.cart?.units).toBeGreaterThan(0);
 });
 
 test("без запаса времени проживается ровно один день", () => {
@@ -246,6 +300,7 @@ test("группы сводятся за последний год по свое
     homes: null,
     life: [],
     goods: [],
+    trade: null,
     traits: {
       resolve: groups(income, day),
       ambition: groups(2 * income, day),

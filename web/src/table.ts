@@ -1,9 +1,11 @@
 import { create } from "./dom";
 import {
+  CARRIED,
   CLOTHES,
   FURNITURE,
   GOODS,
   PHONES,
+  PROFESSIONS,
   SHOWS,
   type Stats,
   TRAINING,
@@ -32,7 +34,7 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
     title: `${name}: выпуск`,
     value: (stats: Stats) => whole(stats.goods[i]?.output ?? 0),
   })),
-  ...GOODS.map(({ worker }, i) => ({
+  ...PROFESSIONS.map(({ worker }, i) => ({
     title: worker,
     value: (stats: Stats) => whole(stats.goods[i]?.workers ?? 0),
   })),
@@ -87,6 +89,17 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
       value: ({ life }: Stats) => optional(life[fifth]?.illness, percent),
     },
   ]),
+  ...CARRIED.map((good) => ({
+    title: `${GOODS[good].name}: разброс цен между сёлами`,
+    value: ({ trade }: Stats) => optional(trade?.spread[good], percent),
+  })),
+  { title: "Закупки торговцев", value: ({ trade }) => optional(trade?.resold, smallPercent) },
+  { title: "Торговцев в дороге", value: ({ trade }) => optional(trade?.onRoad, whole) },
+  {
+    title: "Денег на жителя: бедное и богатое село",
+    value: ({ trade }) =>
+      trade ? `${whole(trade.poorestVillage)} – ${whole(trade.richestVillage)}` : "–",
+  },
   { title: "Сменили целый телефон", value: (stats) => whole(stats.phonesReplaced) },
   { title: "Тратят за день", value: (stats) => smallPercent(stats.turnover) },
   { title: "Самый большой зал", value: (stats) => whole(stats.largestHall) },

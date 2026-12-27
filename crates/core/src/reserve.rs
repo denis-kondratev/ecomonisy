@@ -38,15 +38,19 @@ impl World {
     /// сдерживает всё, без чего можно прожить, а выше личного потолка не хочет ничего и богатый.
     pub(crate) fn review_desires(&mut self) {
         self.review_levels();
+        self.set_desires(self.config.switches.reserve, self.config.switches.ceiling);
+    }
+
+    /// Записывает желания. `reserve` и `ceiling` – сдерживают ли их бережливость и личный потолок.
+    pub(crate) fn set_desires(&mut self, reserve: bool, ceiling: bool) {
         let restraint = |bot| 1.0 - self.bots.frugality[bot] * (1.0 - self.reserve_closed(bot));
-        let restraints: Vec<f64> = (0..self.bots.len())
-            .map(|bot| if self.config.switches.reserve { restraint(bot) } else { 1.0 })
-            .collect();
+        let restraints: Vec<f64> =
+            (0..self.bots.len()).map(|bot| if reserve { restraint(bot) } else { 1.0 }).collect();
         for need in Need::ALL {
             let mut desire = std::mem::take(&mut self.bots.desire[need as usize]);
             for (bot, desire) in desire.iter_mut().enumerate() {
                 let held = if need.is_above_reserve() { restraints[bot] } else { 1.0 };
-                *desire = held * self.within_ceiling(need, bot);
+                *desire = held * if ceiling { self.within_ceiling(need, bot) } else { 1.0 };
             }
             self.bots.desire[need as usize] = desire;
         }

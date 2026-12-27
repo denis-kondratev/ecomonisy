@@ -38,6 +38,9 @@ pub enum Purpose {
     LessonOffers = 27,
     Frugality = 28,
     Ceiling = 29,
+    Land = 30,
+    TradeRoutes = 31,
+    ClothesOffers = 32,
 }
 
 #[derive(Clone, Debug)]

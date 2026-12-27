@@ -38,12 +38,12 @@ impl World {
         self.skill_factor(profession, bot) * machines
     }
 
-    /// Сила работника, с которой сравнивают доходы: талант, опыт, машины, а у артиста – талант и размер зала.
+    /// Сила работника, с которой сравнивают доходы: талант, опыт, машины, земля, а у артиста – талант и размер зала.
     /// В чужой профессии бот – новичок без машин и без известности.
     pub(crate) fn strength(&self, profession: Good, bot: usize) -> f64 {
         let talent = self.bots.talent[profession as usize][bot];
         if profession.uses_tools() {
-            return talent * self.boost(profession, bot);
+            return talent * self.boost(profession, bot) * self.land_factor(profession, bot);
         }
         let known = self.config.switches.reach && profession == self.bots.profession[bot];
         talent * if known { self.bots.reach[bot] / self.config.reach.start } else { 1.0 }
@@ -128,15 +128,46 @@ impl World {
         if !profession.uses_tools()
             || count == machines.max
             || self.working_machines(bot) < count
-            || !self.sells_well(bot)
+            || !self.sells_out(bot)
         {
             return false;
         }
-        let tool_price = self.market_price[Good::Tools as usize];
-        // Считаем по продажам, а не по возможному выпуску: лишнее останется на полке.
-        let extra_sales = self.bots.sales[bot] * (machines.gain - 1.0);
-        let gain = extra_sales * self.price(profession, bot) - self.repair(count) * tool_price;
+        let tool_price = self.local_price(Good::Tools, bot);
+        let gain = self.machine_gain(bot, count, tool_price);
         gain * machines.payback_days >= to_units(self.machine_cost(count) - kit) * tool_price
+    }
+
+    /// Сколько ещё одна машина прибавит к дневному доходу.
+    fn machine_gain(&self, bot: usize, count: u32, tool_price: f64) -> f64 {
+        // Считаем по продажам, а не по возможному выпуску: лишнее останется на полке.
+        self.daily_revenue(bot, self.config.machines.gain - 1.0) - self.repair(count) * tool_price
+    }
+
+    /// Окупится ли задуманная машина, если инструменты для неё стоят столько.
+    pub(crate) fn would_machine_pay(&self, bot: usize, tool_price: f64) -> bool {
+        let (count, kit) = self.assembled(bot);
+        self.machine_gain(bot, count, tool_price) * self.config.machines.payback_days
+            >= to_units(self.machine_cost(count) - kit) * tool_price
+    }
+
+    /// Пригодится ли боту больший выпуск. У торговца – не осталось ли в прошлый раз места в повозке.
+    pub(crate) fn sells_out(&self, bot: usize) -> bool {
+        if self.bots.profession[bot] == Good::Trade {
+            self.bots.cart[bot].was_full
+        } else {
+            self.sells_well(bot)
+        }
+    }
+
+    /// Сколько денег в день принесут продажи, если вырастут на такую долю. Торговец судит по доходу: своей цены
+    /// у него нет.
+    pub(crate) fn daily_revenue(&self, bot: usize, growth: f64) -> f64 {
+        let profession = self.bots.profession[bot];
+        if profession == Good::Trade {
+            self.bots.income[bot].max(0.0) * growth
+        } else {
+            self.bots.sales[bot] * growth * self.price(profession, bot)
+        }
     }
 
     /// Сколько инструментов ещё нужно на задуманную машину.
@@ -294,13 +325,32 @@ impl Crowd {
 
 impl World {
     /// Насколько часто встречают каждого продавца. Без правила об охвате все на виду одинаково.
-    pub(crate) fn crowd(&self, sellers: &[usize]) -> Crowd {
+    pub(crate) fn crowd(&self, sellers: &[usize], fame: &[u64]) -> Crowd {
         if !self.config.switches.reach {
             return Crowd::default();
         }
-        let weights: Vec<u64> =
-            sellers.iter().map(|&seller| self.bots.reach[seller].round() as u64).collect();
+        let weights: Vec<u64> = sellers.iter().map(|&seller| fame[seller]).collect();
         Crowd::new(&weights)
+    }
+
+    /// Известность каждого бота сегодня – его охват. Повозка приезжего бросается в глаза: его замечают не хуже,
+    /// чем самого известного местного продавца того же товара. `villages` – продавцы по сёлам.
+    pub(crate) fn fame(&self, villages: &[[Vec<usize>; Good::COUNT]]) -> Vec<u64> {
+        let own = |bot: usize| self.bots.reach[bot].round() as u64;
+        let mut fame: Vec<u64> = (0..self.bots.len()).map(own).collect();
+        if !self.config.switches.trader_fame {
+            return fame;
+        }
+        for sellers in villages.iter().flat_map(|goods| Good::ALL.map(|good| (good, &goods[good as usize]))) {
+            let (good, sellers) = sellers;
+            let (visitors, locals): (Vec<usize>, Vec<usize>) =
+                sellers.iter().partition(|&&seller| self.is_cargo(good, seller));
+            let best = locals.into_iter().map(own).max().unwrap_or(0);
+            for visitor in visitors {
+                fame[visitor] = fame[visitor].max(best);
+            }
+        }
+        fame
     }
 
     /// Инструменты сверх рабочих, купленные сегодня, идут в недостроенную машину.

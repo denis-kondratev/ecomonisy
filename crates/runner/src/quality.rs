@@ -337,7 +337,18 @@ mod tests {
     }
 
     fn purchase(seller: usize, units: i64, cost: i64, quality: f64, fifth: u8) -> Purchase {
-        Purchase { good: Good::Phones, buyer: 0, seller, qty: units * 1000, cost, quality, fifth }
+        Purchase {
+            good: Good::Phones,
+            buyer: 0,
+            seller,
+            qty: units * 1000,
+            cost,
+            quality,
+            fifth,
+            from: 0,
+            to: 0,
+            road: 0.0,
+        }
     }
 
     #[test]

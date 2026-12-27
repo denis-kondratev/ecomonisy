@@ -55,12 +55,16 @@ fn largest_spending_shares_do_not_stop_the_world() {
     }
 }
 
-/// Если бы первые по списку имели преимущество, деньги коррелировали бы с номером бота.
+/// Если бы первые по списку имели преимущество, деньги коррелировали бы с номером бота. Мир здесь – один рынок:
+/// в мире с сёлами номер – это ещё и место на карте, а там земля разная.
 #[test]
 fn bot_index_gives_no_advantage() {
     let mut total = 0.0;
     for seed in SEEDS {
-        let mut world = world(seed);
+        let mut config = world(seed).config().clone();
+        let switches = &mut config.switches;
+        (switches.distance, switches.land, switches.traders) = (false, false, false);
+        let mut world = World::new(config).unwrap();
         for _ in 0..DAYS_PER_YEAR {
             world.step().unwrap();
         }
@@ -107,11 +111,15 @@ fn professions_emerge_from_an_all_farmer_start() {
         }
         let workers = world.workers();
         assert!(
-            workers[..3].iter().all(|&count| count > 50) && workers[3] > 0 && workers[4] == 0,
+            // Когда рынки сёл раздельные, мастера инструментов за первый год находят не все сёла.
+            workers[..2].iter().all(|&count| count > 50)
+                && workers[2] > 20
+                && workers[3] > 0
+                && workers[4] == 0,
             "seed {seed}: {workers:?}"
         );
         assert!(world.stats().goods[..4].iter().all(|good| good.sales > 0.0));
-        assert_eq!(without_change.workers(), [1000, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(without_change.workers(), [1000, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 }
 
