@@ -591,7 +591,9 @@ impl World {
             if self.employer(bot).is_some() {
                 stats.hired += 1;
                 stats.wage += self.daily_wage(bot);
-                stats.contribution += self.contribution(bot);
+            }
+            if workers > 0 {
+                stats.contribution += self.staff_contribution(bot);
             }
             let has_business = self.works_for_self(bot) && !self.is_training(bot);
             if has_business && self.may_hire(bot) && self.sells_well(bot) {
