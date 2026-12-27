@@ -147,6 +147,10 @@ pub struct FirmView {
     /// Сколько приносят работники и сколько получают.
     pub contribution: f64,
     pub payroll: f64,
+    /// Продажи дела за день, недавние и за `firms.steady_days`, и сколько оно может сделать.
+    pub sales: f64,
+    pub steady_sales: f64,
+    pub output: f64,
     pub days: u32,
 }
 
@@ -278,6 +282,9 @@ impl World {
             has_vacancy: firm.vacancy.is_some(),
             contribution: firm.workers.iter().map(|&worker| self.contribution(worker as usize)).sum(),
             payroll: self.payroll(owner),
+            sales: self.bots.sales[owner],
+            steady_sales: self.bots.steady_sales[owner],
+            output: self.business_output(owner),
             days: self.day - firm.opened_on,
         })
     }

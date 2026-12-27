@@ -72,7 +72,7 @@ export class Dashboard {
     professions.classList.add("single");
     const firms = add(
       "Фирмы и работа",
-      "Мастер, чей товар разбирают, нанимает работников, платит им и сам ищет, какая зарплата нужна. Уволенный " +
+      "Мастер, чей товар разбирают не первый месяц, нанимает работников, платит им и сам ищет, какая зарплата нужна. Уволенный " +
         "ищет работу или открывает своё дело. Работник приносит больше, чем получает, – иначе его увольняют. " +
         "Закрытые фирмы – за последние 12 месяцев.",
     );
@@ -384,6 +384,21 @@ export class Dashboard {
         axisFormat: whole,
         height: SMALL,
         minTop: 5,
+      }),
+      new MonthlyChart(firms, {
+        title: "Чей товар разбирают, мастеров",
+        series: [
+          { name: "сейчас", color: PALE_COLOR, value: firmLine(({ busy }) => busy) },
+          {
+            name: "и за три месяца",
+            color: FIRM_COLOR,
+            value: firmLine(({ steadilyBusy }) => steadilyBusy),
+          },
+        ],
+        format: whole,
+        axisFormat: whole,
+        height: SMALL,
+        minTop: 10,
       }),
       new MonthlyChart(firms, {
         title: "Своё дело приносит меньше, чем стоит еда",

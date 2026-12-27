@@ -89,6 +89,10 @@ pub struct FirmStats {
     /// Уволенные без дела: сейчас и средняя за месяц доля ботов.
     pub jobless: u32,
     pub jobless_share: f64,
+    /// Мастера, которые могли бы нанять: у кого товар разбирают сейчас и у кого ещё и в среднем за
+    /// `firms.steady_days`.
+    pub busy: u32,
+    pub steadily_busy: u32,
     /// Своё дело приносит меньше, чем стоит еда.
     pub poor_masters: u32,
     /// Открыто за месяц и закрыто, по порядку `ClosureReason::ALL`.
@@ -590,6 +594,10 @@ impl World {
                 stats.contribution += self.contribution(bot);
             }
             let has_business = self.works_for_self(bot) && !self.is_training(bot);
+            if has_business && self.may_hire(bot) && self.sells_well(bot) {
+                stats.busy += 1;
+                stats.steadily_busy += u32::from(self.sells_steadily(bot));
+            }
             stats.poor_masters +=
                 u32::from(has_business && self.bots.income[bot] < self.daily_food_cost(bot));
         }
@@ -854,11 +862,16 @@ mod tests {
             world.hire(bot, OWNER).unwrap();
         }
         world.dismiss(3).unwrap();
+        world.bots.steady_sales[4] = 0.0;
+        world.bots.sales[5] = 0.0;
         let stats = world.stats();
         let clothes = stats.goods[Good::Clothes as usize];
         assert_eq!((clothes.workers, clothes.hired), (9, 2), "безработный никого не представляет");
         let firms = stats.firms.unwrap();
         assert_eq!((firms.firms, firms.teams, firms.largest, firms.hired), (1, 1, 2, 2));
+        // Шестеро сами по себе и владелец. У одного продаж нет, у другого они хороши только недавно, а продажи
+        // владельца ещё не доросли до новой команды.
+        assert_eq!((firms.busy, firms.steadily_busy), (6, 4));
         assert_eq!((firms.jobless, firms.vacancies, firms.money), (1, 0, 500_000));
         assert_eq!(stats.resolve_groups.iter().map(|group| group.bots).sum::<u32>(), 10);
         world.config.switches.firms = false;

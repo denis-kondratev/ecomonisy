@@ -335,13 +335,15 @@ const GOOD_COLUMNS: [&str; 18] = [
 ];
 
 /// Фирмы и работа.
-const FIRM_COLUMNS: [&str; 16] = [
+const FIRM_COLUMNS: [&str; 18] = [
     "firms",
     "teams",
     "largest_firm",
     "vacancies",
     "hired",
     "jobless_share",
+    "busy_masters",
+    "steadily_busy_masters",
     "poor_masters",
     "firms_opened",
     "firms_bankrupt",
@@ -428,7 +430,9 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
     let counts = [firms.firms, firms.teams, firms.largest, firms.vacancies, firms.hired];
     values.extend(counts.map(|count| count.to_string()));
     values.push(firms.jobless_share.to_string());
-    values.extend([firms.poor_masters, firms.opened].map(|count| count.to_string()));
+    let masters = [firms.busy, firms.steadily_busy, firms.poor_masters];
+    values.extend(masters.map(|count| count.to_string()));
+    values.push(firms.opened.to_string());
     values.extend(firms.closed.map(|count| count.to_string()));
     values.extend([firms.wage, firms.contribution].map(|value| value.to_string()));
     values.extend([firms.money, firms.written_off].map(|money| money.to_string()));

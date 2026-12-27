@@ -94,6 +94,10 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
   { title: "Фирм от двух человек", value: ({ firms }) => optional(firms?.teams, whole) },
   { title: "Вакансий", value: ({ firms }) => optional(firms?.vacancies, whole) },
   { title: "Работников", value: ({ firms }) => optional(firms?.hired, whole) },
+  {
+    title: "Товар разбирают, мастеров: сейчас и ещё и за три месяца",
+    value: ({ firms }) => (firms ? `${whole(firms.busy)} – ${whole(firms.steadilyBusy)}` : "–"),
+  },
   { title: "Безработных", value: ({ firms }) => optional(firms?.joblessShare, smallPercent) },
   {
     title: "Работник в день: приносит и получает",

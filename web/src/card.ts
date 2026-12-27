@@ -29,6 +29,9 @@ function describeJob({ employer, wage, jobless, firm }: Bot): [string, string][]
   if (!firm) return [];
   return [
     ["Работников", `${whole(firm.workers)}${firm.hasVacancy ? ", ищет ещё" : ""}`],
+    ["Продаёт сейчас, в день", twoDigits(firm.sales)],
+    ["Продаёт в среднем за три месяца", twoDigits(firm.steadySales)],
+    ["Может сделать, в день", twoDigits(firm.output)],
     ["Ставка за силу 1, монет в день", price(firm.wage)],
     ["Платит всем, монет в день", price(firm.payroll)],
     ["Работники приносят, монет в день", price(firm.contribution)],

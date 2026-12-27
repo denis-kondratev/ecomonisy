@@ -117,24 +117,27 @@ impl World {
         self.settle_estates()
     }
 
-    /// Разбирают ли товар так, что своих рук не хватает. Один удачный месяц ещё ничего не значит, поэтому долгие
-    /// продажи сравнивают с нынешним выпуском всего дела: после найма ждут, пока они дорастут до новой команды.
-    /// Больных считают здоровыми, иначе хватало бы и проболеть день решения.
+    /// Не хватает ли делу рук. Один удачный месяц ещё ничего не значит, поэтому товар должны разбирать давно.
     fn needs_hands(&self, owner: usize) -> bool {
-        let is_steady = || {
-            let usual = self.config.pricing.search.usual_sales * self.business_output(owner);
-            self.bots.work_days[owner] >= self.config.firms.steady_days
-                && self.bots.steady_sales[owner] >= usual
-        };
-        self.sells_well(owner) && (!self.config.switches.steady_hiring || is_steady())
+        self.sells_well(owner) && (!self.config.switches.steady_hiring || self.sells_steadily(owner))
+    }
+
+    /// Разбирают ли товар в среднем за `steady_days`. Продажи сравнивают с нынешним выпуском всего дела: после найма
+    /// ждут, пока они дорастут до новой команды. Больных считают здоровыми, иначе хватало бы и проболеть день решения.
+    pub(crate) fn sells_steadily(&self, owner: usize) -> bool {
+        let usual = self.config.pricing.search.usual_sales * self.business_output(owner);
+        self.bots.work_days[owner] >= self.config.firms.steady_days && self.bots.steady_sales[owner] >= usual
+    }
+
+    /// Своё ли у бота дело и берут ли в такое работников.
+    pub(crate) fn may_hire(&self, bot: usize) -> bool {
+        self.works_for_self(bot) && !matches!(self.bots.profession[bot], Good::Shows | Good::Trade)
     }
 
     /// Мастер думает о первом работнике.
     fn consider_firm(&mut self, bot: usize) -> Result<(), SimError> {
-        let good = self.bots.profession[bot];
         let chance = self.config.firms.open_chance * self.bots.ambition[bot] * self.bots.risk[bot];
-        let may_hire = self.works_for_self(bot) && !matches!(good, Good::Shows | Good::Trade);
-        if !may_hire
+        if !self.may_hire(bot)
             || self.day < self.bots.no_firm_until[bot]
             || self.bots.estate[bot].is_some()
             || !self.needs_hands(bot)
