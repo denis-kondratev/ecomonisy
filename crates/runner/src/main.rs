@@ -75,7 +75,7 @@ struct Args {
     /// Куда записать каждый наём: продажи до и после, сколько работник пробыл и почему ушёл. Сводку печатает сразу
     #[arg(long)]
     hires_csv: Option<PathBuf>,
-    /// Проверить критерии готовности этапа 3а.1. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
+    /// Проверить критерии готовности этапа 3а.2. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
     #[arg(long)]
     check: bool,
 }
@@ -418,13 +418,17 @@ fn main() -> Result<ExitCode, AnyError> {
         let idle: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(idle).collect();
         criteria.extend(check::evaluate_trade(&results, &idle));
         // И те же миры без фирм: с ними сравниваем покупки.
-        let solo = |seed| {
-            let mut config = WorldConfig { seed, ..config.clone() };
-            config.switches.firms = false;
-            run(config, days, Details::default())
+        let solo = |days: u32| -> Vec<Result<Run, String>> {
+            let live = |seed| {
+                let mut config = WorldConfig { seed, ..config.clone() };
+                config.switches.firms = false;
+                run(config, days, Details::default())
+            };
+            (config.seed..end).into_par_iter().map(live).collect()
         };
-        let solo: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(solo).collect();
+        let (solo, long_solo) = (solo(days), solo(check::LONG_YEARS * DAYS_PER_YEAR));
         criteria.extend(check::evaluate_firms(&results, &solo));
+        criteria.extend(check::evaluate_division(&results, &solo, &long, &long_solo));
         check::print(&criteria);
         let details = check::trend_details(&results, &calm).into_iter();
         for line in details

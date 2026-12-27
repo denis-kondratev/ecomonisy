@@ -38,7 +38,7 @@ pub use config::{ConfigError, WorldConfig};
 pub use error::SimError;
 pub use firms::{Closure, ClosureReason, Departure, DepartureReason, FirmView, Hire};
 pub use goods::{Good, Goods, GoodsError, Place, Qty};
-pub use hiring::HiringBarrier;
+pub use hiring::{HiringBarrier, NewcomerCase};
 pub use idle::SpendingStop;
 pub use ledger::{AccountId, COIN, Ledger, LedgerError, Money};
 pub use level::{Hold, LOWEST_CEILING, TOP_LEVEL};

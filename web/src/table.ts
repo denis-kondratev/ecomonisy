@@ -105,6 +105,13 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
       firms?.hired ? `${price(firms.contribution)} – ${price(firms.wage)}` : "–",
   },
   {
+    title: "Вместе каждый успевает больше, раз: в среднем и в лучшей фирме",
+    value: ({ firms }) =>
+      firms && firms.speedup !== null && firms.bestSpeedup !== null
+        ? `${twoDigits(firms.speedup)} – ${twoDigits(firms.bestSpeedup)}`
+        : "–",
+  },
+  {
     title: "Доля зарплат в выручке фирм",
     value: ({ firms }) => optional(firms?.wageShare, percent),
   },

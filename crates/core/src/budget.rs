@@ -485,6 +485,7 @@ impl World {
             self.full_output(bot) / self.capital_factor(bot)
                 * self.labor_factor(bot, labor)
                 * self.health(bot)
+                * self.speedup_with_tools(bot)
                 * self.making_price(bot)
         };
         let gain = exponent * revenue_at_unit_capital * self.config.market.tool_payback_days / tool_price;

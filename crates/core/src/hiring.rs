@@ -139,6 +139,79 @@ impl World {
     }
 }
 
+/// Из чего складывается решение о первом работнике у мастера, чей товар разбирают. Деньги – за день. Нужно только
+/// для отчётов.
+#[derive(Clone, Copy, Debug)]
+pub struct NewcomerCase {
+    /// Цена вещи качества 1 и доля сделанного, которую мастер продаёт.
+    pub price: f64,
+    pub share: f64,
+    /// Место, которое получил бы новичок, его выручка и вклад, то есть она же минус износ.
+    pub tools: f64,
+    pub machines: u32,
+    pub revenue: f64,
+    pub contribution: f64,
+    /// Ставка села и средний доход на единицу силы у мастеров того же дела.
+    pub wage: f64,
+    pub trade_wage: f64,
+    /// Сам мастер: инструменты, машины, талант с опытом, доход.
+    pub own_tools: f64,
+    pub own_machines: u32,
+    pub own_craft: f64,
+    pub own_income: f64,
+    /// Окупится ли новичок сейчас и если изменить что-то одно, по порядку `NewcomerCase::CHANGES`.
+    pub pays_off: [bool; NewcomerCase::CHANGES.len()],
+}
+
+impl NewcomerCase {
+    /// Как есть; место такое же, как у мастера; продаётся всё сделанное; новичок так же силён, как мастер;
+    /// ставка по доходам в этом же деле; хватает и того, что вклад не меньше ставки.
+    pub const CHANGES: [&str; 6] =
+        ["as_is", "own_place", "all_sold", "own_strength", "trade_wage", "no_margin"];
+}
+
+impl World {
+    /// `None` – у мастера уже есть фирма, в его деле не нанимают или товар не разбирают.
+    pub fn newcomer_case(&self, bot: usize) -> Option<NewcomerCase> {
+        if !self.may_hire(bot) || self.has_firm(bot) || self.is_training(bot) || !self.needs_hands(bot) {
+            return None;
+        }
+        let good = self.bots.profession[bot];
+        let (wage, share) = (self.usual_wage(self.home_village(bot)), self.steady_share(bot));
+        let peers = |&other: &usize| self.own_trade(other) == Some(good) && !self.is_training(other);
+        let (income, strength) = (0..self.bots.len()).filter(peers).fold((0.0, 0.0), |sums, other| {
+            (sums.0 + self.bots.income[other], sums.1 + self.craft(good, other))
+        });
+        let trade_wage = (income / strength).max(MIN_WAGE);
+        let (tools, machines) = (to_units(self.goods.own(Good::Tools, bot)), self.machines(bot));
+        let usual = self.config.talent.mean;
+        let own_craft = self.craft(good, bot);
+        let place = self.new_place(bot, wage, share);
+        Some(NewcomerCase {
+            price: self.making_price(bot) / self.bots.quality[bot],
+            share,
+            tools: place.tools,
+            machines: place.machines,
+            revenue: place.revenue,
+            contribution: place.contribution,
+            wage,
+            trade_wage,
+            own_tools: tools,
+            own_machines: machines,
+            own_craft,
+            own_income: self.bots.income[bot],
+            pays_off: [
+                place.pays_off,
+                self.place_with(bot, usual, wage, share, (tools, machines)).pays_off,
+                self.new_place(bot, wage, 1.0).pays_off,
+                self.place_for(bot, own_craft, wage, share).pays_off,
+                self.new_place(bot, trade_wage, share).pays_off,
+                place.contribution > wage * usual,
+            ],
+        })
+    }
+}
+
 /// Решения владельца.
 impl World {
     /// Вечер фирм: выплаты и наём раз в несколько дней, остальное – раз в месяц, в день решений владельца.
@@ -319,27 +392,25 @@ impl World {
         }
     }
 
-    /// Сколько приносит единица силы: у нынешних работников в среднем, а без них – у обычного новичка.
+    /// Сколько приносит единица силы: у нынешних работников вместе, а без них – у обычного новичка.
     fn worth_of_strength(&self, owner: usize) -> f64 {
         let good = self.bots.profession[owner];
-        let sums = self.staff(owner).iter().fold((0.0, 0.0), |(sum, strength), &worker| {
-            let worker = worker as usize;
-            let own = self.craft(good, worker) * self.hands_time(worker);
-            (sum + self.contribution(worker), strength + own)
-        });
-        if sums.1 > 0.0 {
-            return sums.0 / sums.1;
+        let own = |worker: usize| self.craft(good, worker) * self.hands_time(worker);
+        let strength = self.staff(owner).iter().fold(0.0, |sum, &worker| sum + own(worker as usize));
+        if strength > 0.0 {
+            return self.staff_contribution(owner) / strength;
         }
         let wage = self.bots.firm[owner].as_ref().map_or(0.0, |firm| firm.wage);
         self.new_place(owner, wage, self.sold_share(owner)).contribution / self.config.talent.mean
     }
 
-    /// Сокращение: работники давно не окупаются или товар залежался. По одному в месяц, начиная с самого невыгодного.
+    /// Сокращение: работники вместе давно не окупаются или товар залежался. По одному в месяц, начиная с того, без
+    /// кого дело потеряет меньше всего.
     fn review_staff(&mut self, owner: usize) -> Result<(), SimError> {
         let gain = |worker: usize| self.contribution(worker) - self.daily_wage(worker);
         let staff: Vec<(usize, f64)> =
             self.staff(owner).iter().map(|&worker| (worker as usize, gain(worker as usize))).collect();
-        let is_loss = staff.iter().map(|(_, gain)| gain).sum::<f64>() < -MIN_WAGE;
+        let is_loss = self.staff_contribution(owner) - self.payroll(owner) < -MIN_WAGE;
         let is_stale = self.lies_stale(self.bots.profession[owner], owner);
         let patience = self.config.firms.bad_months;
         let firm = self.firm(owner);
@@ -537,6 +608,24 @@ pub(crate) mod tests {
         assert!(!world.new_place(OWNER, wage, 1.0).pays_off);
     }
 
+    /// Опытные мастера поднимают ставку, а вклад новичка от их опыта не растёт.
+    #[test]
+    fn newcomer_case_shows_what_would_make_him_pay_off() {
+        let mut world = workshop(10);
+        world.bots.income.fill(100.0);
+        let case = world.newcomer_case(OWNER).unwrap();
+        assert!(case.pays_off.iter().all(|&pays| pays), "{case:?}");
+        assert!((case.wage - 100.0).abs() < 1e-9 && (case.trade_wage - 100.0).abs() < 1e-9);
+        world.bots.skill[Good::Clothes as usize].fill(1.0);
+        world.bots.income.fill(case.contribution * 2.0 * 3.0);
+        world.config.switches.place_machines = false;
+        let case = world.newcomer_case(OWNER).unwrap();
+        assert!((case.own_craft - 3.0).abs() < 1e-9);
+        assert!(!case.pays_off[0] && case.contribution < case.wage, "{case:?}");
+        world.bots.sales[OWNER] = 0.0;
+        assert!(world.newcomer_case(OWNER).is_none(), "товар не разбирают");
+    }
+
     #[test]
     fn strongest_applicant_is_hired_and_keeps_his_own_tools() {
         let mut world = workshop(10);
@@ -652,6 +741,53 @@ pub(crate) mod tests {
         let before = world.money(OWNER);
         world.take_profit(OWNER).unwrap();
         assert_eq!(world.money(OWNER) - before, 500);
+    }
+
+    /// Каждый работник ускоряет всех, но раздать можно только то, что они приносят вместе: иначе владельцу
+    /// останется меньше, чем он заработал бы один.
+    #[test]
+    fn firm_never_pays_more_than_its_workers_bring_together() {
+        let mut world = workshop(10);
+        world.config.switches.division = true;
+        open(&mut world, 1.0, 100_000_000);
+        for bot in 1..=4 {
+            world.hire(bot, OWNER).unwrap();
+            world.goods.forage(Good::Tools, bot, 8 * crate::goods::UNIT).unwrap();
+        }
+        let together = world.staff_contribution(OWNER);
+        let one_by_one: f64 = (1..=4).map(|bot| world.contribution(bot)).sum();
+        // Ставка, при которой каждый по отдельности ещё окупается, а все вместе – нет.
+        let wage = (together + one_by_one) / 2.0 / 4.0;
+        world.firm(OWNER).wage = wage;
+        world.bots.wage[1..=4].fill(wage);
+        assert!((1..=4).all(|bot| world.contribution(bot) > world.daily_wage(bot)));
+        world.review_staff(OWNER).unwrap();
+        assert_eq!(world.firm(OWNER).bad_months, 1);
+        for _ in 0..12 {
+            world.review_wage(OWNER);
+        }
+        assert!((world.payroll(OWNER) / together - 1.0).abs() < 1e-9);
+        world.review_staff(OWNER).unwrap();
+        assert_eq!((world.firm(OWNER).bad_months, world.staff(OWNER).len()), (0, 4));
+        let alone = world.full_output(OWNER) * world.making_price(OWNER) - world.wear_cost(OWNER, 1.0);
+        let wear: f64 = world.team(OWNER).map(|bot| world.wear_cost(bot, world.hands_time(bot))).sum();
+        let earned = world.business_output(OWNER) * world.making_price(OWNER) - wear;
+        assert!((earned - world.payroll(OWNER) - alone).abs() < 1e-6 * alone, "владельцу – как одному");
+    }
+
+    /// С разделением труда окупается и новичок, который сам приносит меньше ставки.
+    #[test]
+    fn newcomer_may_pay_off_by_helping_the_owner() {
+        let mut world = workshop(10);
+        world.config.switches.place_machines = false;
+        world.bots.skill[Good::Clothes as usize][OWNER] = 1.0;
+        let wage = world.new_place(OWNER, 1.0, 1.0).contribution;
+        assert!(!world.new_place(OWNER, wage, 1.0).pays_off);
+        world.config.switches.division = true;
+        assert!(world.new_place(OWNER, wage, 1.0).pays_off);
+        // А врачу помощник ничего не ускорит, только отнимет время.
+        world.config.division.clothes = 0.0;
+        assert!(world.new_place(OWNER, wage, 1.0).contribution < wage);
     }
 
     #[test]

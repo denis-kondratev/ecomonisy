@@ -1,7 +1,8 @@
 //! Фирмы, работники и безработные по годам: на них смотрят критерии 28, 29 и 31.
 
 use economy_core::{
-    ClosureReason, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, HiringBarrier, Meetings, WEALTH_GROUPS, World,
+    ClosureReason, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, HiringBarrier, Meetings, NewcomerCase, WEALTH_GROUPS,
+    World,
 };
 
 /// Размеры фирм по числу работников: нижняя граница и имя.
@@ -33,8 +34,13 @@ struct Totals {
     wages: f64,
     revenue: f64,
     contribution: f64,
+    /// Дни людей в фирмах с работниками и во сколько раз больше они успевали, сумма по дням.
+    team_days: f64,
+    speedup: f64,
     /// Что мешало нанять первого работника, по товарам и `HiringBarrier::ALL`: сумма по месяцам.
     barriers: [[f64; HiringBarrier::ALL.len()]; Good::COUNT],
+    /// Почему новичок окупается или нет: мастера без фирмы, чей товар разбирают, по товарам и месяцам.
+    newcomers: [Vec<NewcomerCase>; Good::COUNT],
     /// Встречи покупателей с продавцами по товарам.
     meetings: [Meetings; Good::COUNT],
     closed: [f64; ClosureReason::ALL.len()],
@@ -58,6 +64,10 @@ pub struct FirmYear {
 }
 
 impl FirmYear {
+    pub fn value(&self, name: &str) -> Option<f64> {
+        self.named().into_iter().find(|(key, _)| key == name).map(|(_, value)| value)
+    }
+
     pub fn named(&self) -> Vec<(String, f64)> {
         let mut rows = self.rows.clone();
         rows.extend([
@@ -96,6 +106,11 @@ impl FirmDiary {
             if let Some(firm) = world.firm_view(bot) {
                 totals.contribution += firm.contribution;
                 totals.wages += firm.payroll;
+                if firm.workers > 0 {
+                    let people = f64::from(firm.workers) + 1.0;
+                    totals.team_days += people;
+                    totals.speedup += people * firm.speedup;
+                }
             }
         }
         for purchase in world.purchases() {
@@ -113,6 +128,9 @@ impl FirmDiary {
             for bot in 0..count {
                 if let Some(barrier) = world.hiring_barrier(bot) {
                     totals.barriers[world.bot_professions()[bot] as usize][barrier as usize] += 1.0;
+                }
+                if let Some(case) = world.newcomer_case(bot) {
+                    totals.newcomers[world.bot_professions()[bot] as usize].push(case);
                 }
             }
         }
@@ -194,6 +212,9 @@ impl FirmDiary {
             add("closed_days".into(), totals.closed_days / closed);
             add("closed_workers".into(), totals.closed_workers / closed);
         }
+        if totals.team_days > 0.0 {
+            add("speedup".into(), totals.speedup / totals.team_days);
+        }
         if totals.wages > 0.0 {
             add("wage".into(), totals.wages / totals.roles[2].0.max(1.0));
             add("wage_share".into(), share(totals.wages, totals.revenue));
@@ -209,6 +230,12 @@ impl FirmDiary {
                     let masters = barriers[barrier as usize] / 12.0;
                     add(format!("barrier_{}_{key}", barrier.key()), masters);
                 }
+            }
+            let cases = &totals.newcomers[good as usize];
+            if !cases.is_empty() {
+                newcomer_rows(cases)
+                    .into_iter()
+                    .for_each(|(name, value)| add(format!("newcomer_{name}_{key}"), value));
             }
             // Встречи, где покупатель обошёл всех: там прилавки фирмы ничего не дают.
             let meetings = totals.meetings[good as usize];
@@ -240,6 +267,36 @@ impl FirmDiary {
     }
 }
 
+/// Средние по мастерам и месяцам. Отношения сначала считаются у каждого мастера: иначе всё решали бы богатые.
+fn newcomer_rows(cases: &[NewcomerCase]) -> Vec<(String, f64)> {
+    let count = cases.len() as f64;
+    let mean = |value: fn(&NewcomerCase) -> f64| cases.iter().map(value).sum::<f64>() / count;
+    let values = [
+        ("cases", count / 12.0),
+        ("price", mean(|case| case.price)),
+        ("share", mean(|case| case.share)),
+        ("tools", mean(|case| case.tools)),
+        ("machines", mean(|case| f64::from(case.machines))),
+        ("revenue", mean(|case| case.revenue)),
+        ("contribution", mean(|case| case.contribution)),
+        ("wage", mean(|case| case.wage)),
+        ("trade_wage", mean(|case| case.trade_wage)),
+        ("worth", mean(|case| case.contribution / case.wage)),
+        ("own_tools", mean(|case| case.own_tools)),
+        ("own_machines", mean(|case| f64::from(case.own_machines))),
+        ("own_craft", mean(|case| case.own_craft)),
+        ("own_income", mean(|case| case.own_income)),
+    ];
+    let mut rows = values.map(|(name, value)| (name.to_string(), value)).to_vec();
+    for (place, &name) in NewcomerCase::CHANGES.iter().enumerate() {
+        rows.push((
+            format!("pays_{name}"),
+            cases.iter().filter(|case| case.pays_off[place]).count() as f64 / count,
+        ));
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,7 +320,7 @@ mod tests {
     }
 
     fn value(year: &FirmYear, name: &str) -> f64 {
-        year.named().into_iter().find(|(key, _)| key == name).unwrap_or_else(|| panic!("нет {name}")).1
+        year.value(name).unwrap_or_else(|| panic!("нет {name}"))
     }
 
     #[test]
@@ -282,6 +339,9 @@ mod tests {
         assert!((sum("days", &ROLES) - 1000.0).abs() < 1e-6);
         assert!(value(year, "wage") > 0.0 && value(year, "wage_share") > 0.0);
         assert!((0.0..=1.0).contains(&value(year, "sold_by_firms_clothes")));
+        assert!(value(year, "newcomer_cases_clothes") > 0.0 && value(year, "newcomer_wage_clothes") > 0.0);
+        assert!((1.0..2.0).contains(&value(year, "speedup")));
+        assert!((0.0..=1.0).contains(&value(year, "newcomer_pays_as_is_clothes")));
         assert!(years[0].closed <= year.closed && year.ambition_gap.is_some());
         assert!(year.named().iter().all(|(_, value)| value.is_finite()));
     }

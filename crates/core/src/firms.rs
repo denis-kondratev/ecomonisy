@@ -9,6 +9,9 @@ use crate::math::pow;
 use crate::rng::Rng;
 use crate::{AccountId, Good, Money, SimError, World};
 
+/// Меньшая часть дня – ошибка округления, работать человеку некогда.
+const MIN_TIME: f64 = 1e-9;
+
 /// Фирма одного владельца. Полка, цена, качество и известность – его собственные.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Firm {
@@ -151,15 +154,18 @@ pub struct FirmView {
     pub sales: f64,
     pub steady_sales: f64,
     pub output: f64,
+    /// Во сколько раз больше успевает сегодня каждый, чем успел бы один.
+    pub speedup: f64,
     pub days: u32,
 }
 
 /// Место, которое фирма готова купить обычному новичку. Деньги – за день, кроме цены места.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct NewPlace {
+    pub tools: f64,
     pub machines: u32,
     pub cost: f64,
-    revenue: f64,
+    pub revenue: f64,
     pub contribution: f64,
     /// Принесёт ли новичок заметно больше, чем получит.
     pub pays_off: bool,
@@ -221,8 +227,13 @@ impl World {
             // Бывший торговец сначала возвращается домой.
             Some(_) if self.buys_on_the_spot(bot) || self.is_on_road(bot) => 0.0,
             Some(owner) => (1.0 - self.commute(bot, owner)).max(0.0),
-            None => (1.0 - self.config.firms.manage_days * self.staff(bot).len() as f64).max(0.0),
+            None => self.owner_time(self.staff(bot).len()),
         }
+    }
+
+    /// Сколько времени остаётся владельцу, если у него столько работников.
+    fn owner_time(&self, workers: usize) -> f64 {
+        (1.0 - self.config.firms.manage_days * workers as f64).max(0.0)
     }
 
     /// Талант и опыт в профессии: за них фирма и платит.
@@ -244,6 +255,11 @@ impl World {
         if !self.has_firm(owner) {
             return self.full_output(owner);
         }
+        self.own_outputs(owner) * self.usual_speedup(owner)
+    }
+
+    /// То же без выигрыша от разделения труда: сколько все сделали бы поодиночке.
+    fn own_outputs(&self, owner: usize) -> f64 {
         self.team(owner).map(|bot| self.full_output(bot) * self.labor_factor(bot, self.hands_time(bot))).sum()
     }
 
@@ -254,7 +270,7 @@ impl World {
         }
         let output =
             |bot| self.full_output(bot) * self.health(bot) * self.labor_factor(bot, self.hands_time(bot));
-        self.team(owner).map(output).sum()
+        self.team(owner).map(output).sum::<f64>() * self.speedup(owner)
     }
 
     /// Какую часть товара делает бот. У мастера без фирмы – весь.
@@ -264,13 +280,15 @@ impl World {
             return 1.0;
         }
         let own = self.full_output(bot) * self.labor_factor(bot, self.hands_time(bot));
-        let all = self.business_output(owner);
+        let all = self.own_outputs(owner);
         if all > 0.0 { own / all } else { 0.0 }
     }
 
-    /// Сила всего дела: с ней сравнивают его доход.
+    /// Сила всего дела: с ней сравнивают его доход. Выигрыш от разделения труда – тоже его часть: новичку, который
+    /// начнёт один, он не достанется.
     pub(crate) fn business_strength(&self, owner: usize) -> f64 {
-        self.team(owner).map(|bot| self.strength(self.bots.profession[bot], bot)).sum()
+        let strength: f64 = self.team(owner).map(|bot| self.strength(self.bots.profession[bot], bot)).sum();
+        strength * self.usual_speedup(owner)
     }
 
     pub fn firm_view(&self, owner: usize) -> Option<FirmView> {
@@ -280,11 +298,12 @@ impl World {
             wage: firm.wage,
             money: self.firm_money(owner),
             has_vacancy: firm.vacancy.is_some(),
-            contribution: firm.workers.iter().map(|&worker| self.contribution(worker as usize)).sum(),
+            contribution: self.staff_contribution(owner),
             payroll: self.payroll(owner),
             sales: self.bots.sales[owner],
             steady_sales: self.bots.steady_sales[owner],
             output: self.business_output(owner),
+            speedup: self.speedup(owner),
             days: self.day - firm.opened_on,
         })
     }
@@ -308,6 +327,59 @@ impl World {
         if let Some(owner) = self.employer(worker) {
             self.departures.push(Departure { owner, worker, reason });
         }
+    }
+}
+
+/// Разделение труда.
+impl World {
+    /// Во сколько раз больше успевает каждый, когда вместе работают столько человек.
+    pub(crate) fn speedup_of(&self, good: Good, people: usize) -> f64 {
+        let gain = *self.config.division.get(good);
+        if !self.config.switches.division || people < 2 || gain == 0.0 {
+            return 1.0;
+        }
+        pow(people as f64, gain)
+    }
+
+    /// Есть ли боту где и когда работать: на месте лежат инструменты, и не весь день уходит на дорогу
+    /// или на работников.
+    fn has_place(&self, bot: usize) -> bool {
+        self.goods.own(Good::Tools, bot) > 0 && self.hands_time(bot) > MIN_TIME
+    }
+
+    fn is_healthy(&self, bot: usize) -> bool {
+        self.bots.illness[bot] == 0.0
+    }
+
+    /// То же, когда все здоровы: по этому считают обычный выпуск.
+    fn usual_speedup(&self, owner: usize) -> f64 {
+        if self.staff(owner).is_empty() {
+            return 1.0;
+        }
+        let people = self.team(owner).filter(|&bot| self.has_place(bot)).count();
+        self.speedup_of(self.bots.profession[owner], people)
+    }
+
+    /// Во сколько раз больше успевает сегодня каждый в деле. Больные и те, у кого место ещё пустое, не в счёт.
+    pub(crate) fn speedup(&self, owner: usize) -> f64 {
+        if self.staff(owner).is_empty() {
+            return 1.0;
+        }
+        let people = self.team(owner).filter(|&bot| self.is_healthy(bot) && self.has_place(bot)).count();
+        self.speedup_of(self.bots.profession[owner], people)
+    }
+
+    /// То же для расчёта, окупятся ли инструменты этого бота: с ними место уже не будет пустым.
+    pub(crate) fn speedup_with_tools(&self, bot: usize) -> f64 {
+        let owner = self.master_of(bot);
+        if self.staff(owner).is_empty() {
+            return 1.0;
+        }
+        let works = |&person: &usize| {
+            let is_equipped = person == bot || self.goods.own(Good::Tools, person) > 0;
+            is_equipped && self.is_healthy(person) && self.hands_time(person) > MIN_TIME
+        };
+        self.speedup_of(self.bots.profession[owner], self.team(owner).filter(works).count())
     }
 }
 
@@ -411,9 +483,41 @@ impl World {
         self.sold_share(owner).min(self.bots.steady_sales[owner] / output)
     }
 
-    /// Сколько работник приносит за день: проданное из сделанного по нынешней цене минус износ места.
+    /// Сколько приносит за день дело, где остались только эти работники: проданное из сделанного по нынешней цене
+    /// минус износ. Долю проданного берут нынешнюю, больных считают здоровыми.
+    fn crew_worth(&self, owner: usize, stays: impl Fn(usize) -> bool) -> f64 {
+        let workers = self.staff(owner).iter().filter(|&&worker| stays(worker as usize)).count();
+        let share = self.sold_share(owner);
+        let (mut people, mut output, mut wear) = (0, 0.0, 0.0);
+        for bot in self.team(owner).filter(|&bot| bot == owner || stays(bot)) {
+            let time = if bot == owner { self.owner_time(workers) } else { self.hands_time(bot) };
+            people += usize::from(time > MIN_TIME && self.goods.own(Good::Tools, bot) > 0);
+            output += self.full_output(bot) * self.labor_factor(bot, time);
+            wear += self.wear_cost(bot, time * share);
+        }
+        let speedup = self.speedup_of(self.bots.profession[owner], people);
+        output * speedup * share * self.making_price(owner) - wear
+    }
+
+    /// Сколько за день приносят все работники вместе: дело с ними минус то, что владелец сделал бы один. Больше
+    /// этого платить нельзя. Без разделения труда – просто сумма вкладов.
+    pub(crate) fn staff_contribution(&self, owner: usize) -> f64 {
+        if !self.config.switches.division {
+            return self.staff(owner).iter().map(|&worker| self.contribution(worker as usize)).sum();
+        }
+        if self.staff(owner).is_empty() {
+            return 0.0;
+        }
+        self.crew_worth(owner, |_| true) - self.crew_worth(owner, |_| false)
+    }
+
+    /// Сколько за день приносит один работник. С разделением труда – дело с ним минус дело без него: он ускоряет
+    /// и остальных, поэтому сумма таких вкладов больше общего. Без него – только то, что он сделал сам.
     pub(crate) fn contribution(&self, worker: usize) -> f64 {
         let owner = self.master_of(worker);
+        if self.config.switches.division {
+            return self.crew_worth(owner, |_| true) - self.crew_worth(owner, |other| other != worker);
+        }
         let (time, share) = (self.hands_time(worker), self.sold_share(owner));
         let output = self.full_output(worker) * self.labor_factor(worker, time);
         output * share * self.making_price(owner) - self.wear_cost(worker, time * share)
@@ -423,22 +527,19 @@ impl World {
     /// чтобы работник окупился, но только те, что окупятся сами. Свободное место на складе берут как есть.
     /// `share` – какую долю сделанного удастся продать.
     pub(crate) fn new_place(&self, owner: usize, wage: f64, share: f64) -> NewPlace {
-        let (good, production, machines) =
-            (self.bots.profession[owner], &self.config.production, &self.config.machines);
+        self.place_for(owner, self.config.talent.mean, wage, share)
+    }
+
+    /// То же для новичка такой силы.
+    pub(crate) fn place_for(&self, owner: usize, strength: f64, wage: f64, share: f64) -> NewPlace {
+        let (production, machines) = (&self.config.production, &self.config.machines);
         let price = self.local_price(Good::Tools, owner);
-        let output = self.config.goods.get(good).output * self.config.talent.mean;
-        let bare = output * self.land_factor(good, owner) / self.bots.quality[owner]
-            * self.making_price(owner)
-            * share;
+        // С инструментами новичок – ещё один человек в деле.
+        let bare = self.bare_revenue(owner, strength, share) * self.speedup_after_hire(owner, true);
         let exponent = production.capital_exponent;
-        let wear = if self.config.switches.tool_wear { production.tool_wear } else { 0.0 };
-        let enough = wage * self.config.talent.mean * (1.0 + self.config.career.min_gain);
         let place = |tools: f64, count: u32, cost: f64| {
-            let gained: f64 = (0..count).map(|_| machines.gain).product();
-            let repair: f64 = (0..count).map(|number| self.repair(number)).sum();
-            let revenue = bare * gained * pow(production.bare_hands + tools, exponent);
-            let contribution = revenue - (tools * wear + repair) * share * price;
-            NewPlace { machines: count, cost, revenue, contribution, pays_off: contribution > enough }
+            let place = self.place_with(owner, strength, wage, share, (tools, count));
+            NewPlace { cost, ..place }
         };
         if let Some(ready) = self.goods.best_place(owner) {
             return place(to_units(ready.tools), self.assembled_from(ready.installed).0, 0.0);
@@ -467,6 +568,64 @@ impl World {
             }
         }
         best
+    }
+
+    /// Во сколько раз больше станет успевать каждый, когда придёт ещё один работник.
+    fn speedup_after_hire(&self, owner: usize, is_equipped: bool) -> f64 {
+        let people = self.team(owner).filter(|&bot| self.has_place(bot)).count();
+        self.speedup_of(self.bots.profession[owner], people + usize::from(is_equipped))
+    }
+
+    /// На сколько за день больше принесут остальные, когда придёт ещё один работник: все ускорятся, но владельцу
+    /// останется меньше времени.
+    fn gain_of_others(&self, owner: usize, share: f64, is_equipped: bool) -> f64 {
+        if !self.config.switches.division {
+            return 0.0;
+        }
+        let workers = self.staff(owner).len();
+        let (now, later) = (self.owner_time(workers), self.owner_time(workers + 1));
+        let own = |time: f64| self.full_output(owner) * self.labor_factor(owner, time);
+        let staff: f64 = self
+            .staff(owner)
+            .iter()
+            .map(|&worker| worker as usize)
+            .map(|worker| self.full_output(worker) * self.labor_factor(worker, self.hands_time(worker)))
+            .sum();
+        let after = (staff + own(later)) * self.speedup_after_hire(owner, is_equipped);
+        let before = (staff + own(now)) * self.usual_speedup(owner);
+        let saved = self.wear_cost(owner, now * share) - self.wear_cost(owner, later * share);
+        (after - before) * share * self.making_price(owner) + saved
+    }
+
+    /// Выручка за день от новичка с пустыми руками, без помощи остальных.
+    fn bare_revenue(&self, owner: usize, strength: f64, share: f64) -> f64 {
+        let good = self.bots.profession[owner];
+        let output = self.config.goods.get(good).output * strength;
+        output * self.land_factor(good, owner) / self.bots.quality[owner] * self.making_price(owner) * share
+    }
+
+    /// Что даст новичок на месте, где уже есть столько инструментов и машин.
+    pub(crate) fn place_with(
+        &self,
+        owner: usize,
+        strength: f64,
+        wage: f64,
+        share: f64,
+        (tools, count): (f64, u32),
+    ) -> NewPlace {
+        let production = &self.config.production;
+        let gained: f64 = (0..count).map(|_| self.config.machines.gain).product();
+        let repair: f64 = (0..count).map(|number| self.repair(number)).sum();
+        let wear = if self.config.switches.tool_wear { production.tool_wear } else { 0.0 };
+        let made = pow(production.bare_hands + tools, production.capital_exponent);
+        let is_equipped = tools > 0.0;
+        let speedup = self.speedup_after_hire(owner, is_equipped);
+        let revenue = self.bare_revenue(owner, strength, share) * speedup * gained * made;
+        let price = self.local_price(Good::Tools, owner);
+        let contribution = revenue - (tools * wear + repair) * share * price
+            + self.gain_of_others(owner, share, is_equipped);
+        let enough = wage * strength * (1.0 + self.config.career.min_gain);
+        NewPlace { tools, machines: count, cost: 0.0, revenue, contribution, pays_off: contribution > enough }
     }
 
     /// Инструменты на машины, которые фирма решила поставить на место работника, и ещё не купила.
@@ -574,12 +733,18 @@ impl World {
     pub(crate) fn work_in_firm(&mut self, owner: usize) -> Result<(), SimError> {
         let good = self.bots.profession[owner];
         let load = self.labor(owner, self.business_output(owner));
-        let team: Vec<usize> = self.team(owner).collect();
-        let (mut output, mut costs) = (0.0, 0.0);
-        for bot in team {
+        let mut team = Vec::with_capacity(self.staff(owner).len() + 1);
+        let mut people = 0;
+        for bot in self.team(owner).collect::<Vec<_>>() {
             // Вчерашняя дорога за покупками отнимает время и у работы.
             let lost = 1.0 - self.time_after_road(bot);
             let time = (self.hands_time(bot) - lost).max(0.0);
+            people += usize::from(time > MIN_TIME && self.is_healthy(bot) && self.has_place(bot));
+            team.push((bot, time));
+        }
+        let speedup = self.speedup_of(good, people);
+        let (mut output, mut costs) = (0.0, 0.0);
+        for (bot, time) in team {
             let labor = load * time;
             self.bots.labor[bot] = labor;
             if labor > 0.0 {
@@ -597,6 +762,7 @@ impl World {
                 self.wear_tools(bot, labor)?;
             }
         }
+        output *= speedup;
         self.bots.income_today[owner] = -costs;
         self.bots.taken_today[owner] = 0;
         let done = if good == Good::Phones { self.phone_progress(owner, output) } else { to_qty(output) };
@@ -644,6 +810,151 @@ mod tests {
         assert_eq!(world.bots.income_today[FIRST], 100.0);
         assert!((world.bots.income_today[OWNER] + 100.0 + wear).abs() < 1.0);
         check(&world);
+    }
+
+    /// Мастерская, где на стольких местах, кроме хозяйского, лежит по восемь инструментов.
+    fn divided(workers: usize, equipped: usize) -> World {
+        let mut world = workshop(30);
+        world.config.switches.division = true;
+        open(&mut world, 100.0, 100_000_000);
+        for bot in 1..=workers {
+            world.hire(bot, OWNER).unwrap();
+            if bot <= equipped {
+                world.goods.forage(Good::Tools, OWNER, 8 * UNIT).unwrap();
+                world.goods.equip(OWNER, bot, 8 * UNIT).unwrap();
+            }
+        }
+        world
+    }
+
+    /// Сделано за день и сколько вышло бы поодиночке.
+    fn day_of(mut world: World) -> (f64, f64) {
+        let (capacity, wages) = (world.business_capacity(OWNER), world.wages_due(OWNER));
+        let mut alone = world.clone();
+        alone.config.switches.division = false;
+        let made = |world: &mut World| {
+            world.produce().unwrap();
+            check(world);
+            to_units(world.goods.shop(Good::Clothes, OWNER))
+        };
+        let (together, alone_made) = (made(&mut world), made(&mut alone));
+        assert!((together - capacity).abs() < 0.002, "{together} и {capacity}");
+        // Платят и изнашивают инструменты по времени, а не по выпуску.
+        assert!(world.wages_due(OWNER) > wages);
+        assert_eq!(world.wages_due(OWNER), alone.wages_due(OWNER));
+        assert_eq!(world.goods.own(Good::Tools, FIRST), alone.goods.own(Good::Tools, FIRST));
+        (together, alone_made)
+    }
+
+    #[test]
+    fn everyone_makes_more_in_a_larger_team() {
+        for (workers, expected) in [(1, 1.11), (4, 1.27), (9, 1.41), (19, 1.57)] {
+            let (made, alone) = day_of(divided(workers, workers));
+            assert!((made / alone - expected).abs() < 0.006, "{workers}: {}", made / alone);
+        }
+        let mut world = divided(0, 0);
+        assert_eq!(world.business_output(OWNER), world.full_output(OWNER), "один и работает как один");
+        world = divided(4, 4);
+        world.config.division.clothes = 0.0;
+        let (made, alone) = day_of(world);
+        assert_eq!(made, alone);
+    }
+
+    #[test]
+    fn sick_and_unequipped_do_not_make_others_faster() {
+        let five = pow(5.0, 0.15);
+        let mut world = divided(4, 4);
+        world.bots.illness[FIRST] = 0.5;
+        let usual = world.business_output(OWNER) / world.own_outputs(OWNER);
+        assert!((usual - five).abs() < 1e-9, "обычный выпуск считают, как будто все здоровы");
+        assert!((world.speedup(OWNER) - pow(4.0, 0.15)).abs() < 1e-9);
+        let (made, alone) = day_of(world);
+        assert!((made / alone - pow(4.0, 0.15)).abs() < 0.003);
+
+        let world = divided(5, 4);
+        assert!((world.speedup(OWNER) - five).abs() < 1e-9, "шестой ещё с пустыми руками");
+        assert!(
+            (world.speedup_with_tools(5) - pow(6.0, 0.15)).abs() < 1e-9,
+            "а с инструментами поможет всем"
+        );
+        assert_eq!(world.speedup_with_tools(FIRST), world.speedup(OWNER));
+        let (made, alone) = day_of(world);
+        assert!((made / alone - five).abs() < 0.003);
+    }
+
+    /// Кто весь день в дороге, сегодня никому не помогает.
+    #[test]
+    fn worker_on_the_road_does_not_make_others_faster() {
+        let mut world = divided(2, 2);
+        world.bots.road_owed[FIRST] = 1.0;
+        let expected = {
+            let mut world = world.clone();
+            world.config.switches.division = false;
+            world.produce().unwrap();
+            to_units(world.goods.shop(Good::Clothes, OWNER)) * pow(2.0, 0.15)
+        };
+        world.produce().unwrap();
+        assert!((to_units(world.goods.shop(Good::Clothes, OWNER)) - expected).abs() < 0.002);
+    }
+
+    /// Двое портных и новичок на таком же месте: вклад до найма, после найма и по одному сходятся с выпуском дела.
+    #[test]
+    fn contributions_follow_from_the_output_of_the_team() {
+        let mut world = divided(2, 2);
+        world.bots.illness[FIRST] = 1.0;
+        let price = world.making_price(OWNER);
+        let net = |world: &World| {
+            let wear: f64 = world.team(OWNER).map(|bot| world.wear_cost(bot, world.hands_time(bot))).sum();
+            world.business_output(OWNER) * price - wear
+        };
+        let (three, all, first) = (net(&world), world.staff_contribution(OWNER), world.contribution(FIRST));
+        let mut two = world.clone();
+        two.dismiss(FIRST).unwrap();
+        assert!((first - (three - net(&two))).abs() < 1e-6);
+        two.dismiss(2).unwrap();
+        let alone = net(&two);
+        assert!((all - (three - alone)).abs() < 1e-6);
+        assert!((alone - (two.full_output(OWNER) * price - two.wear_cost(OWNER, 1.0))).abs() < 1e-6);
+        assert!(first + world.contribution(2) > all, "каждый ускоряет и других");
+
+        // Новичок на том же месте принесёт столько, сколько от него ждали.
+        let tools = to_units(world.goods.own(Good::Tools, FIRST));
+        let mut two = world.clone();
+        two.dismiss(FIRST).unwrap();
+        let expected = two.place_with(OWNER, 1.0, 1.0, 1.0, (tools, 0)).contribution;
+        assert!((first - expected).abs() < 1e-6, "{first} и {expected}");
+        let bare = two.place_with(OWNER, 1.0, 1.0, 1.0, (0.0, 0));
+        two.hire(FIRST, OWNER).unwrap();
+        let place = two.goods.own(Good::Tools, FIRST);
+        assert!(place > 0, "место от прежнего работника");
+        two.goods.wear(Good::Tools, FIRST, place).unwrap();
+        assert!((two.contribution(FIRST) - bare.contribution).abs() < 1e-6, "с пустыми руками не помощник");
+    }
+
+    #[test]
+    fn contributions_are_the_old_ones_without_division() {
+        let mut world = divided(2, 2);
+        world.config.switches.division = false;
+        let price = world.making_price(OWNER);
+        let own = |bot: usize| world.full_output(bot) * price - world.wear_cost(bot, 1.0);
+        assert!((world.contribution(FIRST) - own(FIRST)).abs() < 1e-9);
+        assert!((world.staff_contribution(OWNER) - own(FIRST) - own(2)).abs() < 1e-9);
+        assert_eq!(world.gain_of_others(OWNER, 1.0, true), 0.0);
+    }
+
+    /// Доли общего выпуска и сила дела учитывают выигрыш один раз.
+    #[test]
+    fn team_gain_is_counted_once() {
+        let world = divided(3, 3);
+        let shares: f64 = world.team(OWNER).map(|bot| world.share_of_output(bot)).sum();
+        assert!((shares - 1.0).abs() < 1e-9);
+        let mut alone = world.clone();
+        alone.config.switches.division = false;
+        let gain = pow(4.0, 0.15);
+        for value in [World::business_output, World::business_capacity, World::business_strength] {
+            assert!((value(&world, OWNER) / value(&alone, OWNER) - gain).abs() < 1e-9);
+        }
+        assert_eq!(world.solo_income(OWNER), alone.solo_income(OWNER), "один он успевает как раньше");
     }
 
     #[test]

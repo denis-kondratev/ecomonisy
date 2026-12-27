@@ -9,12 +9,11 @@ impl World {
     /// все получают поровну от долга, сколько есть, и фирма разоряется.
     pub(crate) fn pay_wages(&mut self, owner: usize) -> Result<(), SimError> {
         let missing = self.wages_due(owner) - self.firm_money(owner);
-        if missing > 0 {
-            let contribution: f64 =
-                self.staff(owner).iter().map(|&worker| self.contribution(worker as usize)).sum();
-            if contribution > self.payroll(owner) && missing as f64 <= self.largest_stake(owner) {
-                self.invest(owner, missing)?;
-            }
+        if missing > 0
+            && self.staff_contribution(owner) > self.payroll(owner)
+            && missing as f64 <= self.largest_stake(owner)
+        {
+            self.invest(owner, missing)?;
         }
         let mut debts = std::mem::take(&mut self.firm(owner).debts);
         for worker in self.staff(owner).to_vec() {
