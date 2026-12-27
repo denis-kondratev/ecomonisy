@@ -145,6 +145,17 @@ const WITH_CARE: [Good; 9] = [
     Good::Lessons,
 ];
 
+/// Мир этапа 3а.1, шесть лет. Файл снят с ядра этапа 3а.1 и больше не обновляется.
+#[test]
+fn stage_three_a_one_world_is_unchanged() {
+    assert_eq!(history_hash(stage_three_a_one(), &WITH_CARE, 72), include_str!("stage-3a1.txt").trim());
+}
+
+/// Настройки этапа 3а.1.
+fn stage_three_a_one() -> WorldConfig {
+    default_world().config().clone()
+}
+
 /// Мир этапа 3а, шесть лет. Файл снят с ядра этапа 3а и больше не обновляется.
 #[test]
 fn stage_three_a_world_is_unchanged() {
@@ -153,8 +164,8 @@ fn stage_three_a_world_is_unchanged() {
 
 /// Настройки этапа 3а.
 fn stage_three_a() -> WorldConfig {
-    let mut config = default_world().config().clone();
-    (config.switches.steady_hiring, config.switches.firm_reach) = (false, false);
+    let mut config = stage_three_a_one();
+    config.switches.firm_reach = false;
     config
 }
 

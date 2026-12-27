@@ -157,9 +157,10 @@ pub struct FirmView {
 /// Место, которое фирма готова купить обычному новичку. Деньги – за день, кроме цены места.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct NewPlace {
+    pub tools: f64,
     pub machines: u32,
     pub cost: f64,
-    revenue: f64,
+    pub revenue: f64,
     pub contribution: f64,
     /// Принесёт ли новичок заметно больше, чем получит.
     pub pays_off: bool,
@@ -423,22 +424,18 @@ impl World {
     /// чтобы работник окупился, но только те, что окупятся сами. Свободное место на складе берут как есть.
     /// `share` – какую долю сделанного удастся продать.
     pub(crate) fn new_place(&self, owner: usize, wage: f64, share: f64) -> NewPlace {
-        let (good, production, machines) =
-            (self.bots.profession[owner], &self.config.production, &self.config.machines);
+        self.place_for(owner, self.config.talent.mean, wage, share)
+    }
+
+    /// То же для новичка такой силы.
+    pub(crate) fn place_for(&self, owner: usize, strength: f64, wage: f64, share: f64) -> NewPlace {
+        let (production, machines) = (&self.config.production, &self.config.machines);
         let price = self.local_price(Good::Tools, owner);
-        let output = self.config.goods.get(good).output * self.config.talent.mean;
-        let bare = output * self.land_factor(good, owner) / self.bots.quality[owner]
-            * self.making_price(owner)
-            * share;
+        let bare = self.bare_revenue(owner, strength, share);
         let exponent = production.capital_exponent;
-        let wear = if self.config.switches.tool_wear { production.tool_wear } else { 0.0 };
-        let enough = wage * self.config.talent.mean * (1.0 + self.config.career.min_gain);
         let place = |tools: f64, count: u32, cost: f64| {
-            let gained: f64 = (0..count).map(|_| machines.gain).product();
-            let repair: f64 = (0..count).map(|number| self.repair(number)).sum();
-            let revenue = bare * gained * pow(production.bare_hands + tools, exponent);
-            let contribution = revenue - (tools * wear + repair) * share * price;
-            NewPlace { machines: count, cost, revenue, contribution, pays_off: contribution > enough }
+            let place = self.place_with(owner, strength, wage, share, (tools, count));
+            NewPlace { cost, ..place }
         };
         if let Some(ready) = self.goods.best_place(owner) {
             return place(to_units(ready.tools), self.assembled_from(ready.installed).0, 0.0);
@@ -467,6 +464,34 @@ impl World {
             }
         }
         best
+    }
+
+    /// Выручка за день от новичка с пустыми руками.
+    fn bare_revenue(&self, owner: usize, strength: f64, share: f64) -> f64 {
+        let good = self.bots.profession[owner];
+        let output = self.config.goods.get(good).output * strength;
+        output * self.land_factor(good, owner) / self.bots.quality[owner] * self.making_price(owner) * share
+    }
+
+    /// Что даст новичок на месте, где уже есть столько инструментов и машин.
+    pub(crate) fn place_with(
+        &self,
+        owner: usize,
+        strength: f64,
+        wage: f64,
+        share: f64,
+        (tools, count): (f64, u32),
+    ) -> NewPlace {
+        let production = &self.config.production;
+        let gained: f64 = (0..count).map(|_| self.config.machines.gain).product();
+        let repair: f64 = (0..count).map(|number| self.repair(number)).sum();
+        let wear = if self.config.switches.tool_wear { production.tool_wear } else { 0.0 };
+        let made = pow(production.bare_hands + tools, production.capital_exponent);
+        let revenue = self.bare_revenue(owner, strength, share) * gained * made;
+        let price = self.local_price(Good::Tools, owner);
+        let contribution = revenue - (tools * wear + repair) * share * price;
+        let enough = wage * strength * (1.0 + self.config.career.min_gain);
+        NewPlace { tools, machines: count, cost: 0.0, revenue, contribution, pays_off: contribution > enough }
     }
 
     /// Инструменты на машины, которые фирма решила поставить на место работника, и ещё не купила.
