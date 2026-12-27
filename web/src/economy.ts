@@ -158,6 +158,50 @@ export interface TradeStats {
   richestVillage: number;
 }
 
+/** Почему закрываются фирмы, в порядке `ClosureReason::ALL` ядра. */
+export const CLOSURES = [
+  "разорились",
+  "невыгодны владельцу",
+  "остались без людей",
+  "никого не наняли",
+] as const;
+
+/** Фирмы и работа. */
+export interface FirmStats {
+  /** Фирмы, где есть хотя бы один работник и хотя бы два. */
+  firms: number;
+  teams: number;
+  largest: number;
+  vacancies: number;
+  hired: number;
+  /** Средняя за месяц доля безработных. */
+  joblessShare: number;
+  /** Мастера, чьё дело приносит меньше, чем стоит еда. */
+  poorMasters: number;
+  /** За месяц. Закрытые – по порядку `CLOSURES`. */
+  opened: number;
+  closed: number[];
+  /** Монет в день: сколько работник получает и сколько приносит. */
+  wage: number;
+  contribution: number;
+  /** Доля зарплат в выручке фирм. `null` – выручки не было. */
+  wageShare: number | null;
+  /** Монет, которые фирмы остались должны, а потом не заплатили, за месяц. */
+  writtenOff: number;
+}
+
+/** Фирма одного владельца. Деньги – в монетах. */
+export interface Firm {
+  workers: number;
+  hasVacancy: boolean;
+  /** Ставка в день за единицу силы. */
+  wage: number;
+  money: number;
+  /** Сколько работники вместе приносят и получают за день. */
+  contribution: number;
+  payroll: number;
+}
+
 /** Повозка торговца. */
 export interface Cart {
   /** Номер в `GOODS`. `null` – пустая. */
@@ -201,6 +245,15 @@ export interface Bot {
   village: number;
   /** `null` – бот не торгует. */
   cart: Cart | null;
+  /** На кого работает: номер с нуля. `null` – на себя или ни на кого. */
+  employer: number | null;
+  /** Зарплата за здоровый день, монет. */
+  wage: number;
+  jobless: boolean;
+  /** `null` – фирмы нет. */
+  firm: Firm | null;
+  /** Склонность к риску, от 0 до 1. */
+  risk: number;
   /** Черты характера, от 0 до 1. */
   traits: Record<Trait, number>;
 }
@@ -248,6 +301,8 @@ export interface Stats {
   goods: GoodStats[];
   /** `null` – сёл в этом мире нет. */
   trade: TradeStats | null;
+  /** `null` – в этом мире не нанимают. */
+  firms: FirmStats | null;
   traits: Record<Trait, TraitStats[]>;
 }
 
@@ -293,6 +348,21 @@ interface CoreStats {
     spread: (number | null)[];
     poorest_village: number;
     richest_village: number;
+  } | null;
+  firms: {
+    firms: number;
+    teams: number;
+    largest: number;
+    vacancies: number;
+    hired: number;
+    jobless_share: number;
+    poor_masters: number;
+    opened: number;
+    closed: number[];
+    wage: number;
+    contribution: number;
+    wage_share: number | null;
+    written_off: number;
   } | null;
   resolve_groups: CoreTraitStats[];
   ambition_groups: CoreTraitStats[];
@@ -361,6 +431,21 @@ export function readStats(simulation: Simulation): Stats {
       poorestVillage: core.trade.poorest_village / MINOR_UNITS,
       richestVillage: core.trade.richest_village / MINOR_UNITS,
     },
+    firms: core.firms && {
+      firms: core.firms.firms,
+      teams: core.firms.teams,
+      largest: core.firms.largest,
+      vacancies: core.firms.vacancies,
+      hired: core.firms.hired,
+      joblessShare: core.firms.jobless_share,
+      poorMasters: core.firms.poor_masters,
+      opened: core.firms.opened,
+      closed: core.firms.closed,
+      wage: core.firms.wage / MINOR_UNITS,
+      contribution: core.firms.contribution / MINOR_UNITS,
+      wageShare: core.firms.wage_share,
+      writtenOff: core.firms.written_off / MINOR_UNITS,
+    },
     traits: {
       resolve: core.resolve_groups.map(readGroup),
       ambition: core.ambition_groups.map(readGroup),
@@ -394,6 +479,18 @@ interface CoreBot {
     heading: number | null;
     days_left: number;
   } | null;
+  employer: number | null;
+  wage: number;
+  jobless: boolean;
+  firm: {
+    workers: number;
+    has_vacancy: boolean;
+    wage: number;
+    money: number;
+    contribution: number;
+    payroll: number;
+  } | null;
+  risk: number;
   resolve: number;
   ambition: number;
   envy: number;
@@ -431,6 +528,18 @@ export function readBot(simulation: Simulation, bot: number): Bot {
       heading: core.cart.heading,
       daysLeft: core.cart.days_left,
     },
+    employer: core.employer,
+    wage: core.wage / MINOR_UNITS,
+    jobless: core.jobless,
+    firm: core.firm && {
+      workers: core.firm.workers,
+      hasVacancy: core.firm.has_vacancy,
+      wage: core.firm.wage / MINOR_UNITS,
+      money: core.firm.money / MINOR_UNITS,
+      contribution: core.firm.contribution / MINOR_UNITS,
+      payroll: core.firm.payroll / MINOR_UNITS,
+    },
+    risk: core.risk,
     traits: {
       resolve: core.resolve,
       ambition: core.ambition,

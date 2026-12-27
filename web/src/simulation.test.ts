@@ -74,9 +74,12 @@ test("профессии и ученики у ботов те же, что в п
     simulation.step(DAYS_PER_MONTH);
     const stats = readStats(simulation);
     const training = simulation.botTraining();
-    const professions = simulation.botProfessions();
+    const [professions, firms] = [simulation.botProfessions(), simulation.botFirms()];
     stats.goods.forEach(({ workers, trainees }, good) => {
-      const bots = [...professions.keys()].filter((bot) => professions[bot] === good);
+      // Безработный помнит прежнее дело, но никого не представляет.
+      const bots = [...professions.keys()].filter(
+        (bot) => professions[bot] === good && firms[bot] !== -2,
+      );
       expect(bots.filter((bot) => training[bot]).length).toBe(trainees);
       expect(bots.filter((bot) => !training[bot]).length).toBe(workers);
     });
@@ -125,9 +128,11 @@ test("опыт на карте и в показателях – один и то
   simulation.step(1080);
   const stats = readStats(simulation);
   const [skills, training] = [simulation.botSkills(), simulation.botTraining()];
-  const professions = simulation.botProfessions();
+  const [professions, firms] = [simulation.botProfessions(), simulation.botFirms()];
   stats.goods.forEach(({ skill }, good) => {
-    const own = [...skills.keys()].filter((bot) => professions[bot] === good && !training[bot]);
+    const own = [...skills.keys()].filter(
+      (bot) => professions[bot] === good && !training[bot] && firms[bot] !== -2,
+    );
     const mean = own.reduce((sum, bot) => sum + (skills[bot] ?? 0), 0) / own.length / 100;
     // Ядро отдаёт целые проценты, отброшена дробная часть.
     expect(skill - mean).toBeGreaterThanOrEqual(0);
@@ -181,7 +186,7 @@ test("дома на карте, в карточке и в показателях
     4,
   );
   expect(bots.map(({ home }) => home)).toEqual(sizes);
-  const total = bots.reduce((sum, { money }) => sum + money, 0);
+  const total = bots.reduce((sum, { money, firm }) => sum + money + (firm?.money ?? 0), 0);
   expect(total).toBeCloseTo(readStats(simulation).money, 3);
   const facts = new Map(describeBot(bots[0] as (typeof bots)[number]));
   expect(facts.get("Дом, обычных")).toBe(sizes[0]?.toFixed(2).replace(".", ","));
@@ -268,6 +273,47 @@ test("в карточке торговца видно, что он везёт и
   expect(loaded?.cart?.units).toBeGreaterThan(0);
 });
 
+test("фирмы на карте, в карточке и в показателях – одни и те же", () => {
+  // Чтобы не ждать годы, портных с самого начала много, а решаются они сразу.
+  const bold = config
+    .replace(/^open_chance = .*$/m, "open_chance = 1.0")
+    .replace(/^risk = .*$/m, "risk = 1.0")
+    .replace(/(\[goods\.food\][\s\S]*?initial_share = )[\d.]+/, "$10.7")
+    .replace(/(\[goods\.clothes\][\s\S]*?initial_share = )[\d.]+/, "$10.3");
+  const simulation = new Simulation(bold);
+  let bots: ReturnType<typeof readBot>[] = [];
+  const has = (is: (bot: ReturnType<typeof readBot>) => boolean) => bots.some(is);
+  // Ждём день, когда есть и работники, и безработные.
+  for (let day = 0; day < 1500; day += 10) {
+    simulation.step(10);
+    if (!simulation.botFirms().some((firm) => firm === -2)) continue;
+    bots = Array.from({ length: 1000 }, (_, bot) => readBot(simulation, bot));
+    if (has((bot) => bot.employer !== null)) break;
+  }
+  const { firms } = readStats(simulation);
+  const hired = bots.filter((bot) => bot.employer !== null);
+  expect(hired.length).toBeGreaterThan(0);
+  expect(firms?.hired).toBe(hired.length);
+  expect(bots.reduce((sum, { firm }) => sum + (firm?.workers ?? 0), 0)).toBe(hired.length);
+
+  const names = [...VIEWS.firms.read(simulation)].map((kind) => VIEWS.firms.kinds[kind]?.name);
+  const count = (name: string) => names.filter((other) => other === name).length;
+  expect(count("Работник, цвет как у владельца")).toBe(hired.length);
+  expect(count("Владелец фирмы")).toBe(bots.filter(({ firm }) => firm).length);
+  expect(count("Ищет работу")).toBe(bots.filter(({ jobless }) => jobless).length);
+
+  const worker = hired[0] as (typeof bots)[number];
+  const owner = bots[worker.employer ?? 0] as (typeof bots)[number];
+  const jobless = bots.find((bot) => bot.jobless) as (typeof bots)[number];
+  expect(new Map(describeBot(worker)).get("Работает у бота №")).toBe(
+    String((worker.employer ?? 0) + 1),
+  );
+  expect(worker.wage).toBeGreaterThan(0);
+  expect(worker.profession).toBe(owner.profession);
+  expect(new Map(describeBot(owner)).get("Работников")).toMatch(/^[1-9]/);
+  expect(new Map(describeBot(jobless)).get("Работа")).toContain("ищет");
+});
+
 test("без запаса времени проживается ровно один день", () => {
   const simulation = new Simulation(config);
   expect(advance(simulation, 100, 0, () => {})).toBe(1);
@@ -301,6 +347,7 @@ test("группы сводятся за последний год по свое
     life: [],
     goods: [],
     trade: null,
+    firms: null,
     traits: {
       resolve: groups(income, day),
       ambition: groups(2 * income, day),

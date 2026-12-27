@@ -190,7 +190,7 @@ impl QualityDiary {
             self.visit_phones(world);
         }
         if world.day().is_multiple_of(DAYS_PER_YEAR) {
-            let money: f64 = world.bot_money().iter().map(|&money| money as f64).sum();
+            let money: f64 = world.bot_wealth().iter().map(|&money| money as f64).sum();
             let mut year = summarize(&self.purchases, money);
             self.purchases.iter_mut().for_each(Vec::clear);
             year.phones_replaced = std::mem::take(&mut self.replaced);
@@ -258,7 +258,7 @@ impl QualityDiary {
 
 /// Все боты от бедных к богатым, с номером своей пятой части.
 fn by_fifths(world: &World) -> impl Iterator<Item = (usize, usize)> {
-    let money = world.bot_money();
+    let money = world.bot_wealth();
     let mut order: Vec<usize> = (0..money.len()).collect();
     order.sort_by_key(|&bot| money[bot]);
     let count = order.len();

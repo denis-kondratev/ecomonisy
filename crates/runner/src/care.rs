@@ -89,11 +89,12 @@ impl CareDiary {
         }
     }
 
-    /// Ученики уже ушли из прежнего дела, поэтому считаем их вместе с работниками.
+    /// Ученики уже ушли из прежнего дела, поэтому считаем их вместе с работниками. У безработного дела нет.
     fn count_professions(&mut self, world: &World) {
         let professions = world.bot_professions();
         for good in Good::ALL {
-            let bots = professions.iter().filter(|&&profession| profession == good).count();
+            let is_here = |&(bot, &own): &(usize, &Good)| own == good && !world.is_jobless(bot);
+            let bots = professions.iter().enumerate().filter(is_here).count();
             let share = bots as f64 / professions.len() as f64;
             if self.crowding.is_none_or(|(largest, ..)| share > largest) {
                 self.crowding = Some((share, good, world.day()));

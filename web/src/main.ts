@@ -44,13 +44,14 @@ async function start(): Promise<void> {
   priceOptions.append(...PRICE_VIEWS.map(({ key, name }) => new Option(name, key)));
   paint.append(priceOptions);
   let view = findView(paint.value);
-  let counts: Text[] = [];
+  let counts = new Map<string, Text>();
 
   const showView = () => {
     view = findView(paint.value);
-    const items = view.kinds.map(({ name, color }) => legendItem(name, color));
-    element("legend").replaceChildren(...items.map(({ item }) => item));
-    counts = items.map(({ value }) => value);
+    // Виды с одним именем отличаются только цветом: в легенде это одна строка.
+    const items = new Map(view.kinds.map(({ name, color }) => [name, legendItem(name, color)]));
+    element("legend").replaceChildren(...[...items.values()].map(({ item }) => item));
+    counts = new Map([...items].map(([name, { value }]) => [name, value]));
     element("about").textContent = view.about;
     showWorld();
   };
@@ -59,11 +60,12 @@ async function start(): Promise<void> {
     element("date").textContent = formatDate(simulation.day);
     const bots = view.read(simulation);
     scene.update(bots, view.kinds);
-    const totals = counts.map(() => 0);
-    for (const kind of bots) totals[kind] = (totals[kind] ?? 0) + 1;
-    counts.forEach((text, kind) => {
-      text.data = whole(totals[kind] ?? 0);
-    });
+    const totals = new Map<string, number>();
+    for (const kind of bots) {
+      const name = view.kinds[kind]?.name ?? "";
+      totals.set(name, (totals.get(name) ?? 0) + 1);
+    }
+    for (const [name, text] of counts) text.data = whole(totals.get(name) ?? 0);
     card.update();
   };
 

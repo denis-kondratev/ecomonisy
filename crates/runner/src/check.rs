@@ -1,13 +1,15 @@
 //! Критерии готовности: 1–7 из `docs/plans/stage-1.md`, 8–10 из `docs/plans/stage-2a.md`,
 //! 11–13 из `docs/plans/stage-2b.md`, 14–16 из `docs/plans/stage-2c.md`,
 //! 17–18 из `docs/plans/stage-2c1.md`, 19–20 из `docs/plans/stage-2d1.md`, 21–24 и новый способ мерить 14 из
-//! `docs/plans/stage-2d2.md`, 25–27 из `docs/plans/stage-2g.md`. Пороги меняются только вместе с планом.
+//! `docs/plans/stage-2d2.md`, 25–27 из `docs/plans/stage-2g.md`, 28–31 из
+//! `docs/plans/stage-3a.md`. Пороги меняются только вместе с планом.
 
 use std::time::Duration;
 
 use economy_core::{COIN, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats, WEALTH_GROUPS};
 
 use crate::care::CareYear;
+use crate::firms::FirmYear;
 use crate::growth::{base_prices, output_value, sales_value};
 use crate::quality::QualityYear;
 use crate::trade::TradeYear;
@@ -38,6 +40,10 @@ const MIN_CURED_SHARE: f64 = 0.5;
 const MAX_CROWDING: f64 = 0.5;
 const MIN_TRADERS: f64 = 10.0;
 const MIN_TRADER_INCOME: f64 = 0.5;
+const MIN_TEAMS: f64 = 5.0;
+const MIN_CLOSED: f64 = 3.0;
+const MIN_JOBLESS: f64 = 0.01;
+const MAX_JOBLESS: f64 = 0.2;
 /// Малые покупки округляются вверх, поэтому у самой границы средняя цена бывает чуть выше неё.
 const AT_FLOOR: f64 = 2.0 * MIN_PRICE;
 
@@ -452,6 +458,69 @@ fn sales_gains(results: &[Result<Run, String>], idle: &[Result<Run, String>]) ->
         .collect()
 }
 
+/// Фирмы: `solo` – те же миры, где никто не нанимает.
+pub fn evaluate_firms(results: &[Result<Run, String>], solo: &[Result<Run, String>]) -> Vec<Criterion> {
+    let teams = Interval::of(last_firms(results, |year| Some(year.teams)));
+    let closed = Interval::of(last_firms(results, |year| Some(year.closed)));
+    let jobless = Interval::of(last_firms(results, |year| Some(year.jobless)));
+    let sold = Interval::of(sales_gains(results, solo));
+    let ambition = ambition_gap(results);
+    vec![
+        Criterion {
+            name: "Фирмы появляются и закрываются сами: сколько в конце фирм хотя бы с двумя работниками и сколько закрылось",
+            threshold: format!("в среднем ≥ {MIN_TEAMS} и ≥ {MIN_CLOSED}"),
+            measured: format!("{}, закрылось {}", show(teams, 1), show(closed, 1)),
+            passed: teams.is_some_and(|teams| teams.mean >= MIN_TEAMS)
+                && closed.is_some_and(|closed| closed.mean >= MIN_CLOSED),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Безработица есть, но не катастрофа: доля ботов в среднем за последний год",
+            threshold: format!("от {MIN_JOBLESS:.2} до {MAX_JOBLESS:.2}"),
+            measured: show(jobless, 4),
+            passed: jobless.is_some_and(|jobless| (MIN_JOBLESS..=MAX_JOBLESS).contains(&jobless.mean)),
+            for_reference: false,
+        },
+        Criterion {
+            name: "С фирмами мир производит больше: насколько больше куплено для себя, чем без фирм",
+            threshold: "интервал выше нуля".into(),
+            measured: show(sold, 4),
+            passed: is_positive(sold),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Нанимают амбициозные: амбициозность владельцев минус работников",
+            threshold: "интервал выше нуля".into(),
+            measured: show(ambition, 3),
+            passed: is_positive(ambition),
+            for_reference: false,
+        },
+    ]
+}
+
+fn last_firms(runs: &[Result<Run, String>], value: impl Fn(&FirmYear) -> Option<f64>) -> Option<Vec<f64>> {
+    runs.iter().map(|run| value(run.as_ref().ok()?.firm_years.last()?)).collect()
+}
+
+/// Мир, где в последний день некого сравнивать, разницу не меряет. Сорванный прогон – не измерено.
+fn ambition_gap(results: &[Result<Run, String>]) -> Option<Interval> {
+    let years = results.iter().map(|run| run.as_ref().ok()?.firm_years.last()).collect::<Option<Vec<_>>>()?;
+    Interval::of(Some(years.iter().filter_map(|year| year.ambition_gap).collect()))
+}
+
+/// Что стоит за критериями 28–31.
+pub fn firm_details(results: &[Result<Run, String>]) -> Vec<String> {
+    let named = |name: &str, digits: usize| {
+        let value = |year: &FirmYear| Some(year.named().into_iter().find(|(key, _)| key == name)?.1);
+        show(Interval::of(last_firms(results, value)), digits)
+    };
+    vec![
+        format!("фирм с работниками: {}, работников: {}", named("firms", 1), named("hired", 1)),
+        format!("в самой большой фирме работников: {}", named("largest", 1)),
+        format!("доля одежды, проданной фирмами: {}", named("sold_by_firms_clothes", 3)),
+    ]
+}
+
 /// Что стоит за критериями 25–27.
 pub fn trade_details(results: &[Result<Run, String>], idle: &[Result<Run, String>]) -> Vec<String> {
     let spread = |runs| show(Interval::of(last_trade(runs, |year| year.spread)), 3);
@@ -684,7 +753,7 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
 
 pub fn print(criteria: &[Criterion]) {
     println!(
-        "\nКритерии готовности этапа 2г. 1–7, 17 и 24 – худшее значение по всем seed, 8–16, 18–23 и 25–27 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
+        "\nКритерии готовности этапа 3а. 1–7, 17 и 24 – худшее значение по всем seed, 8–16, 18–23 и 25–31 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
     );
     for (number, criterion) in (1..).zip(criteria) {
         println!(
@@ -807,6 +876,7 @@ mod tests {
             crowding: None,
             idle_years: Vec::new(),
             trade_years: Vec::new(),
+            firm_years: Vec::new(),
             wealth_years: Vec::new(),
             rich_sellers: Vec::new(),
             fingerprint: 0,
@@ -1040,8 +1110,9 @@ mod tests {
         criteria.extend(evaluate_home(&worlds, &worlds));
         criteria.extend(evaluate_care(&worlds, &worlds, &worlds));
         criteria.extend(evaluate_trade(&worlds, &worlds));
+        criteria.extend(evaluate_firms(&worlds, &worlds));
         let marks: Vec<bool> = criteria.iter().map(|criterion| criterion.for_reference).collect();
-        assert_eq!(marks, (1..=27).map(|number| number == 10).collect::<Vec<_>>());
+        assert_eq!(marks, (1..=31).map(|number| number == 10).collect::<Vec<_>>());
     }
 
     /// Дно ищем по всем мирам, голод – в среднем, а сорванный прогон или год без замера – не успех.
@@ -1143,6 +1214,35 @@ mod tests {
         assert_eq!(passed(10.0, 50.0, -0.05, -1.0), [true, true, false]);
         let failed = [Ok(good_run()), Err("сбой".to_string())];
         assert!(evaluate_trade(&failed, &failed).iter().all(|criterion| !criterion.passed));
+    }
+
+    #[test]
+    fn firm_criteria_judge_each_measure_alone() {
+        let world = |teams: f64, closed: f64, jobless: f64, gap: Option<f64>, sales: f64| {
+            let year = FirmYear { teams, closed, jobless, ambition_gap: gap, ..FirmYear::default() };
+            let mut run = good_run();
+            run.history.iter_mut().skip(25).for_each(|stats| stats.goods[0].sales = sales);
+            Ok(Run { firm_years: vec![year], ..run })
+        };
+        let passed = |teams: f64, closed: f64, jobless: f64, gap: f64, sales: f64| {
+            let small = |i: u32| f64::from(i) * 0.001;
+            let mut worlds: Vec<_> = (0..5)
+                .map(|i| world(teams, closed, jobless, Some(gap + small(i)), 10.0 + sales + small(i)))
+                .collect();
+            // Мир без фирм в последний день разницу характеров не меряет, но остальное – да.
+            worlds.push(world(teams, closed, jobless, None, 10.0 + sales));
+            let solo: Vec<_> = (0..6).map(|_| world(0.0, 0.0, 0.0, None, 10.0)).collect();
+            evaluate_firms(&worlds, &solo).iter().map(|c| c.passed).collect::<Vec<_>>()
+        };
+        assert_eq!(passed(5.0, 3.0, 0.01, 0.1, 1.0), [true; 4]);
+        assert_eq!(passed(4.9, 3.0, 0.2, 0.1, 1.0), [false, true, true, true]);
+        assert_eq!(passed(5.0, 2.9, 0.1, 0.1, 1.0), [false, true, true, true]);
+        assert_eq!(passed(5.0, 3.0, 0.009, 0.1, 1.0), [true, false, true, true]);
+        assert_eq!(passed(5.0, 3.0, 0.201, 0.1, 1.0), [true, false, true, true]);
+        assert_eq!(passed(5.0, 3.0, 0.1, 0.1, -1.0), [true, true, false, true]);
+        assert_eq!(passed(5.0, 3.0, 0.1, -0.1, 1.0), [true, true, true, false]);
+        let failed = [Ok(good_run()), Err("сбой".to_string())];
+        assert!(evaluate_firms(&failed, &failed).iter().all(|criterion| !criterion.passed));
     }
 
     #[test]

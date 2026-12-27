@@ -2,6 +2,7 @@
 
 mod care;
 mod check;
+mod firms;
 mod growth;
 mod idle;
 mod quality;
@@ -18,6 +19,7 @@ use std::time::Instant;
 use care::{CareDiary, CareYear};
 use clap::Parser;
 use economy_core::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Hold, Money, Stats, World, WorldConfig};
+use firms::{FirmDiary, FirmYear};
 use growth::SkillDiary;
 use idle::IdleDiary;
 use quality::{QualityDiary, QualityYear};
@@ -65,7 +67,10 @@ struct Args {
     /// Куда записать, как живут сёла и торговцы, за каждый год
     #[arg(long)]
     trade_csv: Option<PathBuf>,
-    /// Проверить критерии готовности этапа 2г. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
+    /// Куда записать, как живут фирмы, работники и безработные, за каждый год
+    #[arg(long)]
+    firms_csv: Option<PathBuf>,
+    /// Проверить критерии готовности этапа 3а. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
     #[arg(long)]
     check: bool,
 }
@@ -90,6 +95,8 @@ pub struct Run {
     pub care_years: Vec<CareYear>,
     /// Сёла и торговцы по годам.
     pub trade_years: Vec<TradeYear>,
+    /// Фирмы, работники и безработные по годам.
+    pub firm_years: Vec<FirmYear>,
     /// Почему замирают деньги: год и показатели, если их просили.
     pub idle_years: Vec<(u32, Vec<(String, f64)>)>,
     /// Самая большая доля ботов в одной профессии после 5-го года, какая это профессия и в какой день.
@@ -128,6 +135,12 @@ pub struct BotYear {
     pub cured: f64,
     pub rested: f64,
     pub lost_days: f64,
+    /// Дней за год бот работал на других, искал работу и голодал.
+    pub hired_days: u32,
+    pub jobless_days: u32,
+    pub hungry_days: u32,
+    /// Потрачено за год на себя, без инструментов.
+    pub spent: f64,
     /// Есть ли у бота всё, чего он хочет.
     pub is_content: bool,
     /// Деньги, с которых бот начинал.
@@ -143,6 +156,9 @@ struct BotDiary {
     output: Vec<(Good, f64)>,
     /// Уроки, снятое врачом, прошедшее само, потерянные дни.
     care: Vec<[f64; 4]>,
+    /// Дни по найму, без работы и голодные.
+    days: Vec<[u32; 3]>,
+    spent: Vec<f64>,
     years: Vec<BotYear>,
 }
 
@@ -157,6 +173,8 @@ impl BotDiary {
             first_move: vec![None; count],
             income: vec![0.0; count],
             care: vec![[0.0; 4]; count],
+            days: vec![[0; 3]; count],
+            spent: vec![0.0; count],
             years: Vec::new(),
         }
     }
@@ -166,7 +184,14 @@ impl BotDiary {
         for lesson in world.purchases().iter().filter(|purchase| purchase.good == Good::Lessons) {
             self.care[lesson.buyer][0] += lesson.qty as f64 / 1000.0;
         }
+        for purchase in world.purchases().iter().filter(|purchase| purchase.good != Good::Tools) {
+            self.spent[purchase.buyer] += purchase.cost as f64;
+        }
         for bot in 0..self.start.len() {
+            let today = [world.employer(bot).is_some(), world.is_jobless(bot), world.is_hungry(bot)];
+            for (days, today) in self.days[bot].iter_mut().zip(today) {
+                *days += u32::from(today);
+            }
             let recovery = world.recovery(bot);
             let care = &mut self.care[bot];
             care[1] += recovery.cured;
@@ -188,6 +213,8 @@ impl BotDiary {
                 let year = day / DAYS_PER_YEAR;
                 let (first_move, first_phone) = (self.first_move[bot], trend.first_phone(bot));
                 let start_money = self.start_money[bot];
+                let [hired_days, jobless_days, hungry_days] = std::mem::take(&mut self.days[bot]);
+                let spent = std::mem::take(&mut self.spent[bot]);
                 let [lessons, cured, rested, lost_days] = std::mem::take(&mut self.care[bot]);
                 self.years.push(BotYear {
                     year,
@@ -201,6 +228,10 @@ impl BotDiary {
                     cured,
                     rested,
                     lost_days,
+                    hired_days,
+                    jobless_days,
+                    hungry_days,
+                    spent,
                     is_content: world.hold(bot) == Hold::Ceiling,
                     start_money,
                 });
@@ -299,6 +330,10 @@ fn main() -> Result<ExitCode, AnyError> {
         table::write_trade_csv(path, results.iter().flatten())?;
         println!("Сёла и торговцы по годам: {}", path.display());
     }
+    if let Some(path) = &args.firms_csv {
+        table::write_firms_csv(path, results.iter().flatten())?;
+        println!("Фирмы и работники по годам: {}", path.display());
+    }
     if let Some(path) = &args.bots_csv {
         table::write_bots_csv(path, results.iter().flatten())?;
         println!("Боты по годам: {}", path.display());
@@ -369,6 +404,14 @@ fn main() -> Result<ExitCode, AnyError> {
         };
         let idle: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(idle).collect();
         criteria.extend(check::evaluate_trade(&results, &idle));
+        // И те же миры без фирм: с ними сравниваем покупки.
+        let solo = |seed| {
+            let mut config = WorldConfig { seed, ..config.clone() };
+            config.switches.firms = false;
+            run(config, days, Details::default())
+        };
+        let solo: Vec<Result<Run, String>> = (config.seed..end).into_par_iter().map(solo).collect();
+        criteria.extend(check::evaluate_firms(&results, &solo));
         check::print(&criteria);
         let details = check::trend_details(&results, &calm).into_iter();
         for line in details
@@ -376,6 +419,7 @@ fn main() -> Result<ExitCode, AnyError> {
             .chain(check::quality_details(&results, &simple))
             .chain(check::care_details(&results, &long))
             .chain(check::trade_details(&results, &idle))
+            .chain(check::firm_details(&results))
         {
             println!("дополнительно: {line}");
         }
@@ -405,6 +449,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
     let mut quality = QualityDiary::new(details.reasons);
     let mut care = CareDiary::default();
     let mut trade = TradeDiary::default();
+    let mut firms = FirmDiary::default();
     let mut idle = details.reasons.then(IdleDiary::default);
     let mut lowest_price = [f64::INFINITY; Good::COUNT];
     for _ in 0..days {
@@ -414,6 +459,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
         quality.record(&world);
         care.record(&world);
         trade.record(&world);
+        firms.record(&world);
         if let Some(idle) = &mut idle {
             idle.record(&world);
         }
@@ -448,6 +494,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
         care_years,
         crowding,
         trade_years: trade.finish(),
+        firm_years: firms.finish(),
         idle_years: idle.map_or(Vec::new(), IdleDiary::finish),
         wealth_years,
         rich_sellers,

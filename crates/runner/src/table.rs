@@ -66,6 +66,16 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
         "lost_days",
         "content",
         "village",
+        "risk",
+        "employer",
+        "wage",
+        "jobless",
+        "firm_workers",
+        "firm_money",
+        "hired_days",
+        "jobless_days",
+        "hungry_days",
+        "spent",
     ])?;
     for run in runs {
         for bot_year in &run.bot_years {
@@ -109,6 +119,16 @@ pub fn write_bots_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> R
                 bot_year.lost_days.to_string(),
                 u8::from(bot_year.is_content).to_string(),
                 view.home_village.to_string(),
+                view.risk.to_string(),
+                optional(view.employer),
+                view.wage.to_string(),
+                u8::from(view.jobless).to_string(),
+                view.firm.map_or(0, |firm| firm.workers).to_string(),
+                view.firm.map_or(0, |firm| firm.money).to_string(),
+                bot_year.hired_days.to_string(),
+                bot_year.jobless_days.to_string(),
+                bot_year.hungry_days.to_string(),
+                bot_year.spent.to_string(),
             ])?;
         }
     }
@@ -199,6 +219,29 @@ pub fn write_trade_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> 
     Ok(())
 }
 
+/// Фирмы и работники: строка на seed, год и показатель.
+pub fn write_firms_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result<(), AnyError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut writer = csv::Writer::from_path(path)?;
+    writer.write_record(["seed", "year", "name", "value"])?;
+    for run in runs {
+        for (year, measures) in (1..).zip(&run.firm_years) {
+            for (name, value) in measures.named() {
+                writer.write_record([
+                    run.seed.to_string(),
+                    u32::to_string(&year),
+                    name,
+                    value.to_string(),
+                ])?;
+            }
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
 /// Богатейшая десятая часть и остальные: строка на seed, год, группу и показатель.
 pub fn write_wealth_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result<(), AnyError> {
     if let Some(dir) = path.parent() {
@@ -230,7 +273,7 @@ fn optional(value: Option<impl ToString>) -> String {
     value.map_or(String::new(), |value| value.to_string())
 }
 
-const GOOD_COLUMNS: [&str; 17] = [
+const GOOD_COLUMNS: [&str; 18] = [
     "price",
     "asked_low",
     "asked_median",
@@ -238,6 +281,7 @@ const GOOD_COLUMNS: [&str; 17] = [
     "output",
     "sales",
     "workers",
+    "hired",
     "trainees",
     "main_makers",
     "machines",
@@ -248,6 +292,26 @@ const GOOD_COLUMNS: [&str; 17] = [
     "simple_price",
     "fine_quality",
     "fine_price",
+];
+
+/// Фирмы и работа.
+const FIRM_COLUMNS: [&str; 16] = [
+    "firms",
+    "teams",
+    "largest_firm",
+    "vacancies",
+    "hired",
+    "jobless_share",
+    "poor_masters",
+    "firms_opened",
+    "firms_bankrupt",
+    "firms_unprofitable",
+    "firms_deserted",
+    "firms_never_hired",
+    "wage",
+    "contribution",
+    "firm_money",
+    "written_off",
 ];
 
 /// Показатели группы ботов с похожим характером.
@@ -282,6 +346,7 @@ fn header() -> Vec<String> {
         "phones_replaced",
     ];
     let mut names = common.map(String::from).to_vec();
+    names.extend(FIRM_COLUMNS.map(String::from));
     for good in Good::ALL {
         for column in GOOD_COLUMNS {
             names.push(format!("{}_{column}", good.key()));
@@ -319,6 +384,14 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
         stats.turnover.to_string(),
         stats.phones_replaced.to_string(),
     ];
+    let firms = stats.firms.unwrap_or_default();
+    let counts = [firms.firms, firms.teams, firms.largest, firms.vacancies, firms.hired];
+    values.extend(counts.map(|count| count.to_string()));
+    values.push(firms.jobless_share.to_string());
+    values.extend([firms.poor_masters, firms.opened].map(|count| count.to_string()));
+    values.extend(firms.closed.map(|count| count.to_string()));
+    values.extend([firms.wage, firms.contribution].map(|value| value.to_string()));
+    values.extend([firms.money, firms.written_off].map(|money| money.to_string()));
     for good in &stats.goods {
         // Пустая ячейка – товара ещё нет или его пока никто не делает.
         values.push(optional(good.price));
@@ -326,7 +399,8 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
         values.extend([asked(|p| p.low), asked(|p| p.median), asked(|p| p.high)]);
         values.extend([good.output, good.sales].map(|value| value.to_string()));
         values.extend(
-            [good.workers, good.trainees, good.main_makers, good.machines].map(|value| value.to_string()),
+            [good.workers, good.hired, good.trainees, good.main_makers, good.machines]
+                .map(|value| value.to_string()),
         );
         values.extend([good.skill, good.reach].map(|value| value.to_string()));
         let quality = |pick: fn(QualityStats) -> f64| optional(good.quality.map(pick));

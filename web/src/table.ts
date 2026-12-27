@@ -1,6 +1,7 @@
 import { create } from "./dom";
 import {
   CARRIED,
+  CLOSURES,
   CLOTHES,
   FURNITURE,
   GOODS,
@@ -89,6 +90,29 @@ const COLUMNS: { title: string; value: (stats: Stats) => string }[] = [
       value: ({ life }: Stats) => optional(life[fifth]?.illness, percent),
     },
   ]),
+  { title: "Фирм с работниками", value: ({ firms }) => optional(firms?.firms, whole) },
+  { title: "Фирм от двух человек", value: ({ firms }) => optional(firms?.teams, whole) },
+  { title: "Вакансий", value: ({ firms }) => optional(firms?.vacancies, whole) },
+  { title: "Работников", value: ({ firms }) => optional(firms?.hired, whole) },
+  { title: "Безработных", value: ({ firms }) => optional(firms?.joblessShare, smallPercent) },
+  {
+    title: "Работник в день: приносит и получает",
+    value: ({ firms }) =>
+      firms?.hired ? `${price(firms.contribution)} – ${price(firms.wage)}` : "–",
+  },
+  {
+    title: "Доля зарплат в выручке фирм",
+    value: ({ firms }) => optional(firms?.wageShare, percent),
+  },
+  { title: "Фирм открылось", value: ({ firms }) => optional(firms?.opened, whole) },
+  ...CLOSURES.map((name, i) => ({
+    title: `Фирмы: ${name}`,
+    value: ({ firms }: Stats) => optional(firms?.closed[i], whole),
+  })),
+  {
+    title: "Списано невыплаченных зарплат, монет",
+    value: ({ firms }) => optional(firms?.writtenOff, price),
+  },
   ...CARRIED.map((good) => ({
     title: `${GOODS[good].name}: разброс цен между сёлами`,
     value: ({ trade }: Stats) => optional(trade?.spread[good], percent),

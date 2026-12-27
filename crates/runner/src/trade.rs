@@ -230,7 +230,7 @@ impl TradeDiary {
     /// Богатство сёл: средние деньги жителя.
     fn add_wealth(&self, world: &World, year: &mut TradeYear) {
         let mut money = vec![(0.0, 0.0); world.village_count()];
-        for (bot, own) in world.bot_money().into_iter().enumerate() {
+        for (bot, own) in world.bot_wealth().into_iter().enumerate() {
             let village = &mut money[world.home_village(bot)];
             *village = (village.0 + own as f64, village.1 + 1.0);
         }
