@@ -40,6 +40,7 @@ pub struct WorldConfig {
     pub villages: Villages,
     pub land: Land,
     pub traders: Traders,
+    pub firms: Firms,
 }
 
 /// Механики, которые можно отключить, чтобы проверить их вклад.
@@ -110,6 +111,14 @@ pub struct Switches {
     pub trader_discount: bool,
     /// Приезжего с товаром в селе замечают не хуже, чем самого известного местного.
     pub trader_fame: bool,
+    /// Мастер может нанимать работников.
+    pub firms: bool,
+    /// Фирма снижает зарплату и тем, кто уже работает, а не только новым.
+    pub wage_cuts: bool,
+    /// Осторожный ценит верную зарплату выше неверного дохода от своего дела.
+    pub wage_caution: bool,
+    /// Считая, окупится ли работник, фирма учитывает и машины, которые стоит поставить на его место.
+    pub place_machines: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -659,6 +668,41 @@ impl Traders {
     }
 }
 
+/// Фирмы и наём.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Firms {
+    /// Склонность к риску (от 0 до 1, колоколообразное распределение).
+    pub risk: f64,
+    pub deviation: f64,
+    /// Какую часть дня владелец тратит на одного работника.
+    pub manage_days: f64,
+    /// Вероятность открыть фирму за месяц у самого амбициозного и самого склонного к риску.
+    pub open_chance: f64,
+    /// За сколько дней зарплату фирма держит на счёте.
+    pub start_wages: f64,
+    pub pay_days: u32,
+    /// Сколько вакансий видит бот.
+    pub vacancies_seen: u32,
+    /// Насколько за месяц растёт ставка, если никто не пришёл, и падает, если желающих больше `crowd`.
+    pub wage_raise: f64,
+    pub wage_trim: f64,
+    pub crowd: u32,
+    /// Наибольшее снижение ставки за месяц, когда работник приносит меньше, чем получает.
+    pub wage_step: f64,
+    /// Сколько месяцев подряд фирма терпит невыгодного работника, а владелец – доход хуже, чем в одиночку.
+    pub bad_months: u32,
+    pub poor_months: u32,
+    /// Через сколько дней после банкротства долг работникам списывают и сколько дней нельзя открыть новую фирму.
+    pub debt_days: u32,
+    pub ban_days: u32,
+    /// Насколько самый осторожный обесценивает доход от своего дела.
+    pub caution: f64,
+    /// Раз в сколько дней безработный смотрит вакансии и насколько за месяц снижает желаемую зарплату.
+    pub search_days: u32,
+    pub wish_decline: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError(String);
 
@@ -886,6 +930,24 @@ impl WorldConfig {
         for good in Good::ALL.into_iter().filter(|good| good.is_carried()) {
             check(&format!("traders.weights.{}", good.key()), traders.weight(good), TINY, MAX_UNITS)?;
         }
+        let firms = &self.firms;
+        check("firms.risk", firms.risk, 0.0, 1.0)?;
+        check("firms.deviation", firms.deviation, 0.0, 1.0)?;
+        check("firms.manage_days", firms.manage_days, TINY, 1.0)?;
+        check("firms.open_chance", firms.open_chance, 0.0, 1.0)?;
+        check("firms.start_wages", firms.start_wages, 0.0, MAX_DAYS)?;
+        check("firms.pay_days", firms.pay_days, 1, MAX_DAYS as u32)?;
+        check("firms.vacancies_seen", firms.vacancies_seen, 1, 100)?;
+        check("firms.wage_raise", firms.wage_raise, 0.0, 1.0)?;
+        check("firms.wage_trim", firms.wage_trim, 0.0, 0.5)?;
+        check("firms.wage_step", firms.wage_step, 0.0, 0.9)?;
+        check("firms.bad_months", firms.bad_months, 1, 1000)?;
+        check("firms.poor_months", firms.poor_months, 1, 1000)?;
+        check("firms.debt_days", firms.debt_days, 1, MAX_DAYS as u32)?;
+        check("firms.ban_days", firms.ban_days, 0, MAX_DAYS as u32)?;
+        check("firms.caution", firms.caution, 0.0, 1.0)?;
+        check("firms.search_days", firms.search_days, 1, MAX_DAYS as u32)?;
+        check("firms.wish_decline", firms.wish_decline, 0.0, 1.0)?;
         if self.switches.traders && !self.switches.distance {
             return Err(ConfigError(
                 "switches.traders: без расстояний (switches.distance) возить некуда".into(),
@@ -942,6 +1004,7 @@ pub(crate) fn default_config() -> WorldConfig {
     // Старые правила проще проверять на одном рынке для всех.
     let switches = &mut config.switches;
     (switches.distance, switches.land, switches.traders) = (false, false, false);
+    switches.firms = false;
     config
 }
 

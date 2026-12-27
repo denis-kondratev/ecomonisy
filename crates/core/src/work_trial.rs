@@ -51,12 +51,15 @@ impl World {
         if !switches.quality && !switches.concerts {
             return;
         }
-        let workers = (0..self.bots.len()).filter(|&bot| !self.is_training(bot));
+        let workers = (0..self.bots.len()).filter(|&bot| !self.is_training(bot) && !self.is_jobless(bot));
         let (count, sum) = workers.fold((0u32, 0.0), |(n, sum), bot| (n + 1, sum + self.bots.income[bot]));
         let usual = (sum / f64::from(count.max(1))).max(MIN_PRICE);
         for bot in 0..self.bots.len() {
             let good = self.bots.profession[bot];
-            if self.is_training(bot) || !(good.has_quality() && self.has_choice(good)) {
+            if self.is_training(bot)
+                || !self.works_for_self(bot)
+                || !(good.has_quality() && self.has_choice(good))
+            {
                 continue;
             }
             let config = &self.config.quality;

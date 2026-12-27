@@ -63,7 +63,7 @@ pub struct WealthDiary {
 
 impl WealthDiary {
     pub fn new(world: &World) -> Self {
-        let morning = world.bot_money();
+        let morning = world.bot_wealth();
         Self {
             is_rich: richest(&morning),
             totals: Default::default(),
@@ -130,7 +130,7 @@ impl WealthDiary {
             };
             totals.holds[hold] += 1.0 / bots;
         }
-        self.morning = world.bot_money();
+        self.morning = world.bot_wealth();
         if world.day().is_multiple_of(DAYS_PER_MONTH) {
             self.is_rich = richest(&self.morning);
         }

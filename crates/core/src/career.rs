@@ -21,47 +21,81 @@ impl World {
             if self.is_training(bot) && !is_last_day_away {
                 self.bots.training_left[bot] -= 1;
                 if !self.is_training(bot) {
-                    let good = self.bots.profession[bot];
-                    let quality = self.goods.shop_quality(good, bot);
-                    self.bots.price[good as usize][bot] =
-                        self.fair_price_in(good, self.village(bot), quality);
+                    self.set_first_price(bot);
                 }
             }
         }
     }
 
+    fn set_first_price(&mut self, bot: usize) {
+        let good = self.bots.profession[bot];
+        let quality = self.goods.shop_quality(good, bot);
+        self.bots.price[good as usize][bot] = self.fair_price_in(good, self.village(bot), quality);
+    }
+
     /// Месячный день решений. Новичок сначала отработает месяц, а мастер по телефонам – несколько:
     /// до этого ему не с чем сравнивать.
     pub(crate) fn is_decision_day(&self, bot: usize) -> bool {
-        let trial = match self.bots.profession[bot] {
-            Good::Phones => self.config.phones.income_days,
+        if self.is_jobless(bot) {
+            return self.is_review_day(bot);
+        }
+        let trial = match self.own_trade(bot) {
+            Some(Good::Phones) => self.config.phones.income_days,
             _ => DAYS_PER_MONTH,
         };
         self.is_review_day(bot) && !self.is_training(bot) && self.bots.work_days[bot] >= trial
     }
 
-    /// Раз в месяц, в свой день, бот решает, не сменить ли профессию.
+    /// Раз в месяц, в свой день, бот решает, не сменить ли профессию, а с фирмами – не наняться ли. Владелец фирмы
+    /// занят ею: чтобы уйти, её надо сначала закрыть.
     pub(crate) fn reconsider_professions(
         &mut self,
         earnings: &[Option<Earnings>; Good::COUNT],
+        vacancies: &[usize],
     ) -> Result<(), SimError> {
         if !self.config.switches.career_change {
             return Ok(());
         }
         for bot in 0..self.bots.len() {
-            if !self.is_decision_day(bot) {
+            if !self.is_decision_day(bot) || self.has_firm(bot) {
                 continue;
             }
             let (profession, income) = self.best_alternative(bot, earnings);
-            let chance = self.change_chance(bot, income);
+            let certainty = self.own_business_worth(bot);
+            let own = income * certainty;
+            // Вакансии безработный смотрит чаще и по своему правилу.
+            let job = if self.is_jobless(bot) { None } else { self.best_job(bot, vacancies) };
+            let job = job.filter(|&(_, wage)| wage > own);
+            let now = self.bots.income[bot] * if self.employer(bot).is_some() { 1.0 } else { certainty };
+            let chance = self.change_chance(bot, now, job.map_or(own, |(_, wage)| wage));
             if self.rng(bot, Purpose::CareerChange).uniform() < chance {
-                self.change_profession(bot, profession)?;
+                match job {
+                    Some((owner, _)) => self.apply(bot, owner),
+                    None => self.change_profession(bot, profession)?,
+                }
             }
         }
         Ok(())
     }
 
+    /// Бот открывает своё дело. В прежней профессии – сразу, в новой сначала учится.
     pub(crate) fn change_profession(&mut self, bot: usize, profession: Good) -> Result<(), SimError> {
+        let is_known = !self.works_for_self(bot) && self.bots.profession[bot] == profession;
+        self.wind_up(bot)?;
+        self.start_anew(bot, profession);
+        if is_known {
+            self.set_first_price(bot);
+        } else {
+            self.bots.training_left[bot] = self.config.career.training_days;
+        }
+        Ok(())
+    }
+
+    /// Бот оставляет прежнее дело или место в фирме.
+    pub(crate) fn wind_up(&mut self, bot: usize) -> Result<(), SimError> {
+        if !self.works_for_self(bot) {
+            return self.leave_firm(bot);
+        }
         // Начатую вещь уже не продать, бот оставляет её себе. Недоделанный телефон никому не нужен.
         let old = self.bots.profession[bot];
         let stock = self.goods.shop(old, bot);
@@ -76,12 +110,21 @@ impl World {
         if old == Good::Trade {
             self.give_up_trade(bot);
         }
+        Ok(())
+    }
+
+    /// В новом деле или на новом месте всё начинается с начала.
+    pub(crate) fn start_anew(&mut self, bot: usize, profession: Good) {
         let bots = &mut self.bots;
+        if bots.profession[bot] != profession {
+            bots.career_changes[bot] += 1;
+            self.record_career_change(bot);
+        }
+        let bots = &mut self.bots;
+        bots.jobless[bot] = false;
         bots.profession[bot] = profession;
         // Кто идёт делать телефоны, тот о них знает.
         bots.phone_known[bot] |= profession == Good::Phones;
-        bots.training_left[bot] = self.config.career.training_days;
-        bots.career_changes[bot] += 1;
         bots.work_days[bot] = 0;
         bots.income[bot] = 0.0;
         (bots.sales[bot], bots.capacity[bot]) = (0.0, 0.0);
@@ -91,8 +134,6 @@ impl World {
         // Во время учёбы инструменты не нужны, а потом расчёт будет другим.
         bots.tool_savings[bot] = Savings::default();
         self.forget_work(bot);
-        self.record_career_change(bot);
-        Ok(())
     }
 
     fn best_alternative(&self, bot: usize, earnings: &[Option<Earnings>; Good::COUNT]) -> (Good, f64) {
@@ -107,7 +148,7 @@ impl World {
         };
         Good::ALL
             .into_iter()
-            .filter(|&good| good != self.bots.profession[bot] && self.is_available(good))
+            .filter(|&good| self.own_trade(bot) != Some(good) && self.is_available(good))
             .filter(|&good| self.can_afford_to_start(bot, good))
             // Там, где никто не работает, новичок ждёт высокий доход.
             .map(|good| {
@@ -133,12 +174,11 @@ impl World {
     /// Вероятность перехода растёт с решимостью, выгодой, трудностями и нехваткой до желаемого дохода.
     /// Амбициозного выгода манит сильнее, скромного слабее, а от беды все бегут одинаково.
     /// Довольный бот от добра добра не ищет.
-    fn change_chance(&self, bot: usize, expected_income: f64) -> f64 {
+    fn change_chance(&self, bot: usize, income: f64, expected_income: f64) -> f64 {
         if self.is_content(bot) {
             return 0.0;
         }
         let career = &self.config.career;
-        let income = self.bots.income[bot];
         let gain = if expected_income <= 0.0 {
             0.0
         } else if income <= 0.0 {
@@ -163,6 +203,12 @@ impl World {
 
     /// Насколько плохи дела, от 0 до 1: товар не продаётся или бот голодает.
     fn trouble(&self, bot: usize) -> f64 {
+        if self.is_jobless(bot) {
+            return 1.0;
+        }
+        if self.employer(bot).is_some() {
+            return 1.0 - self.satiety(bot);
+        }
         let good = self.product(bot);
         let unsold = self.bots.unsold_days[good as usize][bot];
         let stale = f64::from(unsold) / f64::from(self.stale_days(good));
@@ -230,7 +276,7 @@ mod tests {
             let earnings = world.earnings();
             let (_, expected) = world.best_alternative(0, &earnings);
             assert!(expected > 0.0, "доход {income}");
-            assert!(world.change_chance(0, expected) > 0.0, "доход {income}");
+            assert!(world.change_chance(0, world.bots.income[0], expected) > 0.0, "доход {income}");
         }
     }
 
@@ -290,20 +336,24 @@ mod tests {
         world.bots.ambition[0] = 0.5;
         world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         let threshold = 100.0 * (1.0 + world.config.career.min_gain);
-        assert_eq!(world.change_chance(0, threshold), 0.0);
-        let base = world.change_chance(0, 130.0);
+        assert_eq!(world.change_chance(0, world.bots.income[0], threshold), 0.0);
+        let base = world.change_chance(0, world.bots.income[0], 130.0);
         assert!(base > 0.0);
-        assert!(world.change_chance(0, 150.0) > base);
+        assert!(world.change_chance(0, world.bots.income[0], 150.0) > base);
 
         world.bots.satisfaction[Need::Food as usize][0] = 0.0;
-        assert!(world.change_chance(0, 130.0) > base);
-        assert_eq!(world.change_chance(0, 110.0), 0.0, "без выгоды трудности не заставят уйти");
+        assert!(world.change_chance(0, world.bots.income[0], 130.0) > base);
+        assert_eq!(
+            world.change_chance(0, world.bots.income[0], 110.0),
+            0.0,
+            "без выгоды трудности не заставят уйти"
+        );
 
         world.bots.satisfaction[Need::Food as usize][0] = 1.0;
         world.bots.resolve[0] = 1.0;
-        assert!(world.change_chance(0, 130.0) > base);
+        assert!(world.change_chance(0, world.bots.income[0], 130.0) > base);
         world.bots.income[0] = 0.0;
-        assert_eq!(world.change_chance(0, 1.0), world.config.career.max_chance);
+        assert_eq!(world.change_chance(0, world.bots.income[0], 1.0), world.config.career.max_chance);
     }
 
     /// Довольный от добра добра не ищет, а чем дальше до цели, тем охотнее бот уходит.
@@ -316,7 +366,7 @@ mod tests {
         world.bots.income[0] = 200.0;
         let mut chance = |goal: f64| {
             world.bots.goal[0] = goal;
-            world.change_chance(0, 280.0)
+            world.change_chance(0, world.bots.income[0], 280.0)
         };
         assert_eq!(chance(2.0), 0.0);
         assert!(chance(2.1) > 0.0);
@@ -324,7 +374,7 @@ mod tests {
 
         world.bots.goal[0] = 2.0;
         world.config.switches.desired_income = false;
-        assert!(world.change_chance(0, 280.0) > 0.0);
+        assert!(world.change_chance(0, world.bots.income[0], 280.0) > 0.0);
     }
 
     /// Бот, которому в другой профессии предлагают в `offer` раз больше.
@@ -336,7 +386,7 @@ mod tests {
         world.bots.income[0] = 100.0;
         world.bots.goal[0] = 1e6;
         change(&mut world);
-        world.change_chance(0, 100.0 * offer)
+        world.change_chance(0, world.bots.income[0], 100.0 * offer)
     }
 
     /// При малой выгоде и при огромной, когда давление уже на потолке.

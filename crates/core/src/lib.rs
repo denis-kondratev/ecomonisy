@@ -1,14 +1,17 @@
 //! Ядро симуляции: модель и правила. Без ввода-вывода, времени и графики.
 
+mod bankruptcy;
 mod bots;
 mod budget;
 mod career;
 mod choice;
 pub mod config;
 pub mod error;
+mod firms;
 mod goals;
 pub mod goods;
 mod growth;
+mod hiring;
 mod home;
 mod idle;
 pub mod ledger;
@@ -33,7 +36,8 @@ pub mod world;
 
 pub use config::{ConfigError, WorldConfig};
 pub use error::SimError;
-pub use goods::{Good, Goods, GoodsError, Qty};
+pub use firms::{Closure, ClosureReason, FirmView};
+pub use goods::{Good, Goods, GoodsError, Place, Qty};
 pub use idle::SpendingStop;
 pub use ledger::{AccountId, COIN, Ledger, LedgerError, Money};
 pub use level::{Hold, LOWEST_CEILING, TOP_LEVEL};
@@ -42,8 +46,8 @@ pub use phones::{PhoneBarrier, PhoneReason};
 pub use pricing::MIN_PRICE;
 pub use social::live_nearby;
 pub use stats::{
-    GoodStats, HomeStats, PriceSpread, QualityStats, Stats, TRAIT_GROUPS, Tier, TradeStats, TraitStats,
-    WEALTH_GROUPS,
+    FirmStats, GoodStats, HomeStats, PriceSpread, QualityStats, Stats, TRAIT_GROUPS, Tier, TradeStats,
+    TraitStats, WEALTH_GROUPS,
 };
 pub use traders::{CartView, Trip};
 pub use world::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Recovery, World};

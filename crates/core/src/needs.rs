@@ -79,10 +79,10 @@ impl World {
     pub(crate) fn take_own_food(&mut self) -> Result<(), SimError> {
         for bot in 0..self.bots.len() {
             let price = self.local_price(Good::Food, bot);
-            let wanted = self.wanted(Good::Food, bot).min(self.goods.shop(Good::Food, bot));
+            let wanted = self.wanted(Good::Food, bot).min(self.own_shelf(Good::Food, bot));
             let qty = self.whole_lots(Good::Food, wanted);
             self.goods.hand_over(Good::Food, bot, bot, qty)?;
-            if self.bots.profession[bot] == Good::Food {
+            if self.own_trade(bot) == Some(Good::Food) {
                 self.bots.price_search[bot].record_own_use(qty);
                 self.bots.taken_today[bot] += qty;
             }

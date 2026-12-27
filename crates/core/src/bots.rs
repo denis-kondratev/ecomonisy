@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::budget::Savings;
+use crate::firms::{Estate, Firm};
 use crate::goods::Qty;
 use crate::level::{LOWEST_CEILING, TOP_LEVEL};
 use crate::needs::Need;
@@ -10,7 +11,7 @@ use crate::social::acquaint;
 use crate::traders::Cart;
 use crate::villages::homes;
 use crate::work_trial::WorkTrial;
-use crate::{AccountId, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, WorldConfig};
+use crate::{AccountId, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Money, WorldConfig};
 
 /// Данные ботов лежат в отдельных массивах, индекс – номер бота.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -120,10 +121,31 @@ pub(crate) struct Bots {
     /// Сколько дня отнимет дорога, в которой бот уже побывал.
     pub road_owed: Vec<f64>,
     pub cart: Vec<Cart>,
+    /// Склонность к риску от 0 до 1: охотно ли бот открывает фирму и какую долю денег готов в неё вложить.
+    pub risk: Vec<f64>,
+    /// У кого бот работает. `None` – у него своё дело или работы нет.
+    pub employer: Vec<Option<u32>>,
+    /// Уволенный без дела. `profession` у него – прежняя.
+    pub jobless: Vec<bool>,
+    /// Сколько дней он ищет работу и какую дневную зарплату хочет.
+    pub jobless_days: Vec<u32>,
+    pub wished_wage: Vec<f64>,
+    /// Ставка работника за единицу силы и сколько ему сейчас должны.
+    pub wage: Vec<f64>,
+    pub wage_due: Vec<Money>,
+    /// Сколько машин фирма собиралась поставить на место работника, когда нанимала.
+    pub promised_machines: Vec<u32>,
+    /// Фирма, которой бот владеет, и имущество разорившейся, пока долги не погашены.
+    pub firm: Vec<Option<Firm>>,
+    pub estate: Vec<Option<Estate>>,
+    /// Счёт фирмы каждого бота. Без фирм в мире – пусто.
+    pub firm_account: Vec<AccountId>,
+    /// С какого дня бот снова может открыть фирму.
+    pub no_firm_until: Vec<u32>,
 }
 
 impl Bots {
-    pub fn new(config: &WorldConfig, accounts: Vec<AccountId>) -> Self {
+    pub fn new(config: &WorldConfig, accounts: Vec<AccountId>, firm_account: Vec<AccountId>) -> Self {
         let seed = u64::from(config.seed);
         let count = accounts.len();
         let mut bots = Self {
@@ -191,6 +213,18 @@ impl Bots {
             home_village: homes(config),
             road_owed: vec![0.0; count],
             cart: vec![Cart::default(); count],
+            risk: Vec::with_capacity(count),
+            employer: vec![None; count],
+            jobless: vec![false; count],
+            jobless_days: vec![0; count],
+            wished_wage: vec![0.0; count],
+            wage: vec![0.0; count],
+            wage_due: vec![0; count],
+            promised_machines: vec![0; count],
+            firm: vec![None; count],
+            estate: vec![None; count],
+            firm_account,
+            no_firm_until: vec![0; count],
             accounts,
         };
         for bot in 0..config.population {
@@ -217,6 +251,8 @@ impl Bots {
             bots.frugality.push((config.reserve.frugality + shift).clamp(0.0, 1.0));
             let shift = Rng::new(seed, 0, bot, Purpose::Ceiling).normal() * config.ceiling.deviation;
             bots.ceiling.push((config.ceiling.mean + shift).clamp(LOWEST_CEILING, TOP_LEVEL));
+            let shift = Rng::new(seed, 0, bot, Purpose::Risk).normal() * config.firms.deviation;
+            bots.risk.push((config.firms.risk + shift).clamp(0.0, 1.0));
             let day = Rng::new(seed, 0, bot, Purpose::CareerDay).below(DAYS_PER_MONTH as usize);
             bots.review_day.push(day as u32);
         }

@@ -2,11 +2,15 @@ import { MonthlyChart, type Series } from "./chart";
 import { create, section } from "./dom";
 import {
   CARRIED,
+  CLOSURES,
   CLOTHES,
+  DAYS_PER_MONTH,
+  type FirmStats,
   FURNITURE,
   GOODS,
   type HomeStats,
   type LifeStats,
+  MONTHS_PER_YEAR,
   PHONES,
   PROFESSIONS,
   type PriceSpread,
@@ -26,6 +30,11 @@ import { TraitComparison } from "./traits";
 /** Показатели всего мира не должны выглядеть как один из товаров. */
 const NEUTRAL = "#d5dae0";
 const SMALL = 120;
+const FIRM_COLOR = "#7fb2e5";
+const PALE_COLOR = "#5d6b7d";
+/** По порядку `CLOSURES`. */
+const CLOSURE_COLORS = ["#ff5a4d", "#e0a63a", "#7fb2e5", "#5d6b7d"];
+const YEAR_DAYS = DAYS_PER_MONTH * MONTHS_PER_YEAR;
 /** Группы от слабой черты к сильной: чем сильнее черта, тем светлее линия. */
 const GROUP_COLORS = ["#6b5310", "#977414", "#c39518", "#ecbf45", "#fff0c2"];
 
@@ -56,8 +65,17 @@ export class Dashboard {
       return grid;
     };
 
-    const professions = add("Кто кем работает", "Число ботов в каждой профессии на конец месяца.");
+    const professions = add(
+      "Кто кем работает",
+      "Число ботов в каждой профессии на конец месяца, вместе с работниками фирм.",
+    );
     professions.classList.add("single");
+    const firms = add(
+      "Фирмы и работа",
+      "Мастер, чей товар разбирают, нанимает работников, платит им и сам ищет, какая зарплата нужна. Уволенный " +
+        "ищет работу или открывает своё дело. Работник приносит больше, чем получает, – иначе его увольняют. " +
+        "Закрытые фирмы – за последние 12 месяцев.",
+    );
     const trade = add(
       "Сёла и торговцы",
       "В каждом селе свои цены. Торговец закупает товар там, где дешевле, и везёт туда, где дороже. В пути он " +
@@ -264,6 +282,21 @@ export class Dashboard {
       ({ day, trade }) =>
         day === 0 || !trade ? null : (pick(trade) ?? null);
 
+    const firmLine =
+      (pick: (stats: FirmStats) => number | null | undefined): Series["value"] =>
+      ({ day, firms }) =>
+        day === 0 || !firms ? null : (pick(firms) ?? null);
+    /** Закрытий мало, поэтому показываем сумму за год, а не за месяц. */
+    const closedInYear =
+      (reason: number): Series["value"] =>
+      ({ day }) => {
+        const year = this.history.filter(
+          (month) => month.day > day - YEAR_DAYS && month.day <= day,
+        );
+        if (day === 0 || !year.some((month) => month.firms)) return null;
+        return year.reduce((sum, month) => sum + (month.firms?.closed[reason] ?? 0), 0);
+      };
+
     this.charts = [
       new MonthlyChart(professions, {
         title: "Ботов",
@@ -279,6 +312,88 @@ export class Dashboard {
         axisFormat: whole,
         height: 190,
         minTop: 0,
+      }),
+      new MonthlyChart(firms, {
+        title: "Фирмы",
+        series: [
+          { name: "с работниками", color: FIRM_COLOR, value: firmLine(({ firms }) => firms) },
+          { name: "от двух человек", color: NEUTRAL, value: firmLine(({ teams }) => teams) },
+          {
+            name: "ищут работника",
+            color: PALE_COLOR,
+            value: firmLine(({ vacancies }) => vacancies),
+          },
+        ],
+        format: whole,
+        axisFormat: whole,
+        height: SMALL,
+        minTop: 5,
+      }),
+      new MonthlyChart(firms, {
+        title: "Работники",
+        series: [
+          { name: "всего", color: FIRM_COLOR, value: firmLine(({ hired }) => hired) },
+          {
+            name: "в самой большой фирме",
+            color: NEUTRAL,
+            value: firmLine(({ largest }) => largest),
+          },
+        ],
+        format: whole,
+        axisFormat: whole,
+        height: SMALL,
+        minTop: 5,
+      }),
+      new MonthlyChart(firms, {
+        title: "Безработные",
+        series: [
+          { name: "ботов", color: "#ff5a4d", value: firmLine(({ joblessShare }) => joblessShare) },
+        ],
+        format: smallPercent,
+        axisFormat: smallPercent,
+        height: SMALL,
+        minTop: 0.01,
+      }),
+      new MonthlyChart(firms, {
+        title: "Работник за день, монет",
+        series: [
+          {
+            name: "приносит",
+            color: NEUTRAL,
+            value: firmLine(({ hired, contribution }) => (hired ? contribution : null)),
+          },
+          {
+            name: "получает",
+            color: FIRM_COLOR,
+            value: firmLine(({ hired, wage }) => (hired ? wage : null)),
+          },
+        ],
+        format: price,
+        axisFormat: priceAxis,
+        height: SMALL,
+        minTop: 0,
+      }),
+      new MonthlyChart(firms, {
+        title: "Почему закрылись, за год",
+        series: CLOSURES.map((name, i) => ({
+          name,
+          color: CLOSURE_COLORS[i] ?? NEUTRAL,
+          value: closedInYear(i),
+        })),
+        format: whole,
+        axisFormat: whole,
+        height: SMALL,
+        minTop: 5,
+      }),
+      new MonthlyChart(firms, {
+        title: "Своё дело приносит меньше, чем стоит еда",
+        series: [
+          { name: "мастеров", color: NEUTRAL, value: firmLine(({ poorMasters }) => poorMasters) },
+        ],
+        format: whole,
+        axisFormat: whole,
+        height: SMALL,
+        minTop: 10,
       }),
       new MonthlyChart(trade, {
         title: "Разброс цен между сёлами",

@@ -51,6 +51,19 @@ impl Simulation {
         (0..self.world.bot_professions().len()).map(|bot| u8::from(self.world.is_training(bot))).collect()
     }
 
+    /// На кого бот работает: номер владельца фирмы, у самого владельца – его собственный. -1 – бот работает на
+    /// себя, -2 – ищет работу.
+    #[wasm_bindgen(js_name = botFirms)]
+    pub fn bot_firms(&self) -> Vec<i32> {
+        let firm = |bot| match self.world.employer(bot) {
+            Some(owner) => owner as i32,
+            None if self.world.is_jobless(bot) => -2,
+            None if self.world.firm_view(bot).is_some() => bot as i32,
+            None => -1,
+        };
+        (0..self.world.bot_professions().len()).map(firm).collect()
+    }
+
     /// 0 – бот не знает о телефоне, 1 – знает, но его нет, 2 – есть работающий телефон.
     #[wasm_bindgen(js_name = botPhones)]
     pub fn bot_phones(&self) -> Vec<u8> {

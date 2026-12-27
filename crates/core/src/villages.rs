@@ -101,9 +101,10 @@ impl World {
         self.villages.land[village][good as usize]
     }
 
-    /// То же для бота. О земле своего села он знает.
+    /// То же для бота. О земле своего села он знает, а работник трудится на земле фирмы.
     pub(crate) fn land_factor(&self, good: Good, bot: usize) -> f64 {
-        if self.config.switches.land { self.land(good, self.home_village(bot)) } else { 1.0 }
+        let place = if good == self.bots.profession[bot] { self.master_of(bot) } else { bot };
+        if self.config.switches.land { self.land(good, self.home_village(place)) } else { 1.0 }
     }
 
     /// Какую часть дня занимает дорога между сёлами.
@@ -232,12 +233,12 @@ impl World {
             return Vec::new();
         }
         let mut sums = vec![[(0u32, 0.0, 0.0); Good::COUNT]; self.villages.count];
-        for bot in (0..self.bots.len()).filter(|&bot| !self.is_training(bot)) {
+        for bot in (0..self.bots.len()).filter(|&bot| !self.is_training(bot) && self.works_for_self(bot)) {
             let profession = self.bots.profession[bot];
             let sum = &mut sums[self.home_village(bot)][profession as usize];
             sum.0 += 1;
             sum.1 += self.bots.income[bot];
-            sum.2 += self.strength(profession, bot);
+            sum.2 += self.business_strength(bot);
         }
         let mean = |(count, income, strength): (u32, f64, f64)| {
             let bots = f64::from(count);

@@ -255,8 +255,8 @@ impl World {
 
     /// За сколько дней бот судит о своём доходе.
     pub(crate) fn income_days(&self, bot: usize) -> u32 {
-        match self.bots.profession[bot] {
-            Good::Phones => self.config.phones.income_days,
+        match self.own_trade(bot) {
+            Some(Good::Phones) => self.config.phones.income_days,
             _ => self.config.pricing.income_days,
         }
     }

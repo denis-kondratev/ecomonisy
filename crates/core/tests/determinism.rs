@@ -46,6 +46,24 @@ fn fork_and_saved_state_continue_identically() {
     }
 }
 
+/// То же, когда в мире уже есть фирмы, вакансии и работники. Чтобы не ждать годы, фирмы открывают охотнее.
+#[test]
+fn world_with_firms_is_saved_whole() {
+    let mut config = default_world().config().clone();
+    config.firms.open_chance = 1.0;
+    (config.firms.risk, config.goods.food.initial_share, config.goods.clothes.initial_share) =
+        (1.0, 0.7, 0.3);
+    let mut original = World::new(config).unwrap();
+    live(&mut original, 400);
+    let firms = original.stats().firms.unwrap();
+    assert!(firms.hired > 0, "{firms:?}");
+    let mut restored: World = serde_json::from_str(&serde_json::to_string(&original).unwrap()).unwrap();
+    live(&mut original, 60);
+    live(&mut restored, 60);
+    assert_eq!(original.fingerprint(), restored.fingerprint());
+    assert_eq!(original.stats(), restored.stats());
+}
+
 /// Тот же файл проверяет `web/src/simulation.test.ts`: консоль и браузер обязаны совпасть.
 /// Меняется вместе с правилами: `UPDATE_GOLDEN=1 cargo test`.
 #[test]
@@ -127,6 +145,19 @@ const WITH_CARE: [Good; 9] = [
     Good::Lessons,
 ];
 
+/// Мир этапа 2г, шесть лет. Файл снят с ядра этапа 2г и больше не обновляется.
+#[test]
+fn stage_two_g_world_is_unchanged() {
+    assert_eq!(history_hash(stage_two_g(), &WITH_CARE, 72), include_str!("stage-2g.txt").trim());
+}
+
+/// Настройки этапа 2г.
+fn stage_two_g() -> WorldConfig {
+    let mut config = default_world().config().clone();
+    config.switches.firms = false;
+    config
+}
+
 /// Мир с сёлами и первыми торговцами, которые продают по местной цене и никому в чужом селе не известны, шесть лет.
 /// Файл снят с ядра до правил `trader_discount` и `trader_fame` и больше не обновляется.
 #[test]
@@ -136,7 +167,7 @@ fn world_of_first_traders_is_unchanged() {
 
 /// Сёла без правил цены и заметности торговца.
 fn first_traders() -> WorldConfig {
-    let mut config = default_world().config().clone();
+    let mut config = stage_two_g();
     (config.switches.trader_discount, config.switches.trader_fame) = (false, false);
     config
 }
@@ -149,7 +180,7 @@ fn stage_two_d_two_world_is_unchanged() {
 
 /// Настройки этапа 2д.2.
 fn stage_two_d_two() -> WorldConfig {
-    let mut config = default_world().config().clone();
+    let mut config = stage_two_g();
     config.furniture.plenty_power = 1.0;
     let switches = &mut config.switches;
     (switches.distance, switches.land, switches.traders) = (false, false, false);

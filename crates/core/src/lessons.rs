@@ -24,12 +24,17 @@ impl World {
     /// в деньгах он не считает.
     fn lesson_income(&self, bot: usize) -> f64 {
         let profession = self.bots.profession[bot];
-        if !profession.uses_tools() || !self.sells_out(bot) {
+        if !profession.uses_tools() || self.is_jobless(bot) {
+            return 0.0;
+        }
+        // Работнику платят за силу, а распродан ли товар – забота фирмы.
+        let is_hired = self.employer(bot).is_some();
+        if !is_hired && !self.sells_out(bot) {
             return 0.0;
         }
         let gained = (1.0 - self.bots.skill[profession as usize][bot]) * self.lesson_step();
         let extra = (self.config.skill.top_skill - 1.0) * gained / self.skill_factor(profession, bot);
-        self.daily_revenue(bot, extra)
+        if is_hired { self.bots.income[bot].max(0.0) * extra } else { self.daily_revenue(bot, extra) }
     }
 
     /// Вечер после урока: опыта в своём деле больше, а интерес на время удовлетворён.

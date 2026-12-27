@@ -192,6 +192,19 @@ pub struct Goods {
     stores: [Store; Good::COUNT],
     /// Инструменты, вложенные в машины, в том числе в недостроенную. Это тоже запас: они сходятся при сверке.
     installed: Vec<Qty>,
+    /// Свои инструменты работника, отложенные на время работы в фирме: в `own` и `installed` тогда лежат инструменты
+    /// и машины его рабочего места, а они принадлежат фирме.
+    stashed: Vec<Qty>,
+    /// Свободные рабочие места на складе фирмы каждого владельца.
+    depot: Vec<Vec<Place>>,
+}
+
+/// Рабочее место, на котором сейчас никто не работает.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub tools: Qty,
+    /// Инструменты в машинах, в том числе в недостроенной.
+    pub installed: Qty,
 }
 
 impl Goods {
@@ -204,7 +217,12 @@ impl Goods {
             shop_quality: vec![1.0; population],
             flows: Flows { opening: qty * population as Qty, ..Flows::default() },
         });
-        Self { stores, installed: vec![0; population] }
+        Self {
+            stores,
+            installed: vec![0; population],
+            stashed: vec![0; population],
+            depot: vec![Vec::new(); population],
+        }
     }
 
     pub fn own(&self, good: Good, bot: usize) -> Qty {
@@ -338,6 +356,62 @@ impl Goods {
         Ok(())
     }
 
+    pub fn stashed(&self, bot: usize) -> Qty {
+        self.stashed[bot]
+    }
+
+    pub fn depot(&self, owner: usize) -> &[Place] {
+        &self.depot[owner]
+    }
+
+    /// Лучшее из свободных мест: его займёт следующий работник.
+    pub(crate) fn best_place(&self, owner: usize) -> Option<Place> {
+        self.depot[owner].iter().copied().max_by_key(|place| (place.installed, place.tools))
+    }
+
+    /// Бот нанялся: свои инструменты откладывает и занимает лучшее из свободных мест фирмы, а если их нет –
+    /// пустое. Машин у него уже нет: он их разобрал.
+    pub(crate) fn take_place(&mut self, worker: usize, owner: usize) {
+        let own = &mut self.stores[Good::Tools as usize].own[worker];
+        self.stashed[worker] += std::mem::take(own);
+        let depot = &mut self.depot[owner];
+        let best = (0..depot.len()).max_by_key(|&place| (depot[place].installed, depot[place].tools));
+        let place = best.map(|place| depot.remove(place)).unwrap_or_default();
+        *own += place.tools;
+        self.installed[worker] += place.installed;
+    }
+
+    /// Работник ушёл: место возвращается на склад фирмы, а его инструменты – к нему.
+    pub(crate) fn return_place(&mut self, worker: usize, owner: usize) {
+        let own = &mut self.stores[Good::Tools as usize].own[worker];
+        let place = Place {
+            tools: std::mem::replace(own, std::mem::take(&mut self.stashed[worker])),
+            installed: std::mem::take(&mut self.installed[worker]),
+        };
+        if place != Place::default() {
+            self.depot[owner].push(place);
+        }
+    }
+
+    /// Фирма закрылась: последнее место со склада идёт на продажу. Из машин остаётся `returned`, остальное – лом.
+    pub(crate) fn sell_place(&mut self, owner: usize, returned: Qty) -> Result<Qty, GoodsError> {
+        let place = self.depot[owner].pop().unwrap_or_default();
+        check_qty(Good::Tools, returned)?;
+        check_qty(Good::Tools, place.installed - returned)?;
+        let store = &mut self.stores[Good::Tools as usize];
+        store.shop[owner] += place.tools + returned;
+        store.flows.worn += place.installed - returned;
+        Ok(place.tools + returned)
+    }
+
+    /// Владелец отдаёт купленные инструменты на место работника.
+    pub(crate) fn equip(&mut self, owner: usize, worker: usize, qty: Qty) -> Result<(), GoodsError> {
+        let own = &mut self.stores[Good::Tools as usize].own;
+        withdraw(own, Good::Tools, owner, qty)?;
+        own[worker] += qty;
+        Ok(())
+    }
+
     /// Непроданное пропадает.
     pub fn lose(&mut self, good: Good, bot: usize, qty: Qty) -> Result<(), GoodsError> {
         let store = &mut self.stores[good as usize];
@@ -358,8 +432,11 @@ impl Goods {
     pub fn verify(&self) -> Result<(), GoodsError> {
         for good in Good::ALL {
             let store = &self.stores[good as usize];
-            let installed = if good == Good::Tools { self.installed.as_slice() } else { &[] };
-            let stored = store.own.iter().chain(&store.shop).chain(installed).sum();
+            let mut stored = store.own.iter().chain(&store.shop).sum::<Qty>();
+            if good == Good::Tools {
+                stored += self.installed.iter().chain(&self.stashed).sum::<Qty>();
+                stored += self.depot.iter().flatten().map(|place| place.tools + place.installed).sum::<Qty>();
+            }
             let expected = store.flows.closing();
             if stored != expected {
                 return Err(GoodsError::Imbalance { good, stored, expected, flows: store.flows.clone() });

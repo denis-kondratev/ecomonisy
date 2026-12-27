@@ -2,6 +2,8 @@ import { create } from "./dom";
 import { type Bot, GOODS, PROFESSIONS, TRAITS, type Trait } from "./economy";
 import { oneDigit, percent, price, twoDigits, whole } from "./format";
 
+const RISK = ["очень осторожный", "осторожный", "средняя", "рисковый", "очень рисковый"];
+
 /** Где бот сейчас. Сёла на экране считаем с единицы. */
 function describePlace({ homeVillage, village, cart }: Bot): string {
   if (cart && cart.heading !== null) {
@@ -15,16 +17,35 @@ function describeCargo({ cart }: Bot): string {
   return `${GOODS[cart.cargo]?.name.toLowerCase()}, ${oneDigit(cart.units)} шт.`;
 }
 
+/** Работа по найму, своя фирма или поиск работы. */
+function describeJob({ employer, wage, jobless, firm }: Bot): [string, string][] {
+  if (jobless) return [["Работа", "ищет, своего дела нет"]];
+  if (employer !== null) {
+    return [
+      ["Работает у бота №", String(employer + 1)],
+      ["Зарплата, монет в день", price(wage)],
+    ];
+  }
+  if (!firm) return [];
+  return [
+    ["Работников", `${whole(firm.workers)}${firm.hasVacancy ? ", ищет ещё" : ""}`],
+    ["Ставка за силу 1, монет в день", price(firm.wage)],
+    ["Платит всем, монет в день", price(firm.payroll)],
+    ["Работники приносят, монет в день", price(firm.contribution)],
+    ["На счёте фирмы, монет", price(firm.money)],
+  ];
+}
+
 /** Что написать в карточке: название и значение. */
 export function describeBot(bot: Bot): [string, string][] {
   const worker = PROFESSIONS[bot.profession]?.name ?? "–";
   // Слабая черта – первая группа, сильная – последняя.
-  const trait = (name: Trait) => {
-    const { groups } = TRAITS[name];
-    return groups[Math.min(Math.floor(bot.traits[name] * groups.length), groups.length - 1)] ?? "–";
-  };
+  const word = (value: number, groups: readonly string[]) =>
+    groups[Math.min(Math.floor(value * groups.length), groups.length - 1)] ?? "–";
+  const trait = (name: Trait) => word(bot.traits[name], TRAITS[name].groups);
   return [
-    [bot.training ? "Учится делу" : "Дело", worker],
+    [bot.training ? "Учится делу" : bot.jobless ? "Прежнее дело" : "Дело", worker],
+    ...describeJob(bot),
     ["Село", whole(bot.homeVillage + 1)],
     ...(bot.cart || bot.village !== bot.homeVillage
       ? ([
@@ -57,6 +78,7 @@ export function describeBot(bot: Bot): [string, string][] {
     ...(Object.keys(TRAITS) as Trait[])
       .filter((name) => name !== "ceiling")
       .map((name): [string, string] => [TRAITS[name].name, trait(name).toLowerCase()]),
+    ["Склонность к риску", word(bot.risk, RISK)],
   ];
 }
 

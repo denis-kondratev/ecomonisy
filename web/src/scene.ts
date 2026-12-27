@@ -20,6 +20,7 @@ const SPACING = 1.6;
 const FULL_ASPECT = 1.3;
 const FULL_FOV = 52;
 const LOW_HEIGHT = 0.35;
+const TALL_HEIGHT = 2.6;
 /** Сдвиг больше – это вращение мира, а не нажатие. */
 const CLICK_SLOP = 5;
 
@@ -28,6 +29,8 @@ export interface Kind {
   color: string;
   /** Низкий кубик видно и без различения цветов. */
   low?: boolean;
+  /** Высокий столбик виден среди обычных. */
+  tall?: boolean;
 }
 
 /** Показывает ботов кубиками. Только читает снимки ядра и ничего не решает. */
@@ -93,8 +96,9 @@ export class WorldScene {
   update(bots: Uint8Array, kinds: readonly Kind[]): void {
     const matrix = new Matrix4();
     const colors = kinds.map(({ color }) => new Color(color));
+    const heights = kinds.map(({ low, tall }) => (tall ? TALL_HEIGHT : low ? LOW_HEIGHT : 1));
     bots.forEach((kind, i) => {
-      const height = kinds[kind]?.low ? LOW_HEIGHT : 1;
+      const height = heights[kind] ?? 1;
       const x = ((i % this.side) - (this.side - 1) / 2) * SPACING;
       const z = (Math.floor(i / this.side) - (this.side - 1) / 2) * SPACING;
       this.bots.setMatrixAt(i, matrix.makeScale(1, height, 1).setPosition(x, height / 2, z));

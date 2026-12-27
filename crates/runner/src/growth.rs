@@ -27,7 +27,9 @@ impl SkillDiary {
                 .bot_professions()
                 .iter()
                 .enumerate()
-                .filter(|&(bot, &profession)| profession == good && !world.is_training(bot))
+                .filter(|&(bot, &profession)| {
+                    profession == good && !world.is_training(bot) && !world.is_jobless(bot)
+                })
                 .map(|(bot, _)| world.bot(bot))
                 .map(|view| (view.skill, view.income))
                 .collect::<Vec<_>>();

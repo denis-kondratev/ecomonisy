@@ -47,6 +47,24 @@ const VILLAGE_COLORS = [
   ["#dd7f6a", "#5f9b5a", "#9b8cf0", "#a8763a"],
 ].flat();
 
+/** Цвета фирм. Фирм бывает и больше, тогда цвета повторяются. */
+const FIRM_COLORS = [
+  "#338ced",
+  "#e76624",
+  "#00a888",
+  "#d65fb0",
+  "#d9a514",
+  "#9887ef",
+  "#86b83c",
+  "#9fe6f5",
+];
+/** Боты, которые ни на кого не работают и никого не нанимают. */
+const FIRMLESS_KINDS = [
+  { name: "Работает на себя", color: "#4a525e", low: true },
+  { name: "Учится", color: "#2c323b", low: true },
+  { name: "Ищет работу", color: "#ff5a4d" },
+];
+
 /** Верхние границы цены в селе к средней по всем сёлам. */
 const PRICE_KINDS = [
   { to: 0.8, name: "Дешевле на 20% и больше", color: "#2f7fd1" },
@@ -152,6 +170,25 @@ export const VIEWS = {
       "лучше растёт еда, где-то удобнее шить. До соседнего села – шестая часть рабочего дня.",
     kinds: VILLAGE_COLORS.map((color, i) => ({ name: `Село ${i + 1}`, color })),
     read: (simulation) => simulation.botVillages(),
+  },
+  firms: {
+    about:
+      "Один кубик – один бот. Высокий столбик – владелец фирмы, обычные кубики того же цвета – его работники. " +
+      "Цветов восемь, поэтому у разных фирм они иногда совпадают. Работник может жить и в другом селе.",
+    kinds: [
+      ...FIRMLESS_KINDS,
+      ...FIRM_COLORS.map((color) => ({ name: "Владелец фирмы", color, tall: true })),
+      ...FIRM_COLORS.map((color) => ({ name: "Работник, цвет как у владельца", color })),
+    ],
+    read: (simulation) => {
+      const training = simulation.botTraining();
+      return Uint8Array.from(simulation.botFirms(), (owner, bot) => {
+        if (owner === -2) return 2;
+        if (owner < 0) return training[bot] ? 1 : 0;
+        const color = FIRMLESS_KINDS.length + (owner % FIRM_COLORS.length);
+        return owner === bot ? color : color + FIRM_COLORS.length;
+      });
+    },
   },
 } satisfies Record<string, View>;
 

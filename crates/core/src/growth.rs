@@ -15,7 +15,7 @@ impl World {
         for bot in 0..self.bots.len() {
             for good in Good::ALL {
                 let own = &mut self.bots.skill[good as usize][bot];
-                if good == self.bots.profession[bot] {
+                if good == self.bots.profession[bot] && !self.bots.jobless[bot] {
                     *own += (1.0 - *own) * self.bots.labor[bot] / skill.learning_days;
                 } else {
                     *own *= kept;
@@ -53,13 +53,17 @@ impl World {
 /// Машины.
 impl World {
     /// Сколько инструментов уходит на машину номер `number`, считая с нуля. Каждая вдвое дороже прошлой.
-    fn machine_cost(&self, number: u32) -> Qty {
+    pub(crate) fn machine_cost(&self, number: u32) -> Qty {
         to_qty(self.config.machines.first_tools) << number
     }
 
     /// Сколько машин собрано и сколько инструментов отложено на следующую.
     fn assembled(&self, bot: usize) -> (u32, Qty) {
-        let (mut count, mut left) = (0, self.goods.installed(bot));
+        self.assembled_from(self.goods.installed(bot))
+    }
+
+    pub(crate) fn assembled_from(&self, installed: Qty) -> (u32, Qty) {
+        let (mut count, mut left) = (0, installed);
         if left == 0 {
             return (0, 0);
         }
@@ -75,7 +79,7 @@ impl World {
     }
 
     /// Инструменты на починку машины за полный рабочий день.
-    fn repair(&self, number: u32) -> f64 {
+    pub(crate) fn repair(&self, number: u32) -> f64 {
         if !self.config.switches.tool_wear {
             return 0.0;
         }
@@ -115,8 +119,10 @@ impl World {
             return;
         }
         for bot in 0..self.bots.len() {
-            if self.is_decision_day(bot) {
-                self.bots.machine_goal[bot] = self.needs_machine(bot);
+            // О машинах работников думает владелец.
+            if !self.is_jobless(bot) && self.is_decision_day(self.master_of(bot)) {
+                let is_promised = self.machines(bot) < self.bots.promised_machines[bot];
+                self.bots.machine_goal[bot] = is_promised || self.needs_machine(bot);
             }
         }
     }
@@ -143,6 +149,13 @@ impl World {
         self.daily_revenue(bot, self.config.machines.gain - 1.0) - self.repair(count) * tool_price
     }
 
+    /// За сколько дней окупится задуманная машина.
+    pub(crate) fn machine_payback(&self, bot: usize, tool_price: f64) -> f64 {
+        let (count, kit) = self.assembled(bot);
+        let gain = self.machine_gain(bot, count, tool_price);
+        if gain > 0.0 { to_units(self.machine_cost(count) - kit) * tool_price / gain } else { f64::INFINITY }
+    }
+
     /// Окупится ли задуманная машина, если инструменты для неё стоят столько.
     pub(crate) fn would_machine_pay(&self, bot: usize, tool_price: f64) -> bool {
         let (count, kit) = self.assembled(bot);
@@ -155,7 +168,7 @@ impl World {
         if self.bots.profession[bot] == Good::Trade {
             self.bots.cart[bot].was_full
         } else {
-            self.sells_well(bot)
+            self.sells_well(self.master_of(bot))
         }
     }
 
@@ -166,7 +179,9 @@ impl World {
         if profession == Good::Trade {
             self.bots.income[bot].max(0.0) * growth
         } else {
-            self.bots.sales[bot] * growth * self.price(profession, bot)
+            // Машина или опыт работника увеличат только его часть общего выпуска.
+            let owner = self.master_of(bot);
+            self.bots.sales[owner] * growth * self.price(profession, owner) * self.share_of_output(bot)
         }
     }
 
@@ -181,12 +196,15 @@ impl World {
 
     /// Уходя из профессии, бот разбирает машины. Отложенное на недостроенную возвращается целиком.
     pub(crate) fn dismantle_machines(&mut self, bot: usize) -> Result<(), SimError> {
-        let (_, kit) = self.assembled(bot);
-        let built = self.goods.installed(bot) - kit;
-        let salvaged = (built as f64 * self.config.machines.salvage) as Qty;
-        self.goods.dismantle(bot, kit + salvaged)?;
+        self.goods.dismantle(bot, self.salvaged(self.goods.installed(bot)))?;
         self.bots.machine_goal[bot] = false;
         Ok(())
+    }
+
+    /// Сколько инструментов останется, если разобрать такие машины.
+    pub(crate) fn salvaged(&self, installed: Qty) -> Qty {
+        let (_, kit) = self.assembled_from(installed);
+        kit + ((installed - kit) as f64 * self.config.machines.salvage) as Qty
     }
 }
 
@@ -211,7 +229,7 @@ impl World {
             return;
         }
         for bot in 0..self.bots.len() {
-            if self.is_training(bot) {
+            if self.is_training(bot) || !self.works_for_self(bot) {
                 continue;
             }
             let profession = self.bots.profession[bot];
@@ -239,7 +257,7 @@ impl World {
 
     /// Мест в самом большом зале.
     pub(crate) fn largest_hall(&self) -> f64 {
-        self.workers_of(Good::Shows).into_iter().map(|bot| self.hall(bot)).fold(0.0, f64::max)
+        self.masters_of(Good::Shows).into_iter().map(|bot| self.hall(bot)).fold(0.0, f64::max)
     }
 }
 

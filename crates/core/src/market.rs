@@ -247,7 +247,7 @@ impl World {
         };
         let villages = morning.iter().map(|goods| goods.each_ref().map(village_row)).collect();
         let concerts = if self.config.switches.concerts {
-            let artists = self.workers_of(Good::Shows).into_iter();
+            let artists = self.masters_of(Good::Shows).into_iter();
             let rare = artists.filter(|&artist| self.bots.show_every[artist] > 1);
             rare.map(|artist| (artist, self.days_to_show(artist))).collect()
         } else {
@@ -532,7 +532,7 @@ impl World {
             }
             // Округляем вверх, чтобы малая покупка не стала бесплатной.
             let cost = ((price * to_units(qty)).ceil() as Money).min(left);
-            self.ledger.transfer(self.bots.accounts[buyer], self.bots.accounts[seller], cost)?;
+            self.receive(self.purse(buyer, good), seller, good, qty, cost)?;
             self.discard_old_phone(good, buyer)?;
             self.discard_old_things(good, buyer, qty)?;
             self.goods.hand_over(good, seller, buyer, qty)?;
@@ -574,7 +574,7 @@ impl World {
         let price = offer.full_price(good, 1.0);
         match appetite {
             Some(appetite) => self.worth_taking_with(good, appetite, offer.quality, price) > 0,
-            None if good == Good::Tools => self.is_tool_worth(buyer, price),
+            None if good == Good::Tools => self.is_tool_worth_to_team(buyer, price),
             None => true,
         }
     }

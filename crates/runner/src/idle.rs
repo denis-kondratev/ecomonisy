@@ -46,7 +46,7 @@ impl IdleDiary {
         }
         if day.is_multiple_of(DAYS_PER_MONTH) {
             let stops = world.spending_stops();
-            for (bot, money) in world.bot_money().into_iter().enumerate() {
+            for (bot, money) in world.bot_wealth().into_iter().enumerate() {
                 let group = &mut self.year[world.wealth_fifth(bot)];
                 group.money += money as f64;
                 group.budget += world.personal_budget(bot) as f64;
