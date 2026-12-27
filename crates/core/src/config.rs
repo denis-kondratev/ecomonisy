@@ -119,6 +119,8 @@ pub struct Switches {
     pub wage_caution: bool,
     /// Считая, окупится ли работник, фирма учитывает и машины, которые стоит поставить на его место.
     pub place_machines: bool,
+    /// Работника ищут, только если товар разбирают не один месяц, а в среднем за `firms.steady_days`.
+    pub steady_hiring: bool,
 }
 
 /// Стартовые деньги бота: колоколообразное распределение, не ниже нуля.
@@ -681,6 +683,8 @@ pub struct Firms {
     pub open_chance: f64,
     /// За сколько дней зарплату фирма держит на счёте.
     pub start_wages: f64,
+    /// За сколько дней владелец судит о продажах, прежде чем искать работника.
+    pub steady_days: u32,
     pub pay_days: u32,
     /// Сколько вакансий видит бот.
     pub vacancies_seen: u32,
@@ -936,6 +940,7 @@ impl WorldConfig {
         check("firms.manage_days", firms.manage_days, TINY, 1.0)?;
         check("firms.open_chance", firms.open_chance, 0.0, 1.0)?;
         check("firms.start_wages", firms.start_wages, 0.0, MAX_DAYS)?;
+        check("firms.steady_days", firms.steady_days, 1, MAX_DAYS as u32)?;
         check("firms.pay_days", firms.pay_days, 1, MAX_DAYS as u32)?;
         check("firms.vacancies_seen", firms.vacancies_seen, 1, 100)?;
         check("firms.wage_raise", firms.wage_raise, 0.0, 1.0)?;

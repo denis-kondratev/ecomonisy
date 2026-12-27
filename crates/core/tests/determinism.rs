@@ -153,7 +153,9 @@ fn stage_three_a_world_is_unchanged() {
 
 /// Настройки этапа 3а.
 fn stage_three_a() -> WorldConfig {
-    default_world().config().clone()
+    let mut config = default_world().config().clone();
+    config.switches.steady_hiring = false;
+    config
 }
 
 /// Мир этапа 2г, шесть лет. Файл снят с ядра этапа 2г и больше не обновляется.
@@ -164,7 +166,7 @@ fn stage_two_g_world_is_unchanged() {
 
 /// Настройки этапа 2г.
 fn stage_two_g() -> WorldConfig {
-    let mut config = default_world().config().clone();
+    let mut config = stage_three_a();
     config.switches.firms = false;
     config
 }

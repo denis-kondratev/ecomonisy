@@ -395,6 +395,15 @@ impl World {
         if capacity > 0.0 { (sales / capacity).min(1.0) } else { 1.0 }
     }
 
+    /// Та же доля для решения о найме: меньшая из нынешней и той, что вышла бы при продажах за `steady_days`.
+    pub(crate) fn steady_share(&self, owner: usize) -> f64 {
+        let output = self.business_output(owner);
+        if !self.config.switches.steady_hiring || output <= 0.0 {
+            return self.sold_share(owner);
+        }
+        self.sold_share(owner).min(self.bots.steady_sales[owner] / output)
+    }
+
     /// Сколько работник приносит за день: проданное из сделанного по нынешней цене минус износ места.
     pub(crate) fn contribution(&self, worker: usize) -> f64 {
         let owner = self.master_of(worker);
@@ -405,10 +414,11 @@ impl World {
 
     /// Новое место для обычного новичка. Инструментов – сколько окупится, как и для себя. Машин – сколько нужно,
     /// чтобы работник окупился, но только те, что окупятся сами. Свободное место на складе берут как есть.
-    pub(crate) fn new_place(&self, owner: usize, wage: f64) -> NewPlace {
+    /// `share` – какую долю сделанного удастся продать.
+    pub(crate) fn new_place(&self, owner: usize, wage: f64, share: f64) -> NewPlace {
         let (good, production, machines) =
             (self.bots.profession[owner], &self.config.production, &self.config.machines);
-        let (price, share) = (self.local_price(Good::Tools, owner), self.sold_share(owner));
+        let price = self.local_price(Good::Tools, owner);
         let output = self.config.goods.get(good).output * self.config.talent.mean;
         let bare = output * self.land_factor(good, owner) / self.bots.quality[owner]
             * self.making_price(owner)

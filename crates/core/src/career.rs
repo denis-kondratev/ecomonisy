@@ -129,7 +129,7 @@ impl World {
         bots.phone_known[bot] |= profession == Good::Phones;
         bots.work_days[bot] = 0;
         bots.income[bot] = 0.0;
-        (bots.sales[bot], bots.capacity[bot]) = (0.0, 0.0);
+        (bots.sales[bot], bots.steady_sales[bot], bots.capacity[bot]) = (0.0, 0.0, 0.0);
         // В новом деле бота ещё никто не знает.
         bots.reach[bot] = self.config.reach.start;
         bots.price_search[bot] = PriceSearch::default();

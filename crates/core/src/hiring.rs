@@ -117,6 +117,18 @@ impl World {
         self.settle_estates()
     }
 
+    /// Разбирают ли товар так, что своих рук не хватает. Один удачный месяц ещё ничего не значит, поэтому долгие
+    /// продажи сравнивают с нынешним выпуском всего дела: после найма ждут, пока они дорастут до новой команды.
+    /// Больных считают здоровыми, иначе хватало бы и проболеть день решения.
+    fn needs_hands(&self, owner: usize) -> bool {
+        let is_steady = || {
+            let usual = self.config.pricing.search.usual_sales * self.business_output(owner);
+            self.bots.work_days[owner] >= self.config.firms.steady_days
+                && self.bots.steady_sales[owner] >= usual
+        };
+        self.sells_well(owner) && (!self.config.switches.steady_hiring || is_steady())
+    }
+
     /// Мастер думает о первом работнике.
     fn consider_firm(&mut self, bot: usize) -> Result<(), SimError> {
         let good = self.bots.profession[bot];
@@ -125,13 +137,13 @@ impl World {
         if !may_hire
             || self.day < self.bots.no_firm_until[bot]
             || self.bots.estate[bot].is_some()
-            || !self.sells_well(bot)
+            || !self.needs_hands(bot)
             || self.rng(bot, Purpose::FirmOpening).uniform() >= chance
         {
             return Ok(());
         }
         let wage = self.usual_wage(self.home_village(bot));
-        let place = self.new_place(bot, wage);
+        let place = self.new_place(bot, wage, self.steady_share(bot));
         let stake = place.cost + self.newcomer_reserve(wage);
         if !place.pays_off || stake > self.largest_stake(bot) {
             return Ok(());
@@ -260,7 +272,7 @@ impl World {
             return sums.0 / sums.1;
         }
         let wage = self.bots.firm[owner].as_ref().map_or(0.0, |firm| firm.wage);
-        self.new_place(owner, wage).contribution / self.config.talent.mean
+        self.new_place(owner, wage, self.sold_share(owner)).contribution / self.config.talent.mean
     }
 
     /// Сокращение: работники давно не окупаются или товар залежался. По одному в месяц, начиная с самого невыгодного.
@@ -308,8 +320,8 @@ impl World {
         let wage = self.firm(owner).wage;
         let team = self.staff(owner).len() + 1;
         let has_time = self.config.firms.manage_days * team as f64 <= 1.0 + 1e-9;
-        let place = self.new_place(owner, wage);
-        let is_needed = has_time && self.sells_well(owner) && place.pays_off;
+        let place = self.new_place(owner, wage, self.steady_share(owner));
+        let is_needed = has_time && self.needs_hands(owner) && place.pays_off;
         let opened = self.firm(owner).vacancy.take();
         let is_affordable = self.free_money(owner) >= place.cost + self.newcomer_reserve(wage);
         let day = self.day;
@@ -329,7 +341,7 @@ impl World {
         let (wage, is_growing, has_vacancy) = (firm.wage, firm.is_growing, firm.vacancy.is_some());
         // Запас на зарплату тому, кого уже ищут, вычтен из свободных денег.
         let newcomer = if is_growing && !has_vacancy { self.newcomer_reserve(wage) } else { 0.0 };
-        let place = if is_growing { self.new_place(owner, wage).cost } else { 0.0 };
+        let place = if is_growing { self.new_place(owner, wage, self.steady_share(owner)).cost } else { 0.0 };
         let machines: Qty = self.team(owner).map(|bot| self.missing_for_place(bot)).sum();
         let machines = to_units(machines) * self.local_price(Good::Tools, owner);
         let place = place + newcomer;
@@ -346,6 +358,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::WorldConfig;
     use crate::config::{default_config, village_config};
+    use crate::goods::to_qty;
 
     pub const OWNER: usize = 0;
     pub const FIRST: usize = 1;
@@ -371,6 +384,7 @@ pub(crate) mod tests {
             world.bots.price[good as usize][bot] = 3000.0;
             world.bots.capacity[bot] = world.full_output(bot);
             world.bots.sales[bot] = world.bots.capacity[bot];
+            world.bots.steady_sales[bot] = world.bots.capacity[bot];
         }
         world
     }
@@ -451,14 +465,14 @@ pub(crate) mod tests {
     #[test]
     fn new_place_gets_as_many_machines_as_the_worker_needs() {
         let mut world = workshop(10);
-        let bare = world.new_place(OWNER, 1.0);
+        let bare = world.new_place(OWNER, 1.0, 1.0);
         assert!(bare.pays_off && bare.machines == 0 && bare.cost > 0.0);
         let wage = bare.contribution / 1.2;
-        let equipped = world.new_place(OWNER, wage);
+        let equipped = world.new_place(OWNER, wage, 1.0);
         assert!(equipped.pays_off && equipped.machines == 1, "{equipped:?}");
         assert!(equipped.cost >= bare.cost + 10.0 * world.local_price(Good::Tools, OWNER));
         world.config.switches.place_machines = false;
-        assert!(!world.new_place(OWNER, wage).pays_off);
+        assert!(!world.new_place(OWNER, wage, 1.0).pays_off);
     }
 
     #[test]
@@ -614,12 +628,89 @@ pub(crate) mod tests {
         check(&world);
     }
 
+    /// Каждый день у портного покупают такую долю того, что он успевает сделать один.
+    fn sell(world: &mut World, days: u32, share: f64) {
+        let sold = to_qty(world.full_output(OWNER) * share);
+        for _ in 0..days {
+            world.bots.taken_today[OWNER] = sold;
+            world.update_incomes();
+        }
+    }
+
+    /// Портной, который только начал своё дело.
+    fn beginner(steady_hiring: bool) -> World {
+        let mut world = workshop(10);
+        world.config.switches.steady_hiring = steady_hiring;
+        world.start_anew(OWNER, Good::Clothes);
+        world
+    }
+
+    #[test]
+    fn nobody_is_hired_on_a_short_rise_of_sales() {
+        for (steady, share, expected) in [(true, 0.3, false), (false, 0.3, true), (true, 0.9, true)] {
+            let mut world = beginner(steady);
+            sell(&mut world, 200, share);
+            sell(&mut world, 30, 1.2);
+            assert!(world.sells_well(OWNER));
+            assert_eq!(world.needs_hands(OWNER), expected, "steady_hiring = {steady}, раньше брали {share}");
+        }
+        let mut world = beginner(true);
+        sell(&mut world, 89, 1.0);
+        assert!(!world.needs_hands(OWNER), "делу нет трёх месяцев");
+        sell(&mut world, 1, 1.0);
+        assert!(world.needs_hands(OWNER));
+        world.start_anew(OWNER, Good::Food);
+        assert_eq!(world.bots.steady_sales[OWNER], 0.0, "в новом деле счёт начинается заново");
+    }
+
+    /// После найма дело может сделать больше, и следующего ждут, пока столько же не станут покупать.
+    #[test]
+    fn next_worker_waits_until_sales_reach_the_new_team() {
+        let mut world = beginner(true);
+        sell(&mut world, 120, 1.0);
+        open(&mut world, 1.0, 100_000_000);
+        world.hire(FIRST, OWNER).unwrap();
+        // Пока место не оборудовано, новичок почти ничего не делает.
+        let tools = world.goods.own(Good::Tools, OWNER);
+        world.goods.forage(Good::Tools, OWNER, tools).unwrap();
+        world.goods.equip(OWNER, FIRST, tools).unwrap();
+        assert!(!world.needs_hands(OWNER), "выпуск вырос сразу, а продажи – нет");
+        let months = |world: &mut World, share: f64| {
+            (1..=12).find(|_| {
+                sell(world, DAYS_PER_MONTH, share);
+                world.needs_hands(OWNER)
+            })
+        };
+        assert_eq!(months(&mut world, 1.0), None, "покупателей не прибавилось");
+        let team = world.business_output(OWNER) / world.full_output(OWNER);
+        let waited = months(&mut world, team).expect("продажи доросли");
+        assert!((2..=4).contains(&waited), "{waited}");
+    }
+
+    /// Окупаемость места считают по меньшей доле проданного, а ставку и увольнение – по-прежнему.
+    #[test]
+    fn place_is_judged_by_the_smaller_share_of_sales() {
+        let mut world = workshop(10);
+        let output = world.business_output(OWNER);
+        (world.bots.sales[OWNER], world.bots.capacity[OWNER]) = (0.9 * output, output);
+        world.bots.steady_sales[OWNER] = 0.6 * output;
+        assert!((world.steady_share(OWNER) - 0.6).abs() < 1e-9);
+        assert!((world.sold_share(OWNER) - 0.9).abs() < 1e-9);
+        world.bots.steady_sales[OWNER] = output;
+        assert!((world.steady_share(OWNER) - 0.9).abs() < 1e-9);
+        world.bots.steady_sales[OWNER] = 0.6 * output;
+        world.config.switches.steady_hiring = false;
+        assert!((world.steady_share(OWNER) - 0.9).abs() < 1e-9);
+    }
+
     /// Больше двадцати человек не удержать: на них ушёл бы весь день.
     #[test]
     fn owner_has_time_for_twenty_workers() {
         let mut world = workshop(30);
         open(&mut world, 1.0, 100_000_000);
         for bot in 1..=20 {
+            // Продажи каждый раз успевают дорасти до новой команды.
+            world.bots.steady_sales[OWNER] = world.business_output(OWNER);
             world.firm(OWNER).vacancy = None;
             world.review_vacancy(OWNER);
             assert!(world.firm(OWNER).vacancy.is_some(), "нужен работник номер {bot}");
