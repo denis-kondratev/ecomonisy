@@ -1,6 +1,8 @@
 //! Фирмы, работники и безработные по годам: на них смотрят критерии 28, 29 и 31.
 
-use economy_core::{ClosureReason, DAYS_PER_YEAR, Good, WEALTH_GROUPS, World};
+use economy_core::{
+    ClosureReason, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, HiringBarrier, Meetings, WEALTH_GROUPS, World,
+};
 
 /// Размеры фирм по числу работников: нижняя граница и имя.
 const SIZES: [(u32, &str); 5] = [(1, "1"), (2, "2_4"), (5, "5_9"), (10, "10_14"), (15, "15_20")];
@@ -31,6 +33,10 @@ struct Totals {
     wages: f64,
     revenue: f64,
     contribution: f64,
+    /// Что мешало нанять первого работника, по товарам и `HiringBarrier::ALL`: сумма по месяцам.
+    barriers: [[f64; HiringBarrier::ALL.len()]; Good::COUNT],
+    /// Встречи покупателей с продавцами по товарам.
+    meetings: [Meetings; Good::COUNT],
     closed: [f64; ClosureReason::ALL.len()],
     closed_days: f64,
     closed_workers: f64,
@@ -102,6 +108,19 @@ impl FirmDiary {
                 totals.sold_by_firms[good] += units;
                 totals.revenue += purchase.cost as f64;
             }
+        }
+        if world.day().is_multiple_of(DAYS_PER_MONTH) && world.config().switches.firms {
+            for bot in 0..count {
+                if let Some(barrier) = world.hiring_barrier(bot) {
+                    totals.barriers[world.bot_professions()[bot] as usize][barrier as usize] += 1.0;
+                }
+            }
+        }
+        for (sum, today) in totals.meetings.iter_mut().zip(world.meetings()) {
+            sum.all += today.all;
+            sum.unavoidable += today.unavoidable;
+            sum.firms += today.firms;
+            sum.unavoidable_firms += today.unavoidable_firms;
         }
         for closure in world.closures() {
             totals.closed[closure.reason as usize] += 1.0;
@@ -184,11 +203,31 @@ impl FirmDiary {
         for good in Good::ALL {
             let (key, sold) = (good.key(), &totals.sold[good as usize]);
             let all: f64 = sold.iter().sum();
+            let barriers = totals.barriers[good as usize];
+            if barriers.iter().any(|&masters| masters > 0.0) {
+                for barrier in HiringBarrier::ALL {
+                    let masters = barriers[barrier as usize] / 12.0;
+                    add(format!("barrier_{}_{key}", barrier.key()), masters);
+                }
+            }
+            // Встречи, где покупатель обошёл всех: там прилавки фирмы ничего не дают.
+            let meetings = totals.meetings[good as usize];
+            if meetings.all > 0 {
+                add(format!("unavoidable_{key}"), meetings.unavoidable as f64 / meetings.all as f64);
+                add(format!("met_firms_{key}"), meetings.firms as f64 / meetings.all as f64);
+            }
+            if meetings.firms > 0 {
+                let part = meetings.unavoidable_firms as f64 / meetings.firms as f64;
+                add(format!("unavoidable_firms_{key}"), part);
+            }
             add(format!("firms_{key}"), firms[good as usize]);
             add(format!("hired_{key}"), hired[good as usize]);
             if all > 0.0 {
                 add(format!("sold_by_firms_{key}"), totals.sold_by_firms[good as usize] / all);
                 add(format!("top_seller_{key}"), sold.iter().copied().fold(0.0, f64::max) / all);
+                let mut largest = sold.clone();
+                largest.sort_by(|a, b| b.total_cmp(a));
+                add(format!("top10_sellers_{key}"), largest.iter().take(10).sum::<f64>() / all);
                 let sellers = sold.iter().filter(|&&units| units > 0.0).count();
                 add(format!("sellers_{key}"), sellers as f64);
             }

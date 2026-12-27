@@ -3,9 +3,9 @@ use std::cell::Cell;
 use serde::{Deserialize, Serialize};
 
 use crate::bots::Bots;
-use crate::firms::{Closure, FirmView};
+use crate::firms::{Closure, Departure, FirmView, Hire};
 use crate::goods::{Qty, to_qty, to_units};
-use crate::market::{Purchase, Sales};
+use crate::market::{Meetings, Purchase, Sales};
 use crate::pricing::Earnings;
 use crate::rng::{Purpose, Rng};
 use crate::stats::MonthTotals;
@@ -40,9 +40,17 @@ pub struct World {
     /// Рейсы, которые закончились сегодня. Только для отчётов.
     #[serde(skip)]
     pub(crate) trips: Vec<Trip>,
+    /// Сегодняшние встречи покупателей с продавцами. Только для отчётов.
+    #[serde(skip)]
+    pub(crate) meetings: [Meetings; Good::COUNT],
     /// Фирмы, которых сегодня не стало. Только для отчётов.
     #[serde(skip)]
     pub(crate) closures: Vec<Closure>,
+    /// Кого сегодня наняли и кто ушёл из фирм. Только для отчётов.
+    #[serde(skip)]
+    pub(crate) hires: Vec<Hire>,
+    #[serde(skip)]
+    pub(crate) departures: Vec<Departure>,
     pub(crate) villages: Villages,
     /// Чем живут профессии в каждом селе, по сегодняшнему вечеру. Считается заново каждый день.
     #[serde(skip)]
@@ -172,7 +180,10 @@ impl World {
             own_uses: Vec::new(),
             resales: Vec::new(),
             trips: Vec::new(),
+            meetings: Default::default(),
             closures: Vec::new(),
+            hires: Vec::new(),
+            departures: Vec::new(),
             villages,
             village_earnings: Vec::new(),
             sales_today: Default::default(),
@@ -190,6 +201,8 @@ impl World {
         self.goods.start_day();
         self.trips.clear();
         self.closures.clear();
+        self.hires.clear();
+        self.departures.clear();
         // Прошлые ответы верны, пока не изменились сами настройки: степени от них зависят.
         let powers = (self.config.production.capital_exponent, self.config.production.bare_hands);
         let powers = [powers.0, powers.1, self.config.production.labor_exponent];

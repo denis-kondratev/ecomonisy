@@ -386,6 +386,21 @@ export class Dashboard {
         minTop: 5,
       }),
       new MonthlyChart(firms, {
+        title: "Чей товар разбирают, мастеров",
+        series: [
+          { name: "сейчас", color: PALE_COLOR, value: firmLine(({ busy }) => busy) },
+          {
+            name: "и за три месяца",
+            color: FIRM_COLOR,
+            value: firmLine(({ steadilyBusy }) => steadilyBusy),
+          },
+        ],
+        format: whole,
+        axisFormat: whole,
+        height: SMALL,
+        minTop: 10,
+      }),
+      new MonthlyChart(firms, {
         title: "Своё дело приносит меньше, чем стоит еда",
         series: [
           { name: "мастеров", color: NEUTRAL, value: firmLine(({ poorMasters }) => poorMasters) },

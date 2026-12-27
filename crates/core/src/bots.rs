@@ -80,6 +80,8 @@ pub(crate) struct Bots {
     pub taken_today: Vec<Qty>,
     /// То же в среднем за день, в единицах, за тот же срок, что и доход.
     pub sales: Vec<f64>,
+    /// То же за `firms.steady_days`: по этим продажам нанимают.
+    pub steady_sales: Vec<f64>,
     /// Сколько бот мог бы делать в среднем за день, работая в полную силу.
     pub capacity: Vec<f64>,
     /// Сколько дней осталось учиться новой профессии.
@@ -189,6 +191,7 @@ impl Bots {
             made_today: vec![0; count],
             taken_today: vec![0; count],
             sales: vec![0.0; count],
+            steady_sales: vec![0.0; count],
             capacity: vec![0.0; count],
             training_left: vec![0; count],
             career_changes: vec![0; count],

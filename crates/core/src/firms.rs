@@ -90,6 +90,51 @@ pub struct Closure {
     pub debt: Money,
 }
 
+/// Наём. Нужен только для отчётов.
+#[derive(Clone, Copy, Debug)]
+pub struct Hire {
+    pub owner: usize,
+    pub worker: usize,
+    /// Нанимал ли владелец в эту фирму раньше.
+    pub is_first: bool,
+}
+
+/// Почему работник ушёл из фирмы.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepartureReason {
+    /// Уволен: товар залежался.
+    Stale,
+    /// Уволен: работники давно не окупаются.
+    Loss,
+    /// Фирма закрылась.
+    Closed,
+    /// Ушёл сам: в своё дело или в другую фирму.
+    OwnBusiness,
+    OtherFirm,
+}
+
+impl DepartureReason {
+    pub const ALL: [Self; 5] = [Self::Stale, Self::Loss, Self::Closed, Self::OwnBusiness, Self::OtherFirm];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Stale => "stale",
+            Self::Loss => "loss",
+            Self::Closed => "closed",
+            Self::OwnBusiness => "own_business",
+            Self::OtherFirm => "other_firm",
+        }
+    }
+}
+
+/// Уход работника. Нужен только для отчётов.
+#[derive(Clone, Copy, Debug)]
+pub struct Departure {
+    pub owner: usize,
+    pub worker: usize,
+    pub reason: DepartureReason,
+}
+
 /// Что видно о фирме снаружи. Деньги – за день.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct FirmView {
@@ -102,6 +147,10 @@ pub struct FirmView {
     /// Сколько приносят работники и сколько получают.
     pub contribution: f64,
     pub payroll: f64,
+    /// Продажи дела за день, недавние и за `firms.steady_days`, и сколько оно может сделать.
+    pub sales: f64,
+    pub steady_sales: f64,
+    pub output: f64,
     pub days: u32,
 }
 
@@ -233,6 +282,9 @@ impl World {
             has_vacancy: firm.vacancy.is_some(),
             contribution: firm.workers.iter().map(|&worker| self.contribution(worker as usize)).sum(),
             payroll: self.payroll(owner),
+            sales: self.bots.sales[owner],
+            steady_sales: self.bots.steady_sales[owner],
+            output: self.business_output(owner),
             days: self.day - firm.opened_on,
         })
     }
@@ -240,6 +292,22 @@ impl World {
     /// Фирмы, которых сегодня не стало.
     pub fn closures(&self) -> &[Closure] {
         &self.closures
+    }
+
+    /// Кого сегодня наняли.
+    pub fn hires(&self) -> &[Hire] {
+        &self.hires
+    }
+
+    /// Кто сегодня ушёл из фирм.
+    pub fn departures(&self) -> &[Departure] {
+        &self.departures
+    }
+
+    pub(crate) fn note_departure(&mut self, worker: usize, reason: DepartureReason) {
+        if let Some(owner) = self.employer(worker) {
+            self.departures.push(Departure { owner, worker, reason });
+        }
     }
 }
 
@@ -334,6 +402,15 @@ impl World {
         if capacity > 0.0 { (sales / capacity).min(1.0) } else { 1.0 }
     }
 
+    /// Та же доля для решения о найме: меньшая из нынешней и той, что вышла бы при продажах за `steady_days`.
+    pub(crate) fn steady_share(&self, owner: usize) -> f64 {
+        let output = self.business_output(owner);
+        if !self.config.switches.steady_hiring || output <= 0.0 {
+            return self.sold_share(owner);
+        }
+        self.sold_share(owner).min(self.bots.steady_sales[owner] / output)
+    }
+
     /// Сколько работник приносит за день: проданное из сделанного по нынешней цене минус износ места.
     pub(crate) fn contribution(&self, worker: usize) -> f64 {
         let owner = self.master_of(worker);
@@ -344,10 +421,11 @@ impl World {
 
     /// Новое место для обычного новичка. Инструментов – сколько окупится, как и для себя. Машин – сколько нужно,
     /// чтобы работник окупился, но только те, что окупятся сами. Свободное место на складе берут как есть.
-    pub(crate) fn new_place(&self, owner: usize, wage: f64) -> NewPlace {
+    /// `share` – какую долю сделанного удастся продать.
+    pub(crate) fn new_place(&self, owner: usize, wage: f64, share: f64) -> NewPlace {
         let (good, production, machines) =
             (self.bots.profession[owner], &self.config.production, &self.config.machines);
-        let (price, share) = (self.local_price(Good::Tools, owner), self.sold_share(owner));
+        let price = self.local_price(Good::Tools, owner);
         let output = self.config.goods.get(good).output * self.config.talent.mean;
         let bare = output * self.land_factor(good, owner) / self.bots.quality[owner]
             * self.making_price(owner)

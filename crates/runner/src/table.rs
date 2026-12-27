@@ -4,6 +4,7 @@ use std::path::Path;
 
 use economy_core::{Good, PriceSpread, QualityStats, Stats, TRAIT_GROUPS, WEALTH_GROUPS};
 
+use crate::hires::{Business, MONTHS};
 use crate::wealth::GROUPS;
 use crate::{AnyError, BotYear, Run};
 
@@ -242,6 +243,45 @@ pub fn write_firms_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> 
     Ok(())
 }
 
+/// Наймы: строка на каждый. Продажи и выпуск по месяцам есть только у первого найма фирмы, `m1` – ближайший месяц.
+pub fn write_hires_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result<(), AnyError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut writer = csv::Writer::from_path(path)?;
+    let mut header: Vec<String> =
+        ["seed", "day", "owner", "good", "is_first", "days", "reason"].map(String::from).into();
+    for kind in ["sold_before", "sold_after", "made_before", "made_after"] {
+        header.extend((1..=MONTHS).map(|month| format!("{kind}_m{month}")));
+    }
+    writer.write_record(&header)?;
+    for run in runs {
+        for hire in &run.hires {
+            let (days, reason) =
+                hire.left.map_or(Default::default(), |(days, why)| (days.to_string(), why.key()));
+            let mut row = vec![
+                run.seed.to_string(),
+                hire.day.to_string(),
+                hire.owner.to_string(),
+                hire.good.key().to_string(),
+                u8::from(hire.business.is_some()).to_string(),
+                days,
+                reason.to_string(),
+            ];
+            let empty = Business::default();
+            let business = hire.business.as_ref().unwrap_or(&empty);
+            for months in
+                [&business.sold_before, &business.sold_after, &business.made_before, &business.made_after]
+            {
+                row.extend(months.iter().map(|value| value.map_or(String::new(), |value| value.to_string())));
+            }
+            writer.write_record(&row)?;
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
 /// Богатейшая десятая часть и остальные: строка на seed, год, группу и показатель.
 pub fn write_wealth_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result<(), AnyError> {
     if let Some(dir) = path.parent() {
@@ -295,13 +335,15 @@ const GOOD_COLUMNS: [&str; 18] = [
 ];
 
 /// Фирмы и работа.
-const FIRM_COLUMNS: [&str; 16] = [
+const FIRM_COLUMNS: [&str; 18] = [
     "firms",
     "teams",
     "largest_firm",
     "vacancies",
     "hired",
     "jobless_share",
+    "busy_masters",
+    "steadily_busy_masters",
     "poor_masters",
     "firms_opened",
     "firms_bankrupt",
@@ -388,7 +430,9 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
     let counts = [firms.firms, firms.teams, firms.largest, firms.vacancies, firms.hired];
     values.extend(counts.map(|count| count.to_string()));
     values.push(firms.jobless_share.to_string());
-    values.extend([firms.poor_masters, firms.opened].map(|count| count.to_string()));
+    let masters = [firms.busy, firms.steadily_busy, firms.poor_masters];
+    values.extend(masters.map(|count| count.to_string()));
+    values.push(firms.opened.to_string());
     values.extend(firms.closed.map(|count| count.to_string()));
     values.extend([firms.wage, firms.contribution].map(|value| value.to_string()));
     values.extend([firms.money, firms.written_off].map(|money| money.to_string()));

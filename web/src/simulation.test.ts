@@ -143,7 +143,8 @@ test("опыт на карте и в показателях – один и то
   expect(Math.max(...kinds)).toBeLessThan(VIEWS.skill.kinds.length);
   expect(stats.goods.reduce((sum, { machines }) => sum + machines, 0)).toBeGreaterThan(0);
   expect(stats.goods[SHOWS]?.machines).toBe(0);
-  expect(stats.largestHall).toBeGreaterThan(30);
+  // Зал то растёт, то сжимается, поэтому сравниваем с залом новичка, reach.start.
+  expect(stats.largestHall).toBeGreaterThan(20);
 });
 
 test("качество телефона на карте – у тех же владельцев, а покупки видны по богатству", () => {
@@ -310,7 +311,11 @@ test("фирмы на карте, в карточке и в показателя
   );
   expect(worker.wage).toBeGreaterThan(0);
   expect(worker.profession).toBe(owner.profession);
-  expect(new Map(describeBot(owner)).get("Работников")).toMatch(/^[1-9]/);
+  const card = new Map(describeBot(owner));
+  expect(card.get("Работников")).toMatch(/^[1-9]/);
+  expect(card.get("Продаёт в среднем за три месяца")).toMatch(/^\d+,\d\d$/);
+  expect(owner.firm?.output).toBeGreaterThan(0);
+  expect(firms?.steadilyBusy).toBeLessThanOrEqual(firms?.busy ?? 0);
   expect(new Map(describeBot(jobless)).get("Работа")).toContain("ищет");
 });
 

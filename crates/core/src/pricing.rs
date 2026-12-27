@@ -27,7 +27,10 @@ impl World {
             // Пока бот работает недавно, это обычное среднее за все дни работы.
             let days = bots.work_days[bot].min(income_days);
             bots.income[bot] += (bots.income_today[bot] - bots.income[bot]) / f64::from(days);
-            bots.sales[bot] += (to_units(bots.taken_today[bot]) - bots.sales[bot]) / f64::from(days);
+            let sold = to_units(bots.taken_today[bot]);
+            bots.sales[bot] += (sold - bots.sales[bot]) / f64::from(days);
+            let steady_days = bots.work_days[bot].min(self.config.firms.steady_days);
+            bots.steady_sales[bot] += (sold - bots.steady_sales[bot]) / f64::from(steady_days);
             bots.capacity[bot] += (capacity - bots.capacity[bot]) / f64::from(days);
         }
     }

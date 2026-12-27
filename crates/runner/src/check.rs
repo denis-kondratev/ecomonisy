@@ -2,7 +2,7 @@
 //! 11–13 из `docs/plans/stage-2b.md`, 14–16 из `docs/plans/stage-2c.md`,
 //! 17–18 из `docs/plans/stage-2c1.md`, 19–20 из `docs/plans/stage-2d1.md`, 21–24 и новый способ мерить 14 из
 //! `docs/plans/stage-2d2.md`, 25–27 из `docs/plans/stage-2g.md`, 28–31 из
-//! `docs/plans/stage-3a.md`. Пороги меняются только вместе с планом.
+//! `docs/plans/stage-3a.md`, 32 из `docs/plans/stage-3a1.md`. Пороги меняются только вместе с планом.
 
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ use economy_core::{COIN, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, MIN_PRICE, Stats, 
 use crate::care::CareYear;
 use crate::firms::FirmYear;
 use crate::growth::{base_prices, output_value, sales_value};
+use crate::hires::kept_share;
 use crate::quality::QualityYear;
 use crate::trade::TradeYear;
 use crate::trend::{Leaders, Spread, Trend};
@@ -44,6 +45,7 @@ const MIN_TEAMS: f64 = 5.0;
 const MIN_CLOSED: f64 = 3.0;
 const MIN_JOBLESS: f64 = 0.01;
 const MAX_JOBLESS: f64 = 0.2;
+const MIN_KEPT: f64 = 0.5;
 /// Малые покупки округляются вверх, поэтому у самой границы средняя цена бывает чуть выше неё.
 const AT_FLOOR: f64 = 2.0 * MIN_PRICE;
 
@@ -465,6 +467,7 @@ pub fn evaluate_firms(results: &[Result<Run, String>], solo: &[Result<Run, Strin
     let jobless = Interval::of(last_firms(results, |year| Some(year.jobless)));
     let sold = Interval::of(sales_gains(results, solo));
     let ambition = ambition_gap(results);
+    let kept = kept_hires(results);
     vec![
         Criterion {
             name: "Фирмы появляются и закрываются сами: сколько в конце фирм хотя бы с двумя работниками и сколько закрылось",
@@ -495,6 +498,13 @@ pub fn evaluate_firms(results: &[Result<Run, String>], solo: &[Result<Run, Strin
             passed: is_positive(ambition),
             for_reference: false,
         },
+        Criterion {
+            name: "Нанимают надолго: доля нанятых за годы 2–9, кто через полгода в той же фирме",
+            threshold: format!("в среднем ≥ {MIN_KEPT}"),
+            measured: show(kept, 3),
+            passed: kept.is_some_and(|kept| kept.mean >= MIN_KEPT),
+            for_reference: false,
+        },
     ]
 }
 
@@ -506,6 +516,12 @@ fn last_firms(runs: &[Result<Run, String>], value: impl Fn(&FirmYear) -> Option<
 fn ambition_gap(results: &[Result<Run, String>]) -> Option<Interval> {
     let years = results.iter().map(|run| run.as_ref().ok()?.firm_years.last()).collect::<Option<Vec<_>>>()?;
     Interval::of(Some(years.iter().filter_map(|year| year.ambition_gap).collect()))
+}
+
+/// Мир, где никого не нанимали, эту долю не меряет. Сорванный прогон – не измерено.
+fn kept_hires(results: &[Result<Run, String>]) -> Option<Interval> {
+    let runs = results.iter().map(|run| run.as_ref().ok()).collect::<Option<Vec<_>>>()?;
+    Interval::of(Some(runs.iter().filter_map(|run| kept_share(&run.hires, last_day(run))).collect()))
 }
 
 /// Что стоит за критериями 28–31.
@@ -851,7 +867,9 @@ fn mean(values: impl Iterator<Item = f64>) -> f64 {
 mod tests {
     use super::*;
     use crate::care::CareGroup;
+    use crate::hires::HireRecord;
     use crate::quality::{Home, PhoneGroup};
+    use economy_core::DepartureReason;
 
     /// Три ровных года, в которых все критерии выполнены.
     fn good_run() -> Run {
@@ -877,6 +895,7 @@ mod tests {
             idle_years: Vec::new(),
             trade_years: Vec::new(),
             firm_years: Vec::new(),
+            hires: Vec::new(),
             wealth_years: Vec::new(),
             rich_sellers: Vec::new(),
             fingerprint: 0,
@@ -1112,7 +1131,7 @@ mod tests {
         criteria.extend(evaluate_trade(&worlds, &worlds));
         criteria.extend(evaluate_firms(&worlds, &worlds));
         let marks: Vec<bool> = criteria.iter().map(|criterion| criterion.for_reference).collect();
-        assert_eq!(marks, (1..=31).map(|number| number == 10).collect::<Vec<_>>());
+        assert_eq!(marks, (1..=32).map(|number| number == 10).collect::<Vec<_>>());
     }
 
     /// Дно ищем по всем мирам, голод – в среднем, а сорванный прогон или год без замера – не успех.
@@ -1224,23 +1243,31 @@ mod tests {
             run.history.iter_mut().skip(25).for_each(|stats| stats.goods[0].sales = sales);
             Ok(Run { firm_years: vec![year], ..run })
         };
-        let passed = |teams: f64, closed: f64, jobless: f64, gap: f64, sales: f64| {
+        // Из десяти нанятых во 2-м году через полгода остались `kept`.
+        let hired = |run: Result<Run, String>, kept: u32| {
+            let left = |i: u32| (i >= kept).then_some((30, DepartureReason::Stale));
+            let hire = |i| HireRecord { day: 400, owner: 0, good: Good::Food, left: left(i), business: None };
+            run.map(|run| Run { hires: (0..10).map(hire).collect(), ..run })
+        };
+        let passed = |teams: f64, closed: f64, jobless: f64, gap: f64, sales: f64, kept: u32| {
             let small = |i: u32| f64::from(i) * 0.001;
             let mut worlds: Vec<_> = (0..5)
                 .map(|i| world(teams, closed, jobless, Some(gap + small(i)), 10.0 + sales + small(i)))
+                .map(|run| hired(run, kept))
                 .collect();
             // Мир без фирм в последний день разницу характеров не меряет, но остальное – да.
             worlds.push(world(teams, closed, jobless, None, 10.0 + sales));
             let solo: Vec<_> = (0..6).map(|_| world(0.0, 0.0, 0.0, None, 10.0)).collect();
             evaluate_firms(&worlds, &solo).iter().map(|c| c.passed).collect::<Vec<_>>()
         };
-        assert_eq!(passed(5.0, 3.0, 0.01, 0.1, 1.0), [true; 4]);
-        assert_eq!(passed(4.9, 3.0, 0.2, 0.1, 1.0), [false, true, true, true]);
-        assert_eq!(passed(5.0, 2.9, 0.1, 0.1, 1.0), [false, true, true, true]);
-        assert_eq!(passed(5.0, 3.0, 0.009, 0.1, 1.0), [true, false, true, true]);
-        assert_eq!(passed(5.0, 3.0, 0.201, 0.1, 1.0), [true, false, true, true]);
-        assert_eq!(passed(5.0, 3.0, 0.1, 0.1, -1.0), [true, true, false, true]);
-        assert_eq!(passed(5.0, 3.0, 0.1, -0.1, 1.0), [true, true, true, false]);
+        assert_eq!(passed(5.0, 3.0, 0.01, 0.1, 1.0, 5), [true; 5]);
+        assert_eq!(passed(4.9, 3.0, 0.2, 0.1, 1.0, 5), [false, true, true, true, true]);
+        assert_eq!(passed(5.0, 2.9, 0.1, 0.1, 1.0, 5), [false, true, true, true, true]);
+        assert_eq!(passed(5.0, 3.0, 0.009, 0.1, 1.0, 5), [true, false, true, true, true]);
+        assert_eq!(passed(5.0, 3.0, 0.201, 0.1, 1.0, 5), [true, false, true, true, true]);
+        assert_eq!(passed(5.0, 3.0, 0.1, 0.1, -1.0, 5), [true, true, false, true, true]);
+        assert_eq!(passed(5.0, 3.0, 0.1, -0.1, 1.0, 5), [true, true, true, false, true]);
+        assert_eq!(passed(5.0, 3.0, 0.1, 0.1, 1.0, 4), [true, true, true, true, false]);
         let failed = [Ok(good_run()), Err("сбой".to_string())];
         assert!(evaluate_firms(&failed, &failed).iter().all(|criterion| !criterion.passed));
     }

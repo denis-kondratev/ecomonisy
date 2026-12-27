@@ -54,6 +54,17 @@ struct Row {
     crowd: Crowd,
 }
 
+/// Сколько раз за день покупатели встретили продавцов одного товара. Нужно только для отчётов.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Meetings {
+    pub all: u64,
+    /// Из них там, где покупатель обошёл всех, кого мог: известность тут ничего не меняет.
+    pub unavoidable: u64,
+    /// То же, если встретили фирму с работниками.
+    pub firms: u64,
+    pub unavoidable_firms: u64,
+}
+
 /// Торговый день: кто продаёт и что видит текущий покупатель.
 pub(crate) struct Fair {
     /// Утренние продавцы всего мира.
@@ -84,6 +95,9 @@ pub(crate) struct Fair {
     local_best: Vec<[Vec<(f64, f64)>; Good::COUNT]>,
     /// Сколько продавцов уже всё распродали, но ещё не вычеркнуты из очереди.
     sold_out: [Cell<u32>; Good::COUNT],
+    /// У кого есть работники.
+    has_staff: Vec<bool>,
+    meetings: [Meetings; Good::COUNT],
     /// Артисты, которые собирают концерты, и сколько дней до следующего. 0 – сегодня.
     pub concerts: Vec<(usize, u32)>,
 }
@@ -111,6 +125,19 @@ impl Fair {
 
     pub fn cheapest_in(&self, good: Good, village: usize) -> f64 {
         self.local_best.get(village).map_or(f64::INFINITY, |goods| lowest_price(&goods[good as usize]))
+    }
+
+    /// Записывает встречи после `start` прежних. `is_unavoidable` – обошёл ли покупатель всех.
+    fn note_meetings(&mut self, good: Good, start: usize, is_unavoidable: bool) {
+        let met = self.met.len() - start;
+        let firms = self.met[start..].iter().filter(|&&seller| self.has_staff[seller]).count();
+        let (met, firms) = (met as u64, firms as u64);
+        let meetings = &mut self.meetings[good as usize];
+        (meetings.all, meetings.firms) = (meetings.all + met, meetings.firms + firms);
+        if is_unavoidable {
+            meetings.unavoidable += met;
+            meetings.unavoidable_firms += firms;
+        }
     }
 
     /// После каждой продажи: осталось ли у продавца что продать.
@@ -160,6 +187,11 @@ pub struct Purchase {
 }
 
 impl World {
+    /// Кого и сколько раз сегодня встретили покупатели, по порядку `Good::ALL`.
+    pub fn meetings(&self) -> &[Meetings; Good::COUNT] {
+        &self.meetings
+    }
+
     pub(crate) fn trade(&mut self) -> Result<(), SimError> {
         self.sales_today = Default::default();
         self.purchases.clear();
@@ -176,6 +208,7 @@ impl World {
             self.go_shopping(buyer, &mut fair, &mut rng)?;
             self.follow_route(buyer, &fair)?;
         }
+        self.meetings = fair.meetings;
         if self.config.switches.distance {
             self.update_stalls();
         }
@@ -269,6 +302,8 @@ impl World {
             best,
             local_best,
             sold_out: Default::default(),
+            has_staff: (0..self.bots.len()).map(|bot| !self.staff(bot).is_empty()).collect(),
+            meetings: Default::default(),
             concerts,
         }
     }
@@ -345,6 +380,8 @@ impl World {
             rng,
         );
         sold_out.set(sold_out.get() - gone);
+        let is_unavoidable = self.is_everyone_met(row, own);
+        fair.note_meetings(good, 0, is_unavoidable);
         self.lay_out(good, buyer, fair, 1.0);
         match fair.offers[good as usize].first() {
             Some(cheapest) if !own => cheapest.price,
@@ -404,7 +441,14 @@ impl World {
         sellers.len() <= 2 * self.config.market.offers as usize
     }
 
-    /// То же, когда продавцов немного: бросать жребий, пока не встретятся разные, было бы долго.
+    /// Хватило ли покупателю терпения на всех, кто ещё торгует.
+    fn is_everyone_met(&self, row: &Row, own: bool) -> bool {
+        let present = if self.config.switches.reach { row.crowd.present() } else { row.sellers.len() };
+        present <= self.config.market.offers as usize + usize::from(own)
+    }
+
+    /// То же, когда продавцов немного: бросать жребий, пока не встретятся разные, было бы долго. Возвращает,
+    /// обошёл ли покупатель всех.
     fn meet_neighbours(
         &self,
         good: Good,
@@ -412,11 +456,12 @@ impl World {
         met: &mut Vec<usize>,
         buyer: usize,
         rng: &mut Rng,
-    ) {
+    ) -> bool {
         let (lot, stock) = (self.lot(good), self.goods.shops(good));
         let limit = self.config.market.offers as usize;
         met.extend(sellers.iter().copied().filter(|&seller| stock[seller] >= lot && seller != buyer));
-        let by_reach = self.config.switches.reach && met.len() > limit;
+        let is_unavoidable = met.len() <= limit;
+        let by_reach = self.config.switches.reach && !is_unavoidable;
         let reach = |bot: usize| if by_reach { fame[bot] } else { 1 };
         let mut total: u64 = met.iter().map(|&bot| reach(bot)).sum();
         // Порядок тоже случайный: при равной цене первым берут того, кто встретился раньше.
@@ -431,6 +476,7 @@ impl World {
             total -= reach(met[place]);
         }
         met.truncate(limit);
+        is_unavoidable
     }
 
     /// То же, когда есть сёла: сначала покупатель спрашивает у своих, а если их меньше, чем он готов обойти,
@@ -440,20 +486,27 @@ impl World {
         let i = good as usize;
         let here = self.market_of(good, buyer);
         let own = self.has_goods(good, buyer);
-        let Fair { sellers, world, villages, morning, fame, met, seen, searches, .. } = fair;
+        let Fair { villages, morning, fame, met, seen, searches, .. } = &mut *fair;
         let neighbours = &morning[here][i];
-        if self.are_few(neighbours) {
-            self.meet_neighbours(good, (neighbours, fame), met, buyer, rng);
+        let is_unavoidable = if self.are_few(neighbours) {
+            let is_unavoidable = self.meet_neighbours(good, (neighbours, fame), met, buyer, rng);
             met.iter().for_each(|&seller| seen[seller] = *searches);
+            is_unavoidable
         } else {
             self.meet(good, &mut villages[here][i], (met, seen), *searches, Some(own), rng);
-        }
+            self.is_everyone_met(&villages[here][i], own)
+        };
+        fair.note_meetings(good, 0, is_unavoidable);
         let may_go = !self.buys_on_the_spot(buyer) && (good != Good::Food || self.lacks_food(buyer));
-        if met.len() < self.config.market.offers as usize && may_go {
+        let near = fair.met.len();
+        if near < self.config.market.offers as usize && may_go {
+            let Fair { sellers, world, fame, met, seen, searches, .. } = &mut *fair;
             let row = world[i].get_or_insert_with(|| self.row(&sellers[i], fame));
             let gone = self.meet(good, row, (met, seen), *searches, Some(own), rng);
+            let is_unavoidable = self.is_everyone_met(row, own);
             let sold_out = &fair.sold_out[i];
             sold_out.set(sold_out.get() - gone);
+            fair.note_meetings(good, near, is_unavoidable);
         }
         // За едой ездят один раз и сразу за всей нужной.
         let units = if good == Good::Food { to_units(self.wanted(good, buyer)).max(0.001) } else { 1.0 };
@@ -683,6 +736,73 @@ mod tests {
             |bots: std::ops::Range<usize>| -> Money { bots.map(|bot| start - world.money(bot)).sum() };
         let (first, second) = (spent(0..20) as f64, spent(20..40) as f64);
         assert!(first > 0.0 && (first / second - 1.0).abs() < 0.2, "{first} и {second}");
+    }
+
+    /// Сколько раз из `days` дней покупатель 0 встретит каждого продавца одежды, если за день обходит одного.
+    fn meetings(world: &mut World, days: u32) -> Vec<u32> {
+        world.config.market.offers = 1;
+        let mut met = vec![0; world.bots.len()];
+        for day in 1..=days {
+            world.day = day;
+            let mut fair = world.open_fair();
+            let mut rng = world.rng(0, Purpose::Offers);
+            world.find_offers(Good::Clothes, 0, &mut fair, &mut rng);
+            fair.offers_mut(Good::Clothes).iter().for_each(|offer| met[offer.seller] += 1);
+        }
+        met
+    }
+
+    /// Владельца с двумя работниками встречают втрое чаще, чем такого же мастера без работников. Проверяем оба
+    /// способа выбирать продавцов: когда их много и когда мало.
+    #[test]
+    fn firm_is_met_as_often_as_it_has_people() {
+        use crate::hiring::tests::{OWNER, open, workshop};
+        const DAYS: u32 = 20_000;
+        for distance in [false, true] {
+            let mut world = workshop(10);
+            // Покупатель – бот 0, поэтому фирма у другого.
+            let owner = OWNER + 1;
+            world.config.switches.distance = distance;
+            world.bots.village.fill(0);
+            world.bots.home_village.fill(0);
+            open(&mut world, 1.0, 1_000_000);
+            world.bots.firm.swap(OWNER, owner);
+            for seller in 1..=2 {
+                world.goods.produce(Good::Clothes, seller, UNIT).unwrap();
+            }
+            for worker in [5, 6] {
+                world.hire(worker, owner).unwrap();
+            }
+            let share = |world: &mut World| {
+                let met = meetings(world, DAYS);
+                assert_eq!(met[1] + met[2], DAYS);
+                f64::from(met[1]) / f64::from(DAYS)
+            };
+            assert!((share(&mut world) - 0.75).abs() < 0.015, "три прилавка против одного");
+            assert_eq!(world.bots.reach[owner], 20.0, "накопленная известность прежняя");
+            world.dismiss(5).unwrap();
+            assert!((share(&mut world) - 2.0 / 3.0).abs() < 0.015, "остались двое");
+            world.config.switches.firm_reach = false;
+            assert!((share(&mut world) - 0.5).abs() < 0.015, "правило выключено");
+        }
+    }
+
+    /// Пятерых продавцов покупатель обходит всех, из шести кого-то пропускает.
+    #[test]
+    fn meetings_without_choice_are_counted() {
+        for distance in [false, true] {
+            for (sellers, unavoidable) in [(5, 5), (6, 0)] {
+                let mut world = food_market(&vec![100.0; sellers]);
+                world.config.switches.distance = distance;
+                world.bots.village.fill(0);
+                world.bots.home_village.fill(0);
+                let mut fair = world.open_fair();
+                let mut rng = world.rng(0, Purpose::Offers);
+                world.find_offers(Good::Food, 0, &mut fair, &mut rng);
+                let expected = Meetings { all: 5, unavoidable, ..Meetings::default() };
+                assert_eq!(fair.meetings[Good::Food as usize], expected, "продавцов {sellers}");
+            }
+        }
     }
 
     #[test]

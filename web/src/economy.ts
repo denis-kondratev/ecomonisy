@@ -176,6 +176,9 @@ export interface FirmStats {
   hired: number;
   /** Средняя за месяц доля безработных. */
   joblessShare: number;
+  /** Мастера, у кого товар разбирают сейчас и у кого ещё и в среднем за три месяца. */
+  busy: number;
+  steadilyBusy: number;
   /** Мастера, чьё дело приносит меньше, чем стоит еда. */
   poorMasters: number;
   /** За месяц. Закрытые – по порядку `CLOSURES`. */
@@ -200,6 +203,10 @@ export interface Firm {
   /** Сколько работники вместе приносят и получают за день. */
   contribution: number;
   payroll: number;
+  /** Продажи за день, недавние и за три месяца, и сколько все вместе могут сделать, в штуках. */
+  sales: number;
+  steadySales: number;
+  output: number;
 }
 
 /** Повозка торговца. */
@@ -356,6 +363,8 @@ interface CoreStats {
     vacancies: number;
     hired: number;
     jobless_share: number;
+    busy: number;
+    steadily_busy: number;
     poor_masters: number;
     opened: number;
     closed: number[];
@@ -438,6 +447,8 @@ export function readStats(simulation: Simulation): Stats {
       vacancies: core.firms.vacancies,
       hired: core.firms.hired,
       joblessShare: core.firms.jobless_share,
+      busy: core.firms.busy,
+      steadilyBusy: core.firms.steadily_busy,
       poorMasters: core.firms.poor_masters,
       opened: core.firms.opened,
       closed: core.firms.closed,
@@ -489,6 +500,9 @@ interface CoreBot {
     money: number;
     contribution: number;
     payroll: number;
+    sales: number;
+    steady_sales: number;
+    output: number;
   } | null;
   risk: number;
   resolve: number;
@@ -538,6 +552,9 @@ export function readBot(simulation: Simulation, bot: number): Bot {
       money: core.firm.money / MINOR_UNITS,
       contribution: core.firm.contribution / MINOR_UNITS,
       payroll: core.firm.payroll / MINOR_UNITS,
+      sales: core.firm.sales,
+      steadySales: core.firm.steady_sales,
+      output: core.firm.output,
     },
     risk: core.risk,
     traits: {

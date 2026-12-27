@@ -44,6 +44,10 @@
   python3 scripts/calibrate.py firms --out out/firms            # шесть миров по 30 лет и шесть по 10, около 25 минут
   python3 scripts/calibrate.py firms --out out/firms-1401 --seed 1401   # то же на других 20 seed
 
+Надолго ли нанимают (план этапа 3а.1), тоже одной командой:
+  python3 scripts/calibrate.py hiring --out out/hiring          # восемь миров по 30 лет, около 15 минут
+  python3 scripts/calibrate.py hiring --out out/hiring-1501 --seed 1501   # то же на других 20 seed
+
 Критерии считает сам `economy --check`. Здесь к ним добавлены абсолютные показатели: критерии сравнивают
 цены со 2-м годом и не заметят мир, который рухнул раньше. Пометка в таблице – подсказка, а не критерий.
 Нужен Python 3.11 или новее, сторонних пакетов нет.
@@ -253,11 +257,25 @@ FIRM_NUMBERS = {
     "firms.open_1": ("шанс открыть 1", {"firms.open_chance": 1.0}),
 }
 # Минимальных единиц в монете, как `COIN` в ядре.
+# Этап 3а.1: наём по продажам за три месяца и прилавки. Последние три мира – чтобы понять, мешают ли фирмы торговцам.
+OLD_HIRING = {"switches.steady_hiring": False, "switches.firm_reach": False}
+HIRING_WORLDS = {
+    "base": ("оба правила", {"switches.steady_hiring": True}),
+    "hiring.old": ("3а", OLD_HIRING),
+    "hiring.steady": ("только долгие продажи", {"switches.steady_hiring": True, "switches.firm_reach": False}),
+    "hiring.reach": ("только прилавки", {"switches.steady_hiring": False}),
+    "hiring.no_firms": ("без фирм", {"switches.firms": False}),
+    "hiring.idle": ("оба правила, без торговцев", {"switches.steady_hiring": True, "switches.traders": False}),
+    "hiring.old_idle": ("3а, без торговцев", OLD_HIRING | {"switches.traders": False}),
+    "hiring.no_firms_idle": ("без фирм и торговцев", {"switches.firms": False, "switches.traders": False}),
+}
 COIN = 100_000
 # Меньше 9 монет – меньше пары дней еды.
 POOR = 9 * COIN
 # Квантиль Стьюдента 0,975 для 19 степеней свободы.
 T95 = 2.093
+# То же, когда миров меньше: число степеней свободы от стольких и квантиль, с запасом.
+T95_SMALL = ((19, 2.093), (15, 2.131), (12, 2.179), (10, 2.228), (8, 2.306), (6, 2.447), (5, 2.571), (4, 2.776), (3, 3.182), (2, 4.303), (1, 12.706))
 
 
 def leaves(table, prefix=""):
@@ -2170,6 +2188,205 @@ def command_firms(args, config):
     table(["Год", "Кто", "Ботов", "Доход", "Траты на себя", "Деньги", "Уровень жизни", "Голодных дней"], rows)
 
 
+def command_hiring(args, config):
+    """Вклад двух правил этапа 3а.1: надолго ли нанимают, кому стало лучше и почему пропадают фирмы."""
+    out = args.out
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = hashlib.sha256(args.binary.read_bytes() + args.config.read_bytes() + str(config["seed"]).encode()).hexdigest()
+    if (out / "stamp.txt").exists() and (out / "stamp.txt").read_text() != stamp:
+        sys.exit(f"{out}: результаты другой сборки или других настроек, выберите новую папку")
+    (out / "stamp.txt").write_text(stamp)
+    kinds = ("quality", "firms", "hires")
+    for name, (_, changes) in HIRING_WORLDS.items():
+        path = out / f"{name}.toml"
+        path.write_text(to_toml(changed(config, changes)))
+        files = [part for kind in kinds for part in (f"--{kind}-csv", out / f"{name}-{kind}.csv")]
+        jobs = {f"{name}.csv": ["--years", "30", "--seeds", str(SEEDS), "--csv", out / f"{name}.csv", *files]}
+        if name == "base":
+            jobs = {"base.txt": ["--check"], **jobs}
+        for result, options in jobs.items():
+            if not (out / result).exists():
+                done = subprocess.run([args.binary, "--config", path, *options], capture_output=True, text=True)
+                if done.returncode and result != "base.txt":
+                    sys.exit(f"{name}: {done.stderr or done.stdout}")
+                if result == "base.txt":
+                    (out / result).write_text(done.stdout + done.stderr)
+                print(f"{result}: готово", file=sys.stderr, flush=True)
+    goods = (*GOODS, "shows", "phones", "housing", "furniture", "medicine", "lessons")
+    words = dict(zip(goods, ("Еда", "Одежда", "Инструменты", "Билеты", "Телефоны", "Дом", "Мебель", "Врачи", "Учителя")))
+    title = lambda name: HIRING_WORLDS[name][0]
+    annual, monthly, hires = {}, {}, {}
+    for name in HIRING_WORLDS:
+        found = annual[name] = {}
+        for kind in ("quality", "firms"):
+            for row in read(out / f"{name}-{kind}.csv"):
+                found.setdefault((int(row["year"]), row["name"]), {})[row["seed"]] = row["value"]
+        monthly[name] = by_seed(read(out / f"{name}.csv"))
+        hires[name] = read(out / f"{name}-hires.csv")
+    seeds = list(monthly["base"])
+    end = max(row["day"] for row in next(iter(monthly["base"].values())))
+
+    def around(values):
+        """Среднее и половина 95% интервала. Миров бывает меньше 20: не во всех нанимали."""
+        freedom = len(values) - 1
+        quantile = next(t for limit, t in T95_SMALL if freedom >= limit)
+        return mean(values), quantile * statistics.stdev(values) / math.sqrt(len(values))
+
+    def diff(new, old, digits, scale=1):
+        center, half = around([(a - b) * scale for a, b in zip(new, old, strict=True)])
+        mark = "**" if abs(center) > half else ""
+        return f"{mark}{center:+.{digits}f}{mark} ({center - half:.{digits}f}…{center + half:.{digits}f})".replace("-", "−")
+
+    def once(name, year, key):
+        return [annual[name].get((year, key), {}).get(seed) or 0 for seed in seeds]
+
+    def over(name, years, key):
+        """Среднее за год по нескольким годам в каждом мире."""
+        return [mean(values) for values in zip(*(once(name, year, key) for year in years))]
+
+    def yearly(name, year, key):
+        return [mean([r[key] or 0 for r in rows if (year - 1) * YEAR < r["day"] <= year * YEAR]) for rows in monthly[name].values()]
+
+    def level(values, digits, scale=1):
+        if len(values) < 2:
+            return "–"
+        center, half = around([value * scale for value in values])
+        return f"{center:.{digits}f} ({center - half:.{digits}f}…{center + half:.{digits}f})".replace("-", "−")
+
+    def average(name, year, key, digits, scale=1):
+        values = list(annual[name].get((year, key), {}).values())
+        return f"{mean(values) * scale:.{digits}f}" if values else "–"
+
+    def kept(name, first, last, good=None):
+        """Доля оставшихся через полгода по мирам. Мир, где в эти годы не нанимали, пропускаем: `None`."""
+        found = {seed: [] for seed in seeds}
+        for row in hires[name]:
+            if first <= (row["day"] - 1) // YEAR + 1 <= last and row["day"] + 180 <= end and good in (None, row["good"]):
+                found[row["seed"]].append(row["days"] is None or row["days"] >= 180)
+        return [mean(values) if values else None for values in found.values()]
+
+    def lifetime(name, years):
+        """Сколько прожили закрывшиеся за эти годы фирмы."""
+        found = []
+        for i in range(len(seeds)):
+            counts = [sum(once(name, y, f"closed_{key}")[i] for key in ("bankrupt", "unprofitable", "deserted")) for y in years]
+            days = [once(name, y, "closed_days")[i] for y in years]
+            found.append(sum(c * d for c, d in zip(counts, days)) / sum(counts) if sum(counts) else None)
+        return found
+
+    prices = {good: mean(yearly("hiring.no_firms", 5, f"{good}_price")) for good in goods}
+    total = lambda columns: [sum(values) / COIN for values in zip(*columns)]
+    sold = lambda n, y: total([price * x for x in yearly(n, y, f"{good}_sales")] for good, price in prices.items())
+    by_poor = lambda n, y: total([price * x / 12 for x in once(n, y, f"{good}_sold_fifth1")] for good, price in prices.items())
+    decade = lambda y: range(max(2, y - 9), y + 1)
+    metrics = {
+        "Фирм с работниками": (lambda n, y: once(n, y, "firms"), 1, 1),
+        "Из них от двух человек": (lambda n, y: once(n, y, "teams"), 1, 1),
+        "В самой большой работников": (lambda n, y: once(n, y, "largest"), 1, 1),
+        "Работников, в среднем за год": (lambda n, y: once(n, y, "days_hired"), 1, 1),
+        "Безработных, %": (lambda n, y: once(n, y, "jobless"), 2, 100),
+        "Осталось через полгода, % нанятых за 8 лет до этого": (lambda n, y: kept(n, y - 8, y - 1), 1, 100),
+        "Прожили закрывшиеся за 9–10 лет фирмы, дней": (lambda n, y: lifetime(n, decade(y)), 0, 1),
+        "Продано за месяц, тыс. монет в ценах 5-го года": (sold, 1, 0.001),
+        "Из них беднейшим 20%": (by_poor, 2, 0.001),
+        "Голодных, %": (lambda n, y: yearly(n, y, "hungry_share"), 2, 100),
+        "Голодных среди беднейших 20%, %": (lambda n, y: once(n, y, "hungry_fifth1"), 2, 100),
+        "Джини": (lambda n, y: yearly(n, y, "money_gini"), 3, 1),
+        "У богатых 10%, % денег": (lambda n, y: yearly(n, y, "top10_money_share"), 1, 100),
+        "Доход одиночек, монет в день": (lambda n, y: once(n, y, "income_masters"), 3, 1 / COIN),
+        "Доход работников, монет в день": (lambda n, y: [annual[n].get((y, "income_hired"), {}).get(s) for s in seeds], 3, 1 / COIN),
+        "Голодных одиночек, %": (lambda n, y: once(n, y, "hungry_masters"), 2, 100),
+        "Мастеров беднее стоимости еды": (lambda n, y: yearly(n, y, "poor_masters"), 1, 1),
+    }
+
+    def gap(new, old, digits, scale):
+        """Пары, где показатель есть в обоих мирах."""
+        pairs = [(a, b) for a, b in zip(new, old) if a is not None and b is not None]
+        note = "" if len(pairs) == len(new) else f", миров {len(pairs)}"
+        return diff([a for a, _ in pairs], [b for _, b in pairs], digits, scale) + note if len(pairs) > 1 else "–"
+
+    known = lambda values: [value for value in values if value is not None]
+    print("Парные разницы на одних и тех же seed, в скобках 95% интервал. Жирным – интервал не включает ноль.\n\n## Критерии (10 лет)\n")
+    text = (out / "base.txt").read_text()
+    print("\n".join(line for line in text.splitlines() if re.match(r"^(да|нет|НЕТ)\s|^дополнительно|^Внимание|^Выполнено", line)))
+    pairs = (("hiring.steady", "hiring.old"), ("hiring.reach", "hiring.old"), ("base", "hiring.old"), ("base", "hiring.steady"), ("base", "hiring.reach"), ("base", "hiring.no_firms"))
+    for year in (10, 30):
+        print(f"\n## {year}-й год: четыре мира и вклад правил\n")
+        rows = []
+        for word, (value, d, s) in metrics.items():
+            levels = [level(known(value(n, year)), d, s) for n in ("hiring.old", "hiring.steady", "hiring.reach", "base")]
+            has_solo = not word.startswith(("Фирм", "Из них от", "В самой", "Работников", "Безраб", "Осталось", "Прожили", "Доход работ", "Мастеров"))
+            gaps = [gap(value(a, year), value(b, year), d, s) if b != "hiring.no_firms" or has_solo else "–" for a, b in pairs]
+            rows.append([word, *levels, *gaps])
+        table(["", *map(title, ("hiring.old", "hiring.steady", "hiring.reach", "base")), *(f"{title(a)} − {title(b)}" for a, b in pairs)], rows)
+
+    four = ("hiring.old", "hiring.steady", "hiring.reach", "base")
+    years = (1, 2, 3, 5, 10, 15, 20, 25, 30)
+    print("\n## Надолго ли нанимают\n\nДоля оставшихся через полгода, %, в среднем по мирам, и число наймов во всех мирах.\n")
+    spans = ((2, 9), (10, 19), (20, 29))
+    count = lambda n, first, last, good=None: sum(first <= (r["day"] - 1) // YEAR + 1 <= last and good in (None, r["good"]) for r in hires[n])
+    cell = lambda n, a, b, good=None: f"{level(known(kept(n, a, b, good)), 0, 100)}; {count(n, a, b, good)}"
+    rows = [[f"{a}–{b}", "все", *(cell(n, a, b) for n in four)] for a, b in spans]
+    rows += [[f"{a}–{b}", words[g], *(cell(n, a, b, g) for n in four)] for a, b in spans for g in goods if any(count(n, a, b, g) for n in four)]
+    table(["Годы", "Товар", *map(title, four)], rows)
+    print("\nПочему ушли раньше полугода, % всех наймов за годы 2–9 и 20–29.\n")
+    reasons = {"товар залежался": "stale", "не окупались": "loss", "фирма закрылась": "closed", "в своё дело": "own_business", "в другую фирму": "other_firm"}
+    def left(n, first, last):
+        ours = [r for r in hires[n] if first <= (r["day"] - 1) // YEAR + 1 <= last]
+        return [f"{100 * mean([r['reason'] == key and r['days'] < 180 for r in ours]):.0f}" if ours else "–" for key in reasons.values()]
+    table(["Мир", "Годы", *reasons], [[title(n), f"{a}–{b}", *left(n, a, b)] for n in four for a, b in ((2, 9), (20, 29))])
+    print("\n## Продажи до и после первого найма\n\nВ день, в среднем за месяц, годы 1–9. Только мастера, которые полгода до и полгода после занимались этим делом.\n")
+    months = [f"sold_before_m{m}" for m in (6, 3, 2, 1)] + [f"sold_after_m{m}" for m in (1, 2, 3, 6)] + ["made_before_m1", "made_after_m3", "made_after_m6"]
+    rows = []
+    for n in four:
+        for g in goods:
+            whole = [r for r in hires[n] if r["is_first"] and r["good"] == g and r["day"] <= 9 * YEAR and r["sold_before_m6"] is not None and r["sold_after_m6"] is not None]
+            if len(whole) >= 10:
+                rows.append([title(n), words[g], str(len(whole)), *(f"{mean([r[m] for r in whole]):.2f}" for m in months)])
+    table(["Мир", "Товар", "Наймов", "за 6-й месяц до", "3-й", "2-й", "последний", "1-й после", "2-й", "3-й", "6-й", "выпуск до", "через 3 месяца", "через 6"], rows)
+
+    print("\n## Фирмы по годам: фирм / работников\n")
+    shown = [g for g in goods if g != "shows"]
+    table(["Мир", "Год", "всего", *(words[g] for g in shown)], [[title(n), str(y), f"{average(n, y, 'firms', 1)} / {average(n, y, 'hired', 1)}", *(f"{average(n, y, f'firms_{g}', 1)} / {average(n, y, f'hired_{g}', 1)}" for g in shown)] for n in four for y in years])
+    print("\nРазмеры в 10-м и 30-м году, фирм.\n")
+    sizes = {"1": "1", "2_4": "2–4", "5_9": "5–9", "10_14": "10–14", "15_20": "15–20"}
+    table(["Мир", "Год", *sizes.values()], [[title(n), str(y), *(average(n, y, f"size_{key}", 2) for key in sizes)] for n in four for y in (10, 30)])
+    print("\nЗакрытия за год.\n")
+    closed = {"разорились": "bankrupt", "невыгодны владельцу": "unprofitable", "остались без людей": "deserted", "никого не наняли": "never_hired"}
+    table(["Мир", "Годы", *closed], [[title(n), f"{a}–{b}", *(f"{mean(over(n, range(a, b + 1), f'closed_{key}')):.2f}" for key in closed.values())] for n in four for a, b in ((1, 10), (11, 20), (21, 30))])
+
+    print("\n## Сколько продают 10 крупнейших продавцов, %\n\nВ скобках – сколько мастеров дают 80%.\n")
+    top = lambda n, y, g: f"{average(n, y, f'top10_sellers_{g}', 1, 100)} ({average(n, y, f'{g}_makers', 0)})"
+    table(["Мир", "Год", *words.values()], [[title(n), str(y), *(top(n, y, g) for g in goods)] for n in (*four, "hiring.no_firms") for y in (10, 20, 30)])
+    print("\nОба правила минус 3а и минус без фирм, п. п.\n")
+    table(["Год", "Минус", *(words[g] for g in goods)], [[str(y), title(n), *(diff(once("base", y, f"top10_sellers_{g}"), once(n, y, f"top10_sellers_{g}"), 1, 100) for g in goods)] for y in (10, 30) for n in ("hiring.old", "hiring.no_firms")])
+
+    print("\n## Встречи, где покупатель обошёл всех, %\n\nВсе встречи / встречи с фирмами, мир с обоими правилами.\n")
+    table(["Год", *words.values()], [[str(y), *(f"{average('base', y, f'unavoidable_{g}', 0, 100)} / {average('base', y, f'unavoidable_firms_{g}', 0, 100)}" for g in goods)] for y in years])
+    print("\nКакая доля встреч и продаж приходится на фирмы, %.\n")
+    table(["Мир", "Год", *words.values()], [[title(n), str(y), *(f"{average(n, y, f'met_firms_{g}', 1, 100)} / {average(n, y, f'sold_by_firms_{g}', 1, 100)}" for g in goods)] for n in ("hiring.steady", "base") for y in (10, 20, 30)])
+
+    print("\n## Почему пропадают фирмы\n\nМастера без фирмы, в среднем за месяц: что мешает нанять.\n")
+    barriers = {"не разбирают": "no_demand", "разбирают недавно": "short_demand", "не окупится": "does_not_pay", "мало денег": "no_money", "ничего": "ready"}
+    for n in ("base", "hiring.old"):
+        print(f"\n{title(n)}\n")
+        table(["Товар", "Год", *barriers, "наймов в год", "работников"], [[words[g], str(y), *(f"{mean(once(n, y, f'barrier_{key}_{g}')):.1f}" for key in barriers.values()), f"{count(n, y, y, g) / len(seeds):.1f}", average(n, y, f"hired_{g}", 1)] for g in ("clothes", "tools", "housing") for y in (2, 5, 8, 10, 12, 15, 18, 20, 22, 25, 28, 30)])
+
+    print("\n## Польза торговцев (критерий 27) с фирмами и без них\n\nПродано с торговцами минус без них, % к миру без них, в ценах 5-го года.\n")
+    def traders(with_them, without, y):
+        return [100 * (a / b - 1) for a, b in zip(sold(with_them, y), sold(without, y))]
+    trios = {"оба правила": ("base", "hiring.idle"), "3а": ("hiring.old", "hiring.old_idle"), "без фирм": ("hiring.no_firms", "hiring.no_firms_idle")}
+    rows = []
+    for y in years:
+        gains = {word: traders(*names, y) for word, names in trios.items()}
+        rows.append([str(y), *(level(gain, 1) for gain in gains.values()), diff(gains["оба правила"], gains["без фирм"], 1), diff(gains["3а"], gains["без фирм"], 1)])
+    table(["Год", *trios, "оба правила − без фирм", "3а − без фирм"], rows)
+
+    print("\n## По годам: оба правила минус 3а\n")
+    shown = ("Работников, в среднем за год", "Продано за месяц, тыс. монет в ценах 5-го года", "Из них беднейшим 20%", "Голодных среди беднейших 20%, %", "Джини", "Доход одиночек, монет в день", "Мастеров беднее стоимости еды")
+    table(["Год", *shown], [[str(y), *(diff(value("base", y), value("hiring.old", y), d, s) for value, d, s in map(metrics.get, shown))] for y in years])
+
+
 def command_neighbours(args, config):
     """Разведочные меры: критерий 10 они не заменяют, а помогают понять его результат."""
     side = math.ceil(math.sqrt(config["population"]))
@@ -2217,7 +2434,7 @@ def command_neighbours(args, config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers", "trends", "neighbours", "rework", "growth", "quality", "money", "home", "care", "trade", "firms"))
+    parser.add_argument("command", choices=("run", "table", "compare", "traits", "ambition", "movers", "trends", "neighbours", "rework", "growth", "quality", "money", "home", "care", "trade", "firms", "hiring"))
     parser.add_argument("--out", type=Path, default=ROOT / "out/calibration", help="папка результатов")
     parser.add_argument("--config", type=Path, default=ROOT / "configs/default.toml")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/economy")
@@ -2246,6 +2463,7 @@ def main():
         "care": command_care,
         "trade": command_trade,
         "firms": command_firms,
+        "hiring": command_hiring,
     }
     commands[args.command](args, config)
 
