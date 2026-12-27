@@ -260,12 +260,12 @@ FIRM_NUMBERS = {
 # Этап 3а.1: наём по продажам за три месяца и прилавки. Последние три мира – чтобы понять, мешают ли фирмы торговцам.
 OLD_HIRING = {"switches.steady_hiring": False, "switches.firm_reach": False}
 HIRING_WORLDS = {
-    "base": ("оба правила", {}),
+    "base": ("оба правила", {"switches.steady_hiring": True}),
     "hiring.old": ("3а", OLD_HIRING),
-    "hiring.steady": ("только долгие продажи", {"switches.firm_reach": False}),
+    "hiring.steady": ("только долгие продажи", {"switches.steady_hiring": True, "switches.firm_reach": False}),
     "hiring.reach": ("только прилавки", {"switches.steady_hiring": False}),
     "hiring.no_firms": ("без фирм", {"switches.firms": False}),
-    "hiring.idle": ("оба правила, без торговцев", {"switches.traders": False}),
+    "hiring.idle": ("оба правила, без торговцев", {"switches.steady_hiring": True, "switches.traders": False}),
     "hiring.old_idle": ("3а, без торговцев", OLD_HIRING | {"switches.traders": False}),
     "hiring.no_firms_idle": ("без фирм и торговцев", {"switches.firms": False, "switches.traders": False}),
 }

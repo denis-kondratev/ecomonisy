@@ -753,6 +753,7 @@ pub(crate) mod tests {
     #[test]
     fn place_is_judged_by_the_smaller_share_of_sales() {
         let mut world = workshop(10);
+        world.config.switches.steady_hiring = true;
         let output = world.business_output(OWNER);
         (world.bots.sales[OWNER], world.bots.capacity[OWNER]) = (0.9 * output, output);
         world.bots.steady_sales[OWNER] = 0.6 * output;
