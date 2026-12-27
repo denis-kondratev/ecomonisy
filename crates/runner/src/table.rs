@@ -335,7 +335,7 @@ const GOOD_COLUMNS: [&str; 18] = [
 ];
 
 /// Фирмы и работа.
-const FIRM_COLUMNS: [&str; 18] = [
+const FIRM_COLUMNS: [&str; 19] = [
     "firms",
     "teams",
     "largest_firm",
@@ -352,6 +352,7 @@ const FIRM_COLUMNS: [&str; 18] = [
     "firms_never_hired",
     "wage",
     "contribution",
+    "speedup",
     "firm_money",
     "written_off",
 ];
@@ -435,6 +436,7 @@ fn row(seed: u32, stats: &Stats) -> Vec<String> {
     values.push(firms.opened.to_string());
     values.extend(firms.closed.map(|count| count.to_string()));
     values.extend([firms.wage, firms.contribution].map(|value| value.to_string()));
+    values.push(optional(firms.speedup));
     values.extend([firms.money, firms.written_off].map(|money| money.to_string()));
     for good in &stats.goods {
         // Пустая ячейка – товара ещё нет или его пока никто не делает.

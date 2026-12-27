@@ -101,6 +101,10 @@ pub struct FirmStats {
     /// Средняя зарплата работника и то, что он приносит.
     pub wage: f64,
     pub contribution: f64,
+    /// Во сколько раз больше успевает каждый в фирмах, вместе с владельцами: в среднем на человека и там, где
+    /// больше всего. `None` – никто не нанят.
+    pub speedup: Option<f64>,
+    pub best_speedup: Option<f64>,
     /// Доля зарплат в выручке фирм за месяц. `None` – выручки не было.
     pub wage_share: Option<f64>,
     /// Деньги на счетах фирм, долги разорившихся перед работниками и сколько таких долгов списано за месяц.
@@ -579,6 +583,7 @@ impl World {
             written_off: self.month.written_off,
             ..FirmStats::default()
         };
+        let mut speedups = 0.0;
         for bot in 0..self.bots.len() {
             let workers = self.staff(bot).len() as u32;
             stats.firms += u32::from(workers > 0);
@@ -594,6 +599,9 @@ impl World {
             }
             if workers > 0 {
                 stats.contribution += self.staff_contribution(bot);
+                let speedup = self.speedup(bot);
+                speedups += speedup * f64::from(workers + 1);
+                stats.best_speedup = Some(stats.best_speedup.map_or(speedup, |best| best.max(speedup)));
             }
             let has_business = self.works_for_self(bot) && !self.is_training(bot);
             if has_business && self.may_hire(bot) && self.sells_well(bot) {
@@ -603,6 +611,7 @@ impl World {
             stats.poor_masters +=
                 u32::from(has_business && self.bots.income[bot] < self.daily_food_cost(bot));
         }
+        stats.speedup = (stats.firms > 0).then(|| speedups / f64::from(stats.hired + stats.firms));
         stats.wage /= f64::from(stats.hired.max(1));
         stats.contribution /= f64::from(stats.hired.max(1));
         stats

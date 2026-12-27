@@ -34,6 +34,9 @@ struct Totals {
     wages: f64,
     revenue: f64,
     contribution: f64,
+    /// Дни людей в фирмах с работниками и во сколько раз больше они успевали, сумма по дням.
+    team_days: f64,
+    speedup: f64,
     /// Что мешало нанять первого работника, по товарам и `HiringBarrier::ALL`: сумма по месяцам.
     barriers: [[f64; HiringBarrier::ALL.len()]; Good::COUNT],
     /// Почему новичок окупается или нет: мастера без фирмы, чей товар разбирают, по товарам и месяцам.
@@ -61,6 +64,10 @@ pub struct FirmYear {
 }
 
 impl FirmYear {
+    pub fn value(&self, name: &str) -> Option<f64> {
+        self.named().into_iter().find(|(key, _)| key == name).map(|(_, value)| value)
+    }
+
     pub fn named(&self) -> Vec<(String, f64)> {
         let mut rows = self.rows.clone();
         rows.extend([
@@ -99,6 +106,11 @@ impl FirmDiary {
             if let Some(firm) = world.firm_view(bot) {
                 totals.contribution += firm.contribution;
                 totals.wages += firm.payroll;
+                if firm.workers > 0 {
+                    let people = f64::from(firm.workers) + 1.0;
+                    totals.team_days += people;
+                    totals.speedup += people * firm.speedup;
+                }
             }
         }
         for purchase in world.purchases() {
@@ -199,6 +211,9 @@ impl FirmDiary {
         if closed > 0.0 {
             add("closed_days".into(), totals.closed_days / closed);
             add("closed_workers".into(), totals.closed_workers / closed);
+        }
+        if totals.team_days > 0.0 {
+            add("speedup".into(), totals.speedup / totals.team_days);
         }
         if totals.wages > 0.0 {
             add("wage".into(), totals.wages / totals.roles[2].0.max(1.0));
@@ -305,7 +320,7 @@ mod tests {
     }
 
     fn value(year: &FirmYear, name: &str) -> f64 {
-        year.named().into_iter().find(|(key, _)| key == name).unwrap_or_else(|| panic!("нет {name}")).1
+        year.value(name).unwrap_or_else(|| panic!("нет {name}"))
     }
 
     #[test]
@@ -325,6 +340,7 @@ mod tests {
         assert!(value(year, "wage") > 0.0 && value(year, "wage_share") > 0.0);
         assert!((0.0..=1.0).contains(&value(year, "sold_by_firms_clothes")));
         assert!(value(year, "newcomer_cases_clothes") > 0.0 && value(year, "newcomer_wage_clothes") > 0.0);
+        assert!((1.0..2.0).contains(&value(year, "speedup")));
         assert!((0.0..=1.0).contains(&value(year, "newcomer_pays_as_is_clothes")));
         assert!(years[0].closed <= year.closed && year.ambition_gap.is_some());
         assert!(year.named().iter().all(|(_, value)| value.is_finite()));

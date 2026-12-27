@@ -154,6 +154,8 @@ pub struct FirmView {
     pub sales: f64,
     pub steady_sales: f64,
     pub output: f64,
+    /// Во сколько раз больше успевает сегодня каждый, чем успел бы один.
+    pub speedup: f64,
     pub days: u32,
 }
 
@@ -301,6 +303,7 @@ impl World {
             sales: self.bots.sales[owner],
             steady_sales: self.bots.steady_sales[owner],
             output: self.business_output(owner),
+            speedup: self.speedup(owner),
             days: self.day - firm.opened_on,
         })
     }

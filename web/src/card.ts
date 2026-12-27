@@ -32,9 +32,10 @@ function describeJob({ employer, wage, jobless, firm }: Bot): [string, string][]
     ["Продаёт сейчас, в день", twoDigits(firm.sales)],
     ["Продаёт в среднем за три месяца", twoDigits(firm.steadySales)],
     ["Может сделать, в день", twoDigits(firm.output)],
+    ["Вместе каждый успевает больше, раз", twoDigits(firm.speedup)],
     ["Ставка за силу 1, монет в день", price(firm.wage)],
     ["Платит всем, монет в день", price(firm.payroll)],
-    ["Работники приносят, монет в день", price(firm.contribution)],
+    ["Работники вместе приносят, монет в день", price(firm.contribution)],
     ["На счёте фирмы, монет", price(firm.money)],
   ];
 }

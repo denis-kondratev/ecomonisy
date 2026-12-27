@@ -74,6 +74,7 @@ export class Dashboard {
       "Фирмы и работа",
       "Мастер, чей товар разбирают, нанимает работников, платит им и сам ищет, какая зарплата нужна. Уволенный " +
         "ищет работу или открывает своё дело. Работник приносит больше, чем получает, – иначе его увольняют. " +
+        "Чем больше людей работает вместе, тем больше успевает каждый. " +
         "Закрытые фирмы – за последние 12 месяцев.",
     );
     const trade = add(
@@ -372,6 +373,21 @@ export class Dashboard {
         axisFormat: priceAxis,
         height: SMALL,
         minTop: 0,
+      }),
+      new MonthlyChart(firms, {
+        title: "Во сколько раз больше успевает каждый",
+        series: [
+          { name: "в среднем", color: FIRM_COLOR, value: firmLine(({ speedup }) => speedup) },
+          {
+            name: "в лучшей фирме",
+            color: NEUTRAL,
+            value: firmLine(({ bestSpeedup }) => bestSpeedup),
+          },
+        ],
+        format: twoDigits,
+        axisFormat: twoDigits,
+        height: SMALL,
+        minTop: 1.5,
       }),
       new MonthlyChart(firms, {
         title: "Почему закрылись, за год",

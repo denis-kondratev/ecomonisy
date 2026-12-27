@@ -315,6 +315,11 @@ test("фирмы на карте, в карточке и в показателя
   expect(card.get("Работников")).toMatch(/^[1-9]/);
   expect(card.get("Продаёт в среднем за три месяца")).toMatch(/^\d+,\d\d$/);
   expect(owner.firm?.output).toBeGreaterThan(0);
+  expect(card.get("Вместе каждый успевает больше, раз")).toMatch(/^1,\d\d$/);
+  const speedups = bots.filter(({ firm }) => firm?.workers).map(({ firm }) => firm?.speedup ?? 0);
+  expect(firms?.bestSpeedup).toBeCloseTo(Math.max(...speedups), 9);
+  expect(firms?.speedup).toBeGreaterThanOrEqual(1);
+  expect(firms?.speedup).toBeLessThanOrEqual(firms?.bestSpeedup ?? 0);
   expect(firms?.steadilyBusy).toBeLessThanOrEqual(firms?.busy ?? 0);
   expect(new Map(describeBot(jobless)).get("Работа")).toContain("ищет");
 });

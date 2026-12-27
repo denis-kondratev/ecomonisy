@@ -2,7 +2,7 @@
 //! 11–13 из `docs/plans/stage-2b.md`, 14–16 из `docs/plans/stage-2c.md`,
 //! 17–18 из `docs/plans/stage-2c1.md`, 19–20 из `docs/plans/stage-2d1.md`, 21–24 и новый способ мерить 14 из
 //! `docs/plans/stage-2d2.md`, 25–27 из `docs/plans/stage-2g.md`, 28–31 из
-//! `docs/plans/stage-3a.md`, 32 из `docs/plans/stage-3a1.md`. Пороги меняются только вместе с планом.
+//! `docs/plans/stage-3a.md`, 32 из `docs/plans/stage-3a1.md`, 33–34 из `docs/plans/stage-3a2.md`. Пороги меняются только вместе с планом.
 
 use std::time::Duration;
 
@@ -46,6 +46,8 @@ const MIN_CLOSED: f64 = 3.0;
 const MIN_JOBLESS: f64 = 0.01;
 const MAX_JOBLESS: f64 = 0.2;
 const MIN_KEPT: f64 = 0.5;
+/// На столько голодных среди бедных может быть больше, чем без фирм.
+const MAX_EXTRA_HUNGRY: f64 = 0.01;
 /// Малые покупки округляются вверх, поэтому у самой границы средняя цена бывает чуть выше неё.
 const AT_FLOOR: f64 = 2.0 * MIN_PRICE;
 
@@ -508,6 +510,39 @@ pub fn evaluate_firms(results: &[Result<Run, String>], solo: &[Result<Run, Strin
     ]
 }
 
+/// Разделение труда. `solo` – те же миры, где никто не нанимает, `long` и `long_solo` – оба за 30 лет.
+pub fn evaluate_division(
+    results: &[Result<Run, String>],
+    solo: &[Result<Run, String>],
+    long: &[Result<Run, String>],
+    long_solo: &[Result<Run, String>],
+) -> Vec<Criterion> {
+    let gap = |with: &[Result<Run, String>], without: &[Result<Run, String>], name: &str| {
+        let last = |runs| last_firms(runs, |year| year.value(name));
+        let pairs = last(with).zip(last(without));
+        Interval::of(pairs.map(|(with, without)| with.iter().zip(without).map(|(a, b)| a - b).collect()))
+    };
+    let clothes = gap(results, solo, "top10_sellers_clothes");
+    let tools = gap(results, solo, "top10_sellers_tools");
+    let hungry = gap(long, long_solo, "hungry_fifth1");
+    vec![
+        Criterion {
+            name: "Производство сходится к немногим: доля 10 крупнейших продавцов минус то же без фирм",
+            threshold: "оба интервала выше нуля".into(),
+            measured: format!("одежда {}, инструменты {}", show(clothes, 3), show(tools, 3)),
+            passed: is_positive(clothes) && is_positive(tools),
+            for_reference: false,
+        },
+        Criterion {
+            name: "Бедным не хуже: доля голодных в беднейшей пятой части в 30-м году минус то же без фирм",
+            threshold: format!("верхний край ниже {MAX_EXTRA_HUNGRY}"),
+            measured: show(hungry, 4),
+            passed: hungry.is_some_and(|gap| gap.mean + gap.half < MAX_EXTRA_HUNGRY),
+            for_reference: false,
+        },
+    ]
+}
+
 fn last_firms(runs: &[Result<Run, String>], value: impl Fn(&FirmYear) -> Option<f64>) -> Option<Vec<f64>> {
     runs.iter().map(|run| value(run.as_ref().ok()?.firm_years.last()?)).collect()
 }
@@ -524,16 +559,15 @@ fn kept_hires(results: &[Result<Run, String>]) -> Option<Interval> {
     Interval::of(Some(runs.iter().filter_map(|run| kept_share(&run.hires, last_day(run))).collect()))
 }
 
-/// Что стоит за критериями 28–31.
+/// Что стоит за критериями 28–33.
 pub fn firm_details(results: &[Result<Run, String>]) -> Vec<String> {
-    let named = |name: &str, digits: usize| {
-        let value = |year: &FirmYear| Some(year.named().into_iter().find(|(key, _)| key == name)?.1);
-        show(Interval::of(last_firms(results, value)), digits)
-    };
+    let named =
+        |name: &str, digits: usize| show(Interval::of(last_firms(results, |year| year.value(name))), digits);
     vec![
         format!("фирм с работниками: {}, работников: {}", named("firms", 1), named("hired", 1)),
         format!("в самой большой фирме работников: {}", named("largest", 1)),
         format!("доля одежды, проданной фирмами: {}", named("sold_by_firms_clothes", 3)),
+        format!("во сколько раз больше успевает каждый в фирме: {}", named("speedup", 3)),
     ]
 }
 
@@ -769,7 +803,7 @@ pub fn price_floor_warnings<'a>(runs: impl Iterator<Item = &'a Run>) -> Vec<Stri
 
 pub fn print(criteria: &[Criterion]) {
     println!(
-        "\nКритерии готовности этапа 3а. 1–7, 17 и 24 – худшее значение по всем seed, 8–16, 18–23 и 25–31 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
+        "\nКритерии готовности этапа 3а.2. 1–7, 17 и 24 – худшее значение по всем seed, 8–16, 18–23 и 25–34 – среднее и 95% интервал, 10 – для справки.\nБазовый год – 2-й, для телефонов – 5-й: до него идёт первая волна."
     );
     for (number, criterion) in (1..).zip(criteria) {
         println!(
@@ -1130,8 +1164,9 @@ mod tests {
         criteria.extend(evaluate_care(&worlds, &worlds, &worlds));
         criteria.extend(evaluate_trade(&worlds, &worlds));
         criteria.extend(evaluate_firms(&worlds, &worlds));
+        criteria.extend(evaluate_division(&worlds, &worlds, &worlds, &worlds));
         let marks: Vec<bool> = criteria.iter().map(|criterion| criterion.for_reference).collect();
-        assert_eq!(marks, (1..=32).map(|number| number == 10).collect::<Vec<_>>());
+        assert_eq!(marks, (1..=34).map(|number| number == 10).collect::<Vec<_>>());
     }
 
     /// Дно ищем по всем мирам, голод – в среднем, а сорванный прогон или год без замера – не успех.
@@ -1270,6 +1305,34 @@ mod tests {
         assert_eq!(passed(5.0, 3.0, 0.1, 0.1, 1.0, 4), [true, true, true, true, false]);
         let failed = [Ok(good_run()), Err("сбой".to_string())];
         assert!(evaluate_firms(&failed, &failed).iter().all(|criterion| !criterion.passed));
+    }
+
+    #[test]
+    fn division_criteria_judge_each_measure_alone() {
+        let worlds = |clothes: f64, tools: f64, hungry: f64| -> Vec<Result<Run, String>> {
+            let world = |i: u32| {
+                let small = f64::from(i) * 0.0001;
+                let rows = [
+                    ("top10_sellers_clothes", clothes + small),
+                    ("top10_sellers_tools", tools + small),
+                    ("hungry_fifth1", hungry + small),
+                ];
+                let rows = rows.map(|(name, value)| (name.to_string(), value)).to_vec();
+                Ok(Run { firm_years: vec![FirmYear { rows, ..FirmYear::default() }], ..good_run() })
+            };
+            (0..5).map(world).collect()
+        };
+        // Разницы у всех миров почти одинаковы: интервал узкий, но не нулевой.
+        let solo: Vec<_> = (0..5).map(|_| worlds(0.2, 0.2, 0.05).swap_remove(0)).collect();
+        let passed = |clothes: f64, tools: f64, hungry: f64| {
+            let runs = worlds(clothes, tools, hungry);
+            evaluate_division(&runs, &solo, &runs, &solo).iter().map(|c| c.passed).collect::<Vec<_>>()
+        };
+        assert_eq!(passed(0.25, 0.25, 0.059), [true, true]);
+        assert_eq!(passed(0.25, 0.199, 0.04), [false, true]);
+        assert_eq!(passed(0.199, 0.25, 0.04), [false, true]);
+        assert_eq!(passed(0.25, 0.25, 0.0599), [true, false]);
+        assert!(evaluate_division(&solo, &solo, &[], &[]).iter().all(|criterion| !criterion.passed));
     }
 
     #[test]

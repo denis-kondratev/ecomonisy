@@ -187,6 +187,9 @@ export interface FirmStats {
   /** Монет в день: сколько работник получает и сколько приносит. */
   wage: number;
   contribution: number;
+  /** Во сколько раз больше успевает каждый в фирмах: в среднем и в лучшей. `null` – никто не нанят. */
+  speedup: number | null;
+  bestSpeedup: number | null;
   /** Доля зарплат в выручке фирм. `null` – выручки не было. */
   wageShare: number | null;
   /** Монет, которые фирмы остались должны, а потом не заплатили, за месяц. */
@@ -207,6 +210,8 @@ export interface Firm {
   sales: number;
   steadySales: number;
   output: number;
+  /** Во сколько раз больше успевает сегодня каждый, чем успел бы один. */
+  speedup: number;
 }
 
 /** Повозка торговца. */
@@ -370,6 +375,8 @@ interface CoreStats {
     closed: number[];
     wage: number;
     contribution: number;
+    speedup: number | null;
+    best_speedup: number | null;
     wage_share: number | null;
     written_off: number;
   } | null;
@@ -454,6 +461,8 @@ export function readStats(simulation: Simulation): Stats {
       closed: core.firms.closed,
       wage: core.firms.wage / MINOR_UNITS,
       contribution: core.firms.contribution / MINOR_UNITS,
+      speedup: core.firms.speedup,
+      bestSpeedup: core.firms.best_speedup,
       wageShare: core.firms.wage_share,
       writtenOff: core.firms.written_off / MINOR_UNITS,
     },
@@ -503,6 +512,7 @@ interface CoreBot {
     sales: number;
     steady_sales: number;
     output: number;
+    speedup: number;
   } | null;
   risk: number;
   resolve: number;
@@ -555,6 +565,7 @@ export function readBot(simulation: Simulation, bot: number): Bot {
       sales: core.firm.sales,
       steadySales: core.firm.steady_sales,
       output: core.firm.output,
+      speedup: core.firm.speedup,
     },
     risk: core.risk,
     traits: {
