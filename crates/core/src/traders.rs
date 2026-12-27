@@ -613,6 +613,11 @@ mod tests {
         }
         let fame = world.open_fair().fame;
         assert_eq!((fame[TRADER], fame[locals[0]], fame[locals[1]]), (300, 300, 50));
+        // Прилавки чужой фирмы приезжему не помогают.
+        world.bots.firm[locals[0]] = Some(crate::firms::Firm { workers: vec![60, 61], ..Default::default() });
+        let fame = world.open_fair().fame;
+        assert_eq!((fame[TRADER], fame[locals[0]]), (300, 900));
+        world.bots.firm[locals[0]] = None;
         world.bots.reach[TRADER] = 400.0;
         assert_eq!(world.open_fair().fame[TRADER], 400, "свою известность он не теряет");
         world.bots.reach[TRADER] = 20.0;

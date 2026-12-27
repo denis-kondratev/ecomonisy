@@ -351,11 +351,14 @@ impl World {
         Crowd::new(&weights)
     }
 
-    /// Известность каждого бота сегодня – его охват. Повозка приезжего бросается в глаза: его замечают не хуже,
-    /// чем самого известного местного продавца того же товара. `villages` – продавцы по сёлам.
+    /// Известность каждого бота сегодня – его охват, а у фирмы – ещё и по прилавку на каждого, кто в ней работает.
+    /// Повозка приезжего бросается в глаза: его замечают не хуже,
+    /// чем самого известного местного продавца того же товара, но без его прилавков. `villages` – продавцы по сёлам.
     pub(crate) fn fame(&self, villages: &[[Vec<usize>; Good::COUNT]]) -> Vec<u64> {
         let own = |bot: usize| self.bots.reach[bot].round() as u64;
-        let mut fame: Vec<u64> = (0..self.bots.len()).map(own).collect();
+        let stalls =
+            |bot: usize| if self.config.switches.firm_reach { 1 + self.staff(bot).len() as u64 } else { 1 };
+        let mut fame: Vec<u64> = (0..self.bots.len()).map(|bot| own(bot) * stalls(bot)).collect();
         if !self.config.switches.trader_fame {
             return fame;
         }

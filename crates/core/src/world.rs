@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::bots::Bots;
 use crate::firms::{Closure, Departure, FirmView, Hire};
 use crate::goods::{Qty, to_qty, to_units};
-use crate::market::{Purchase, Sales};
+use crate::market::{Meetings, Purchase, Sales};
 use crate::pricing::Earnings;
 use crate::rng::{Purpose, Rng};
 use crate::stats::MonthTotals;
@@ -40,6 +40,9 @@ pub struct World {
     /// Рейсы, которые закончились сегодня. Только для отчётов.
     #[serde(skip)]
     pub(crate) trips: Vec<Trip>,
+    /// Сегодняшние встречи покупателей с продавцами. Только для отчётов.
+    #[serde(skip)]
+    pub(crate) meetings: [Meetings; Good::COUNT],
     /// Фирмы, которых сегодня не стало. Только для отчётов.
     #[serde(skip)]
     pub(crate) closures: Vec<Closure>,
@@ -177,6 +180,7 @@ impl World {
             own_uses: Vec::new(),
             resales: Vec::new(),
             trips: Vec::new(),
+            meetings: Default::default(),
             closures: Vec::new(),
             hires: Vec::new(),
             departures: Vec::new(),

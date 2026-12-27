@@ -154,7 +154,7 @@ fn stage_three_a_world_is_unchanged() {
 /// Настройки этапа 3а.
 fn stage_three_a() -> WorldConfig {
     let mut config = default_world().config().clone();
-    config.switches.steady_hiring = false;
+    (config.switches.steady_hiring, config.switches.firm_reach) = (false, false);
     config
 }
 

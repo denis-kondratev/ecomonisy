@@ -1,6 +1,6 @@
 //! Фирмы, работники и безработные по годам: на них смотрят критерии 28, 29 и 31.
 
-use economy_core::{ClosureReason, DAYS_PER_YEAR, Good, WEALTH_GROUPS, World};
+use economy_core::{ClosureReason, DAYS_PER_YEAR, Good, Meetings, WEALTH_GROUPS, World};
 
 /// Размеры фирм по числу работников: нижняя граница и имя.
 const SIZES: [(u32, &str); 5] = [(1, "1"), (2, "2_4"), (5, "5_9"), (10, "10_14"), (15, "15_20")];
@@ -31,6 +31,8 @@ struct Totals {
     wages: f64,
     revenue: f64,
     contribution: f64,
+    /// Встречи покупателей с продавцами по товарам.
+    meetings: [Meetings; Good::COUNT],
     closed: [f64; ClosureReason::ALL.len()],
     closed_days: f64,
     closed_workers: f64,
@@ -102,6 +104,12 @@ impl FirmDiary {
                 totals.sold_by_firms[good] += units;
                 totals.revenue += purchase.cost as f64;
             }
+        }
+        for (sum, today) in totals.meetings.iter_mut().zip(world.meetings()) {
+            sum.all += today.all;
+            sum.unavoidable += today.unavoidable;
+            sum.firms += today.firms;
+            sum.unavoidable_firms += today.unavoidable_firms;
         }
         for closure in world.closures() {
             totals.closed[closure.reason as usize] += 1.0;
@@ -184,6 +192,16 @@ impl FirmDiary {
         for good in Good::ALL {
             let (key, sold) = (good.key(), &totals.sold[good as usize]);
             let all: f64 = sold.iter().sum();
+            // Встречи, где покупатель обошёл всех: там прилавки фирмы ничего не дают.
+            let meetings = totals.meetings[good as usize];
+            if meetings.all > 0 {
+                add(format!("unavoidable_{key}"), meetings.unavoidable as f64 / meetings.all as f64);
+                add(format!("met_firms_{key}"), meetings.firms as f64 / meetings.all as f64);
+            }
+            if meetings.firms > 0 {
+                let part = meetings.unavoidable_firms as f64 / meetings.firms as f64;
+                add(format!("unavoidable_firms_{key}"), part);
+            }
             add(format!("firms_{key}"), firms[good as usize]);
             add(format!("hired_{key}"), hired[good as usize]);
             if all > 0.0 {

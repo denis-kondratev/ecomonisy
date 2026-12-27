@@ -41,7 +41,7 @@ pub use goods::{Good, Goods, GoodsError, Place, Qty};
 pub use idle::SpendingStop;
 pub use ledger::{AccountId, COIN, Ledger, LedgerError, Money};
 pub use level::{Hold, LOWEST_CEILING, TOP_LEVEL};
-pub use market::Purchase;
+pub use market::{Meetings, Purchase};
 pub use phones::{PhoneBarrier, PhoneReason};
 pub use pricing::MIN_PRICE;
 pub use social::live_nearby;
