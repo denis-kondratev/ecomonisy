@@ -88,6 +88,57 @@ impl World {
     }
 }
 
+/// Что мешает мастеру без фирмы нанять первого работника. Нужно только для отчётов.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HiringBarrier {
+    /// Товар не разбирают.
+    NoDemand,
+    /// Разбирают, но недавно.
+    ShortDemand,
+    /// Работник не окупится.
+    DoesNotPay,
+    /// Столько своих денег он не вложит.
+    NoMoney,
+    /// Не мешает ничего, осталось решиться.
+    Ready,
+}
+
+impl HiringBarrier {
+    pub const ALL: [Self; 5] =
+        [Self::NoDemand, Self::ShortDemand, Self::DoesNotPay, Self::NoMoney, Self::Ready];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::NoDemand => "no_demand",
+            Self::ShortDemand => "short_demand",
+            Self::DoesNotPay => "does_not_pay",
+            Self::NoMoney => "no_money",
+            Self::Ready => "ready",
+        }
+    }
+}
+
+impl World {
+    /// `None` – у бота нет своего дела, в нём не нанимают или фирма уже есть.
+    pub fn hiring_barrier(&self, bot: usize) -> Option<HiringBarrier> {
+        if !self.may_hire(bot) || self.has_firm(bot) || self.is_training(bot) {
+            return None;
+        }
+        if !self.sells_well(bot) {
+            return Some(HiringBarrier::NoDemand);
+        }
+        if !self.needs_hands(bot) {
+            return Some(HiringBarrier::ShortDemand);
+        }
+        let (place, stake) = self.first_place(bot, self.usual_wage(self.home_village(bot)));
+        Some(match (place.pays_off, stake <= self.largest_stake(bot)) {
+            (false, _) => HiringBarrier::DoesNotPay,
+            (true, false) => HiringBarrier::NoMoney,
+            (true, true) => HiringBarrier::Ready,
+        })
+    }
+}
+
 /// Решения владельца.
 impl World {
     /// Вечер фирм: выплаты и наём раз в несколько дней, остальное – раз в месяц, в день решений владельца.
@@ -146,8 +197,7 @@ impl World {
             return Ok(());
         }
         let wage = self.usual_wage(self.home_village(bot));
-        let place = self.new_place(bot, wage, self.steady_share(bot));
-        let stake = place.cost + self.newcomer_reserve(wage);
+        let (place, stake) = self.first_place(bot, wage);
         if !place.pays_off || stake > self.largest_stake(bot) {
             return Ok(());
         }
@@ -157,6 +207,12 @@ impl World {
         self.plan_place(bot, place);
         self.month.firms_opened += 1;
         self.invest(bot, stake.ceil() as Money)
+    }
+
+    /// Место для первого работника и сколько денег нужно, чтобы открыть фирму.
+    fn first_place(&self, bot: usize, wage: f64) -> (NewPlace, f64) {
+        let place = self.new_place(bot, wage, self.steady_share(bot));
+        (place, place.cost + self.newcomer_reserve(wage))
     }
 
     /// Первая ставка: средний доход работающих жителей села на единицу их средней силы.
@@ -450,10 +506,13 @@ pub(crate) mod tests {
             (world.bots.ambition[OWNER], world.bots.risk[OWNER]) = (1.0, 1.0);
             world.bots.income.fill(100.0);
             change(&mut world);
+            let is_ready = world.hiring_barrier(OWNER) == Some(HiringBarrier::Ready);
             let money = world.wealth(OWNER);
             world.consider_firm(OWNER).unwrap();
             check(&world);
             assert_eq!(world.wealth(OWNER), money, "деньги только сменили счёт");
+            // Запрет после банкротства причиной не считается.
+            assert!(is_ready == world.has_firm(OWNER) || world.bots.no_firm_until[OWNER] > world.day);
             world.has_firm(OWNER)
         };
         assert!(opens(|_| ()));
