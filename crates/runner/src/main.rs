@@ -4,6 +4,7 @@ mod care;
 mod check;
 mod firms;
 mod growth;
+mod hires;
 mod idle;
 mod quality;
 mod table;
@@ -21,6 +22,7 @@ use clap::Parser;
 use economy_core::{BotView, DAYS_PER_MONTH, DAYS_PER_YEAR, Good, Hold, Money, Stats, World, WorldConfig};
 use firms::{FirmDiary, FirmYear};
 use growth::SkillDiary;
+use hires::{HireDiary, HireRecord};
 use idle::IdleDiary;
 use quality::{QualityDiary, QualityYear};
 use rayon::prelude::*;
@@ -70,7 +72,10 @@ struct Args {
     /// Куда записать, как живут фирмы, работники и безработные, за каждый год
     #[arg(long)]
     firms_csv: Option<PathBuf>,
-    /// Проверить критерии готовности этапа 3а. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
+    /// Куда записать каждый наём: продажи до и после, сколько работник пробыл и почему ушёл. Сводку печатает сразу
+    #[arg(long)]
+    hires_csv: Option<PathBuf>,
+    /// Проверить критерии готовности этапа 3а.1. Код выхода 1, если не выполнен хотя бы один, кроме 10: он для справки
     #[arg(long)]
     check: bool,
 }
@@ -97,6 +102,8 @@ pub struct Run {
     pub trade_years: Vec<TradeYear>,
     /// Фирмы, работники и безработные по годам.
     pub firm_years: Vec<FirmYear>,
+    /// Все наймы.
+    pub hires: Vec<HireRecord>,
     /// Почему замирают деньги: год и показатели, если их просили.
     pub idle_years: Vec<(u32, Vec<(String, f64)>)>,
     /// Самая большая доля ботов в одной профессии после 5-го года, какая это профессия и в какой день.
@@ -334,6 +341,12 @@ fn main() -> Result<ExitCode, AnyError> {
         table::write_firms_csv(path, results.iter().flatten())?;
         println!("Фирмы и работники по годам: {}", path.display());
     }
+    if let Some(path) = &args.hires_csv {
+        table::write_hires_csv(path, results.iter().flatten())?;
+        let hires: Vec<_> = results.iter().flatten().map(|run| (run.hires.as_slice(), days)).collect();
+        hires::summary(&hires).iter().for_each(|line| println!("{line}"));
+        println!("Наймы: {}", path.display());
+    }
     if let Some(path) = &args.bots_csv {
         table::write_bots_csv(path, results.iter().flatten())?;
         println!("Боты по годам: {}", path.display());
@@ -450,6 +463,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
     let mut care = CareDiary::default();
     let mut trade = TradeDiary::default();
     let mut firms = FirmDiary::default();
+    let mut hires = HireDiary::default();
     let mut idle = details.reasons.then(IdleDiary::default);
     let mut lowest_price = [f64::INFINITY; Good::COUNT];
     for _ in 0..days {
@@ -460,6 +474,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
         care.record(&world);
         trade.record(&world);
         firms.record(&world);
+        hires.record(&world);
         if let Some(idle) = &mut idle {
             idle.record(&world);
         }
@@ -495,6 +510,7 @@ fn run(config: WorldConfig, days: u32, details: Details) -> Result<Run, String> 
         crowding,
         trade_years: trade.finish(),
         firm_years: firms.finish(),
+        hires: hires.finish(),
         idle_years: idle.map_or(Vec::new(), IdleDiary::finish),
         wealth_years,
         rich_sellers,

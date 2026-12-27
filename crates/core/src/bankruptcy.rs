@@ -1,6 +1,6 @@
 //! Зарплата, увольнение, закрытие фирмы и её долги (раздел 7 описания).
 
-use crate::firms::{Closure, ClosureReason, Debt, Estate};
+use crate::firms::{Closure, ClosureReason, Debt, DepartureReason, Estate};
 use crate::goods::{Qty, UNIT};
 use crate::{AccountId, Good, Money, SimError, World};
 
@@ -80,6 +80,7 @@ impl World {
     /// всё это и товар на полке принадлежит работникам, пока долг не погашен.
     pub(crate) fn close_firm(&mut self, owner: usize, reason: ClosureReason) -> Result<(), SimError> {
         for worker in self.staff(owner).to_vec() {
+            self.note_departure(worker as usize, DepartureReason::Closed);
             self.dismiss(worker as usize)?;
         }
         let good = self.bots.profession[owner];

@@ -3,7 +3,7 @@ use std::cell::Cell;
 use serde::{Deserialize, Serialize};
 
 use crate::bots::Bots;
-use crate::firms::{Closure, FirmView};
+use crate::firms::{Closure, Departure, FirmView, Hire};
 use crate::goods::{Qty, to_qty, to_units};
 use crate::market::{Purchase, Sales};
 use crate::pricing::Earnings;
@@ -43,6 +43,11 @@ pub struct World {
     /// Фирмы, которых сегодня не стало. Только для отчётов.
     #[serde(skip)]
     pub(crate) closures: Vec<Closure>,
+    /// Кого сегодня наняли и кто ушёл из фирм. Только для отчётов.
+    #[serde(skip)]
+    pub(crate) hires: Vec<Hire>,
+    #[serde(skip)]
+    pub(crate) departures: Vec<Departure>,
     pub(crate) villages: Villages,
     /// Чем живут профессии в каждом селе, по сегодняшнему вечеру. Считается заново каждый день.
     #[serde(skip)]
@@ -173,6 +178,8 @@ impl World {
             resales: Vec::new(),
             trips: Vec::new(),
             closures: Vec::new(),
+            hires: Vec::new(),
+            departures: Vec::new(),
             villages,
             village_earnings: Vec::new(),
             sales_today: Default::default(),
@@ -190,6 +197,8 @@ impl World {
         self.goods.start_day();
         self.trips.clear();
         self.closures.clear();
+        self.hires.clear();
+        self.departures.clear();
         // Прошлые ответы верны, пока не изменились сами настройки: степени от них зависят.
         let powers = (self.config.production.capital_exponent, self.config.production.bare_hands);
         let powers = [powers.0, powers.1, self.config.production.labor_exponent];

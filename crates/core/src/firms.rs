@@ -90,6 +90,51 @@ pub struct Closure {
     pub debt: Money,
 }
 
+/// Наём. Нужен только для отчётов.
+#[derive(Clone, Copy, Debug)]
+pub struct Hire {
+    pub owner: usize,
+    pub worker: usize,
+    /// Нанимал ли владелец в эту фирму раньше.
+    pub is_first: bool,
+}
+
+/// Почему работник ушёл из фирмы.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepartureReason {
+    /// Уволен: товар залежался.
+    Stale,
+    /// Уволен: работники давно не окупаются.
+    Loss,
+    /// Фирма закрылась.
+    Closed,
+    /// Ушёл сам: в своё дело или в другую фирму.
+    OwnBusiness,
+    OtherFirm,
+}
+
+impl DepartureReason {
+    pub const ALL: [Self; 5] = [Self::Stale, Self::Loss, Self::Closed, Self::OwnBusiness, Self::OtherFirm];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Stale => "stale",
+            Self::Loss => "loss",
+            Self::Closed => "closed",
+            Self::OwnBusiness => "own_business",
+            Self::OtherFirm => "other_firm",
+        }
+    }
+}
+
+/// Уход работника. Нужен только для отчётов.
+#[derive(Clone, Copy, Debug)]
+pub struct Departure {
+    pub owner: usize,
+    pub worker: usize,
+    pub reason: DepartureReason,
+}
+
 /// Что видно о фирме снаружи. Деньги – за день.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct FirmView {
@@ -240,6 +285,22 @@ impl World {
     /// Фирмы, которых сегодня не стало.
     pub fn closures(&self) -> &[Closure] {
         &self.closures
+    }
+
+    /// Кого сегодня наняли.
+    pub fn hires(&self) -> &[Hire] {
+        &self.hires
+    }
+
+    /// Кто сегодня ушёл из фирм.
+    pub fn departures(&self) -> &[Departure] {
+        &self.departures
+    }
+
+    pub(crate) fn note_departure(&mut self, worker: usize, reason: DepartureReason) {
+        if let Some(owner) = self.employer(worker) {
+            self.departures.push(Departure { owner, worker, reason });
+        }
     }
 }
 

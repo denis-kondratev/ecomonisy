@@ -1,6 +1,7 @@
 //! Смена профессии (раздел 5 описания).
 
 use crate::budget::Savings;
+use crate::firms::DepartureReason;
 use crate::pricing::Earnings;
 use crate::rng::Purpose;
 use crate::search::PriceSearch;
@@ -81,6 +82,7 @@ impl World {
     /// Бот открывает своё дело. В прежней профессии – сразу, в новой сначала учится.
     pub(crate) fn change_profession(&mut self, bot: usize, profession: Good) -> Result<(), SimError> {
         let is_known = !self.works_for_self(bot) && self.bots.profession[bot] == profession;
+        self.note_departure(bot, DepartureReason::OwnBusiness);
         self.wind_up(bot)?;
         self.start_anew(bot, profession);
         if is_known {

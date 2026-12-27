@@ -1,6 +1,6 @@
 //! Наём: открытие фирмы, вакансии, ставка и поиск работы (раздел 7 описания).
 
-use crate::firms::{ClosureReason, Firm, NewPlace};
+use crate::firms::{ClosureReason, DepartureReason, Firm, Hire, NewPlace};
 use crate::goods::{Qty, to_units};
 use crate::rng::Purpose;
 use crate::{DAYS_PER_MONTH, Good, Money, SimError, World};
@@ -187,8 +187,11 @@ impl World {
     /// Бот бросает прежнее дело или место и со следующего утра работает на фирму.
     pub(crate) fn hire(&mut self, bot: usize, owner: usize) -> Result<(), SimError> {
         let good = self.bots.profession[owner];
+        self.note_departure(bot, DepartureReason::OtherFirm);
         self.wind_up(bot)?;
         self.goods.take_place(bot, owner);
+        let is_first = self.firm(owner).most_workers == 0;
+        self.hires.push(Hire { owner, worker: bot, is_first });
         let wage = self.firm(owner).wage;
         let firm = self.firm(owner);
         firm.vacancy = None;
@@ -274,7 +277,11 @@ impl World {
             return Ok(());
         }
         match staff.into_iter().min_by(|a, b| a.1.total_cmp(&b.1)) {
-            Some((worst, _)) => self.dismiss(worst),
+            Some((worst, _)) => {
+                let reason = if is_stale { DepartureReason::Stale } else { DepartureReason::Loss };
+                self.note_departure(worst, reason);
+                self.dismiss(worst)
+            }
             None => Ok(()),
         }
     }
@@ -589,6 +596,10 @@ pub(crate) mod tests {
         world.bots.unsold_days[Good::Clothes as usize][OWNER] = 14;
         world.review_staff(OWNER).unwrap();
         assert_eq!(world.staff(OWNER), &[1, 3], "товар залежался");
+        assert_eq!(
+            world.departures().last().map(|left| (left.worker, left.reason)),
+            Some((2, DepartureReason::Stale))
+        );
         assert!(world.is_jobless(2));
 
         let mut world = staffed();
@@ -599,6 +610,7 @@ pub(crate) mod tests {
         }
         world.review_staff(OWNER).unwrap();
         assert_eq!(world.staff(OWNER), &[1, 3]);
+        assert_eq!(world.departures().last().map(|left| left.reason), Some(DepartureReason::Loss));
         check(&world);
     }
 

@@ -189,6 +189,9 @@ impl FirmDiary {
             if all > 0.0 {
                 add(format!("sold_by_firms_{key}"), totals.sold_by_firms[good as usize] / all);
                 add(format!("top_seller_{key}"), sold.iter().copied().fold(0.0, f64::max) / all);
+                let mut largest = sold.clone();
+                largest.sort_by(|a, b| b.total_cmp(a));
+                add(format!("top10_sellers_{key}"), largest.iter().take(10).sum::<f64>() / all);
                 let sellers = sold.iter().filter(|&&units| units > 0.0).count();
                 add(format!("sellers_{key}"), sellers as f64);
             }

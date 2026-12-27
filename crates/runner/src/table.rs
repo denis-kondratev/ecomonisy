@@ -4,6 +4,7 @@ use std::path::Path;
 
 use economy_core::{Good, PriceSpread, QualityStats, Stats, TRAIT_GROUPS, WEALTH_GROUPS};
 
+use crate::hires::{Business, MONTHS};
 use crate::wealth::GROUPS;
 use crate::{AnyError, BotYear, Run};
 
@@ -236,6 +237,45 @@ pub fn write_firms_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> 
                     value.to_string(),
                 ])?;
             }
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
+/// Наймы: строка на каждый. Продажи и выпуск по месяцам есть только у первого найма фирмы, `m1` – ближайший месяц.
+pub fn write_hires_csv<'a>(path: &Path, runs: impl Iterator<Item = &'a Run>) -> Result<(), AnyError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut writer = csv::Writer::from_path(path)?;
+    let mut header: Vec<String> =
+        ["seed", "day", "owner", "good", "is_first", "days", "reason"].map(String::from).into();
+    for kind in ["sold_before", "sold_after", "made_before", "made_after"] {
+        header.extend((1..=MONTHS).map(|month| format!("{kind}_m{month}")));
+    }
+    writer.write_record(&header)?;
+    for run in runs {
+        for hire in &run.hires {
+            let (days, reason) =
+                hire.left.map_or(Default::default(), |(days, why)| (days.to_string(), why.key()));
+            let mut row = vec![
+                run.seed.to_string(),
+                hire.day.to_string(),
+                hire.owner.to_string(),
+                hire.good.key().to_string(),
+                u8::from(hire.business.is_some()).to_string(),
+                days,
+                reason.to_string(),
+            ];
+            let empty = Business::default();
+            let business = hire.business.as_ref().unwrap_or(&empty);
+            for months in
+                [&business.sold_before, &business.sold_after, &business.made_before, &business.made_after]
+            {
+                row.extend(months.iter().map(|value| value.map_or(String::new(), |value| value.to_string())));
+            }
+            writer.write_record(&row)?;
         }
     }
     writer.flush()?;
