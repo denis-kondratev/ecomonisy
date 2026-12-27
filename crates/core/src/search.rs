@@ -95,7 +95,7 @@ impl World {
     /// Мастера и торговцы, которые сейчас продают такой груз. Залежавшийся груз уже распродают по другому правилу.
     fn sellers_by_trade(&self) -> [Vec<usize>; Good::COUNT] {
         let mut sellers: [Vec<usize>; Good::COUNT] = Default::default();
-        for bot in (0..self.bots.len()).filter(|&bot| !self.is_training(bot)) {
+        for bot in (0..self.bots.len()).filter(|&bot| !self.is_training(bot) && self.works_for_self(bot)) {
             let profession = self.bots.profession[bot];
             if profession != Good::Trade {
                 sellers[profession as usize].push(bot);
@@ -108,8 +108,9 @@ impl World {
         sellers
     }
 
-    pub(crate) fn workers_of(&self, good: Good) -> Vec<usize> {
-        let works = |&bot: &usize| self.bots.profession[bot] == good && !self.is_training(bot);
+    /// Мастера со своим делом.
+    pub(crate) fn masters_of(&self, good: Good) -> Vec<usize> {
+        let works = |&bot: &usize| self.own_trade(bot) == Some(good) && !self.is_training(bot);
         (0..self.bots.len()).filter(works).collect()
     }
 
@@ -429,7 +430,7 @@ mod tests {
             }
         }
         for good in Good::ALL {
-            let sellers = world.workers_of(good).len();
+            let sellers = world.masters_of(good).len();
             // Начинают без артистов, а смена профессии выключена.
             if sellers == 0 {
                 continue;
@@ -438,7 +439,7 @@ mod tests {
             let intervals = &intervals[good as usize];
             assert!(intervals.iter().all(|days| days % period == 0), "{good:?}");
             assert!(intervals.iter().filter(|&&days| days == period).count() > intervals.len() / 2);
-            let sellers = world.workers_of(good).len();
+            let sellers = world.masters_of(good).len();
             assert!(busiest[good as usize] < sellers * 3 / period as usize, "{good:?}: все в один день");
         }
     }

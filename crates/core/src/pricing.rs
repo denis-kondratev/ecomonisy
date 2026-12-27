@@ -17,11 +17,11 @@ impl World {
     /// Учитывает сегодняшний доход в среднем за последние `income_days` дней работы.
     pub(crate) fn update_incomes(&mut self) {
         for bot in 0..self.bots.len() {
-            if self.is_training(bot) {
+            if self.is_training(bot) || self.is_jobless(bot) {
                 continue;
             }
             let income_days = self.income_days(bot);
-            let capacity = self.expected_sales(bot);
+            let capacity = if self.works_for_self(bot) { self.expected_sales(bot) } else { 0.0 };
             let bots = &mut self.bots;
             bots.work_days[bot] += 1;
             // Пока бот работает недавно, это обычное среднее за все дни работы.
@@ -32,15 +32,19 @@ impl World {
         }
     }
 
-    /// Средний доход и сила работающих в каждой профессии. `None` – никто не работает.
+    /// Средний доход и сила мастеров в каждой профессии. `None` – никто не работает. Работники фирмы – часть силы
+    /// её владельца, как машины: иначе новичок ждал бы дохода целой фирмы.
     pub(crate) fn earnings(&self) -> [Option<Earnings>; Good::COUNT] {
         Good::ALL.map(|profession| {
             let (mut count, mut income, mut strength) = (0u32, 0.0, 0.0);
             for bot in 0..self.bots.len() {
-                if self.bots.profession[bot] == profession && !self.is_training(bot) {
+                if self.bots.profession[bot] == profession
+                    && !self.is_training(bot)
+                    && self.works_for_self(bot)
+                {
                     count += 1;
                     income += self.bots.income[bot];
-                    strength += self.strength(profession, bot);
+                    strength += self.business_strength(bot);
                 }
             }
             let count_f = f64::from(count);
@@ -51,7 +55,15 @@ impl World {
     /// Доход, на который бот может рассчитывать в профессии. Он придёт туда со своим талантом и опытом,
     /// но без машин и без известности, поэтому дохода мастеров не ждёт.
     pub(crate) fn expected_income(&self, bot: usize, profession: Good, earnings: Earnings) -> f64 {
-        earnings.income * self.strength(profession, bot) / earnings.strength
+        let strength = if self.works_for_self(bot) || !profession.uses_tools() {
+            self.strength(profession, bot)
+        } else {
+            // Места фирмы и её земли у него больше не будет.
+            let land =
+                if self.config.switches.land { self.land(profession, self.home_village(bot)) } else { 1.0 };
+            self.craft(profession, bot) * land
+        };
+        earnings.income * strength / earnings.strength
     }
 
     pub(crate) fn update_prices(
@@ -70,7 +82,7 @@ impl World {
             let (lot, professions) = (self.lot(good), &self.bots.profession);
             let stock = self.goods.shops(good).iter().zip(professions).enumerate();
             let sellers: Vec<usize> = stock
-                .filter(|&(_, (&stock, &own))| stock >= lot && own != good)
+                .filter(|&(bot, (&stock, &own))| stock >= lot && (own != good || !self.works_for_self(bot)))
                 .map(|(bot, _)| bot)
                 .collect();
             for bot in sellers {
@@ -106,7 +118,8 @@ impl World {
             Good::Phones if !self.is_ready_for_phone(bot) => 0,
             _ => self.worth_taking(good, &shopper, quality, price),
         };
-        let kept = worthwhile.min(stock);
+        // Имущество разорившейся фирмы владелец себе не берёт: оно принадлежит её работникам.
+        let kept = worthwhile.min(stock).min(self.whole_lots(good, self.own_shelf(good, bot)));
         if kept > 0 {
             self.discard_old_phone(good, bot)?;
             self.discard_old_things(good, bot, kept)?;
@@ -130,6 +143,9 @@ impl World {
     fn follow_stock(&mut self, earnings: &[Option<Earnings>; Good::COUNT]) {
         for bot in 0..self.bots.len() {
             let good = self.bots.profession[bot];
+            if !self.works_for_self(bot) {
+                continue;
+            }
             // Если продавать было нечего, покупатели ничего о цене не сказали.
             if self.has_goods(good, bot) || self.bots.sold_today[good as usize][bot] {
                 self.bots.price[good as usize][bot] = self.stock_price(bot, earnings);
@@ -141,7 +157,7 @@ impl World {
     fn stock_price(&self, bot: usize, earnings: &[Option<Earnings>; Good::COUNT]) -> f64 {
         let good = self.bots.profession[bot];
         let max_step = self.config.pricing.max_step;
-        let target = self.config.pricing.stock.target_stock_days * self.full_output(bot);
+        let target = self.config.pricing.stock.target_stock_days * self.business_output(bot);
         let gap = (target - to_units(self.goods.shop(good, bot))) / target;
         let step = (self.bots.price_speed[bot] * gap).clamp(-max_step, max_step);
         self.allowed_price(bot, self.price(good, bot) * (1.0 + step), earnings)
@@ -163,7 +179,7 @@ impl World {
                 self.unit_cost(bot, earnings)
             } else if self.config.switches.need_floor && !self.lies_stale(good, bot) {
                 // Дешевле нет смысла: и распродав весь дневной выпуск, на еду не заработать.
-                self.daily_food_cost(bot) / self.full_output(bot)
+                self.daily_food_cost(bot) / self.business_output(bot)
             } else {
                 0.0
             };
@@ -176,7 +192,7 @@ impl World {
 
     /// Денег меньше, чем на `food_reserve_days` дней еды.
     fn lacks_food_money(&self, bot: usize) -> bool {
-        (self.money(bot) as f64) < self.config.pricing.food_reserve_days * self.daily_food_cost(bot)
+        (self.wealth(bot) as f64) < self.config.pricing.food_reserve_days * self.daily_food_cost(bot)
     }
 
     pub(crate) fn daily_food_cost(&self, bot: usize) -> f64 {
@@ -210,6 +226,11 @@ impl World {
             .fold(0.0, f64::max);
         // На полке может лежать товар другого качества, чем бот делает сейчас.
         let on_shelf = self.goods.shop_quality(self.bots.profession[bot], bot) / self.bots.quality[bot];
+        if self.has_firm(bot) {
+            let wear: f64 =
+                self.team(bot).map(|person| self.wear_cost(person, self.hands_time(person))).sum();
+            return (wear + self.payroll(bot) + labor) / self.business_output(bot) * on_shelf;
+        }
         (self.wear_cost(bot, 1.0) + labor) / self.full_output(bot) * on_shelf
     }
 
@@ -218,7 +239,7 @@ impl World {
         if !self.config.switches.tool_wear || !self.bots.profession[bot].uses_tools() {
             return 0.0;
         }
-        let price = self.local_price(Good::Tools, bot);
+        let price = self.local_price(Good::Tools, self.master_of(bot));
         let tools = to_units(self.goods.own(Good::Tools, bot));
         tools * self.config.production.tool_wear * labor * price + self.daily_repair(bot) * labor * price
     }

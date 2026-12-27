@@ -105,7 +105,7 @@ impl World {
 
     /// Делом ли занят бот, когда продаёт этот товар, или распродаёт остатки.
     pub(crate) fn is_trade_of(&self, good: Good, bot: usize) -> bool {
-        good == self.bots.profession[bot] || self.is_cargo(good, bot)
+        self.own_trade(bot) == Some(good) || self.is_cargo(good, bot)
     }
 
     /// Груз, который торговец сейчас продаёт.
@@ -130,7 +130,7 @@ impl World {
             let route = self.bots.cart[bot].route.filter(|_| self.cargo_on_sale(bot).is_some());
             return route.map_or(0.0, |route| route.daily_sales);
         }
-        self.full_output(bot) * self.health(bot)
+        self.business_capacity(bot)
     }
 
     /// Доля дня, в которую торговец занят, и доля, в которую изнашивается повозка: она портится в дороге.
@@ -359,7 +359,7 @@ impl World {
                 continue;
             }
             let cost = ((price * to_units(qty)).ceil() as Money).min(money);
-            self.ledger.transfer(self.bots.accounts[bot], self.bots.accounts[seller], cost)?;
+            self.receive(self.bots.accounts[bot], seller, good, qty, cost)?;
             let quality = self.goods.shop_quality(good, seller);
             self.goods.pass_on(good, seller, bot, qty)?;
             self.note_sale(good, seller, qty, cost, fair);

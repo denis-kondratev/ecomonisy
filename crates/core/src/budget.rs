@@ -137,8 +137,8 @@ impl World {
 
     /// Сколько сытый бот может откладывать в день: на вещи остаётся то, что не уходит на еду.
     pub(crate) fn pace(&self, bot: usize, usual: Money) -> Money {
-        let food_cost = match self.bots.profession[bot] {
-            Good::Food => 0.0,
+        let food_cost = match self.own_trade(bot) {
+            Some(Good::Food) => 0.0,
             _ => self.config.consumption.food_per_day * self.local_price(Good::Food, bot),
         };
         self.daily_saving(usual).min(usual - food_cost as Money).max(0)
@@ -268,6 +268,12 @@ impl World {
     /// Инструменты – вложение с отдельным бюджетом: бот докупает их, пока они окупаются за заданный срок,
     /// а потом собирает на машину, если она нужна.
     fn invest_in_tools(&mut self, bot: usize, fair: &mut Fair, rng: &mut Rng) -> Result<(), SimError> {
+        if !self.works_for_self(bot) {
+            return Ok(());
+        }
+        if self.has_firm(bot) {
+            return self.equip_firm(bot, fair, rng);
+        }
         // Не нужны даже самые дешёвые: искать незачем. Для остальных покупателей это ничего не меняет.
         if (self.config.switches.distance || fair.is_fresh(Good::Tools))
             && self.missing_for_machine(bot) == 0
@@ -315,7 +321,7 @@ impl World {
     }
 
     /// Дешевле инструментов сегодня не увидит никто.
-    fn cheapest_tools(&self, bot: usize, fair: &Fair) -> f64 {
+    pub(crate) fn cheapest_tools(&self, bot: usize, fair: &Fair) -> f64 {
         if self.config.switches.distance {
             let good = Good::Tools;
             let own = if self.has_goods(good, bot) { self.local_price(good, bot) } else { f64::INFINITY };
@@ -371,7 +377,7 @@ impl World {
             wanted = wanted.min(self.worth_taking(good, shopper, wish.quality, price));
         }
         let affordable = to_qty(budget as f64 / price);
-        let qty = self.whole_lots(good, wanted.min(affordable).min(self.goods.shop(good, bot)));
+        let qty = self.whole_lots(good, wanted.min(affordable).min(self.own_shelf(good, bot)));
         if qty > 0 {
             self.discard_old_phone(good, bot)?;
             self.discard_old_things(good, bot, qty)?;
@@ -466,7 +472,7 @@ impl World {
     pub(crate) fn profitable_tools(&self, bot: usize, tool_price: f64) -> Qty {
         // Кто сегодня не работал, тому инструменты не окупятся ни по какой цене. Артисту они не нужны.
         let labor = self.workload(bot);
-        if labor == 0.0 || !self.bots.profession[bot].uses_tools() {
+        if labor == 0.0 || self.is_jobless(bot) || !self.bots.profession[bot].uses_tools() {
             return 0;
         }
         let production = &self.config.production;

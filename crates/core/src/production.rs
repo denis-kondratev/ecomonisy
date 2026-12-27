@@ -7,8 +7,21 @@ use crate::{Good, SimError, World};
 impl World {
     /// Каждый бот работает по своей профессии. Товар поступает на продажу.
     pub(crate) fn produce(&mut self) -> Result<(), SimError> {
+        if self.config.switches.firms {
+            self.start_workers_day();
+        }
         for bot in 0..self.bots.len() {
+            if self.has_firm(bot) {
+                self.work_in_firm(bot)?;
+                continue;
+            }
+            if self.employer(bot).is_some() {
+                continue;
+            }
             let day = self.time_after_road(bot);
+            if self.is_jobless(bot) {
+                continue;
+            }
             if self.is_trader(bot) {
                 self.start_trading_day(bot)?;
                 continue;
@@ -51,7 +64,7 @@ impl World {
     }
 
     /// Инструменты изнашиваются от работы, а машины чинят из них же.
-    fn wear_tools(&mut self, bot: usize, labor: f64) -> Result<(), SimError> {
+    pub(crate) fn wear_tools(&mut self, bot: usize, labor: f64) -> Result<(), SimError> {
         if self.config.switches.tool_wear && self.bots.profession[bot].uses_tools() {
             // Считаем до износа: после него на починку последней машины может уже не хватить.
             let repair = to_qty(self.daily_repair(bot) * labor);
@@ -72,6 +85,13 @@ impl World {
             if !self.bots.profession[bot].is_hired() || self.bots.made_today[bot] == 0 {
                 continue;
             }
+            if self.has_firm(bot) {
+                self.finish_hired_firm(
+                    bot,
+                    self.bots.taken_today[bot] as f64 / self.bots.made_today[bot] as f64,
+                )?;
+                continue;
+            }
             // Утром могла пропасть часть дня: вчера бот ездил за покупками.
             let morning = self.bots.labor[bot];
             let labor = morning * (self.bots.taken_today[bot] as f64 / self.bots.made_today[bot] as f64);
@@ -86,8 +106,9 @@ impl World {
     /// только заказы.
     pub(crate) fn workload(&self, bot: usize) -> f64 {
         if self.bots.profession[bot].is_hired() {
-            let capacity = self.bots.capacity[bot];
-            return if capacity > 0.0 { (self.bots.sales[bot] / capacity).min(1.0) } else { 0.0 };
+            let owner = self.master_of(bot);
+            let capacity = self.bots.capacity[owner];
+            return if capacity > 0.0 { (self.bots.sales[owner] / capacity).min(1.0) } else { 0.0 };
         }
         if self.bots.profession[bot] == Good::Trade {
             return f64::from(u8::from(self.bots.cart[bot].was_full));
@@ -96,7 +117,7 @@ impl World {
     }
 
     /// Кладёт сделанное на полку. Цена идёт за качеством: если вещь лучше, на неё ушло больше труда.
-    fn stock_up(&mut self, good: Good, bot: usize, done: Qty) -> Result<(), SimError> {
+    pub(crate) fn stock_up(&mut self, good: Good, bot: usize, done: Qty) -> Result<(), SimError> {
         if done == 0 || !self.is_judged_by_quality(good) {
             return Ok(self.goods.produce(good, bot, done)?);
         }
@@ -142,7 +163,7 @@ impl World {
 
     /// Сколько стоила бы сегодня вещь того качества, которое бот делает сейчас: на полке может лежать другое.
     pub(crate) fn making_price(&self, bot: usize) -> f64 {
-        let good = self.bots.profession[bot];
+        let (good, bot) = (self.bots.profession[bot], self.master_of(bot));
         self.price(good, bot) * self.bots.quality[bot] / self.goods.shop_quality(good, bot)
     }
 
@@ -150,7 +171,7 @@ impl World {
     /// выступает не каждый день, то в среднем за день. Вещь вдвое лучше делают вдвое дольше.
     pub(crate) fn full_output(&self, bot: usize) -> f64 {
         let profession = self.bots.profession[bot];
-        let output = self.output_in(profession, bot) / self.bots.quality[bot];
+        let output = self.output_in(profession, bot) / self.bots.quality[self.master_of(bot)];
         if profession != Good::Shows {
             return output;
         }
@@ -215,7 +236,7 @@ impl World {
     }
 
     /// Доля рабочего дня: чем полнее склад, тем она меньше. Ученик не производит ничего.
-    fn labor(&self, bot: usize, full_output: f64) -> f64 {
+    pub(crate) fn labor(&self, bot: usize, full_output: f64) -> f64 {
         if self.is_training(bot) {
             return 0.0;
         }

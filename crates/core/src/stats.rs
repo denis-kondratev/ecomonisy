@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::firms::ClosureReason;
 use crate::goods::{Qty, to_units, total_units};
 use crate::level::{LOWEST_CEILING, TOP_LEVEL};
 use crate::market::{Purchase, Sales};
@@ -46,6 +47,8 @@ pub struct Stats {
     pub goods: [GoodStats; Good::COUNT],
     /// `None` – сёл в мире нет, рынок один на всех.
     pub trade: Option<TradeStats>,
+    /// `None` – фирм в мире нет.
+    pub firms: Option<FirmStats>,
     /// От самых нерешительных к самым решительным.
     pub resolve_groups: [TraitStats; TRAIT_GROUPS],
     /// От самых скромных к самым амбициозным. Крайние группы малы: характер распределён колоколом.
@@ -71,6 +74,35 @@ pub struct TradeStats {
     /// Деньги на жителя в самом бедном и в самом богатом селе.
     pub poorest_village: f64,
     pub richest_village: f64,
+}
+
+/// Фирмы и работа. Деньги – за день.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct FirmStats {
+    /// Фирмы, где есть хотя бы один работник, хотя бы два, и сколько работников в самой большой.
+    pub firms: u32,
+    pub teams: u32,
+    pub largest: u32,
+    pub vacancies: u32,
+    /// Работники всех фирм.
+    pub hired: u32,
+    /// Уволенные без дела: сейчас и средняя за месяц доля ботов.
+    pub jobless: u32,
+    pub jobless_share: f64,
+    /// Своё дело приносит меньше, чем стоит еда.
+    pub poor_masters: u32,
+    /// Открыто за месяц и закрыто, по порядку `ClosureReason::ALL`.
+    pub opened: u32,
+    pub closed: [u32; ClosureReason::ALL.len()],
+    /// Средняя зарплата работника и то, что он приносит.
+    pub wage: f64,
+    pub contribution: f64,
+    /// Доля зарплат в выручке фирм за месяц. `None` – выручки не было.
+    pub wage_share: Option<f64>,
+    /// Деньги на счетах фирм, долги разорившихся перед работниками и сколько таких долгов списано за месяц.
+    pub money: i128,
+    pub debts: i128,
+    pub written_off: i128,
 }
 
 /// Меньше сёл с продажами – и разброс цен не измерить.
@@ -106,7 +138,10 @@ pub struct GoodStats {
     pub asked: Option<PriceSpread>,
     pub output: f64,
     pub sales: f64,
+    /// Все, кто работает в профессии, вместе с нанятыми.
     pub workers: u32,
+    /// Из них нанятые.
+    pub hired: u32,
     pub trainees: u32,
     /// Сколько самых крупных мастеров вместе дают 80% товара за месяц. У артистов – 80% проданных билетов.
     pub main_makers: u32,
@@ -264,6 +299,13 @@ pub(crate) struct MonthTotals {
     village_sales: Vec<[(f64, f64); Good::COUNT]>,
     #[serde(skip)]
     resold: f64,
+    jobless_bot_days: u64,
+    pub firms_opened: u32,
+    firms_closed: [u32; ClosureReason::ALL.len()],
+    /// Начислено работникам и выручено фирмами.
+    pub wages: f64,
+    pub firm_revenue: f64,
+    pub written_off: i128,
 }
 
 impl MonthTotals {
@@ -288,7 +330,7 @@ impl World {
     }
 
     fn wealth_fifths(&self) -> Vec<u8> {
-        let money = self.bot_money();
+        let money = self.bot_wealth();
         let mut order: Vec<usize> = (0..money.len()).collect();
         order.sort_by_key(|&bot| money[bot]);
         let mut fifths = vec![0; money.len()];
@@ -320,6 +362,10 @@ impl World {
             }
             self.month.resold += self.resales.iter().map(|purchase| purchase.cost as f64).sum::<f64>();
         }
+        for closure in &self.closures {
+            self.month.firms_closed[closure.reason as usize] += 1;
+        }
+        self.month.jobless_bot_days += self.bots.jobless.iter().filter(|&&jobless| jobless).count() as u64;
         self.month.foraged_food += i128::from(self.goods.flows(Good::Food).foraged);
         self.month.made.iter_mut().for_each(|made| made.resize(self.bots.len(), 0));
         for bot in 0..self.bots.len() {
@@ -356,14 +402,14 @@ impl World {
 
     fn asked_prices(&self, good: Good) -> Option<PriceSpread> {
         let mut prices: Vec<f64> =
-            self.workers_of(good).into_iter().map(|bot| self.price(good, bot)).collect();
+            self.masters_of(good).into_iter().map(|bot| self.price(good, bot)).collect();
         prices.sort_by(f64::total_cmp);
         let last = prices.len().checked_sub(1)?;
         let at = |share: f64| prices[(last as f64 * share).round() as usize];
         Some(PriceSpread { low: at(0.1), median: at(0.5), high: at(0.9) })
     }
 
-    /// Сколько ботов работает в каждой профессии, без учеников.
+    /// Сколько ботов работает в каждой профессии, без учеников и безработных.
     pub fn workers(&self) -> [u32; Good::COUNT] {
         self.count_bots(false)
     }
@@ -371,15 +417,28 @@ impl World {
     fn count_bots(&self, training: bool) -> [u32; Good::COUNT] {
         let mut counts = [0; Good::COUNT];
         for bot in 0..self.bots.len() {
-            if self.is_training(bot) == training {
+            if self.is_training(bot) == training && !self.is_jobless(bot) {
                 counts[self.bots.profession[bot] as usize] += 1;
             }
         }
         counts
     }
 
+    /// Мастера и работники одной профессии.
+    fn workers_of(&self, good: Good) -> Vec<usize> {
+        let works = |&bot: &usize| {
+            self.bots.profession[bot] == good && !self.is_training(bot) && !self.is_jobless(bot)
+        };
+        (0..self.bots.len()).filter(works).collect()
+    }
+
+    /// Деньги ботов вместе со счетами их фирм.
+    pub fn bot_wealth(&self) -> Vec<Money> {
+        (0..self.bots.len()).map(|bot| self.wealth(bot)).collect()
+    }
+
     pub fn stats(&self) -> Stats {
-        let money = self.bot_money();
+        let money = self.bot_wealth();
         let bot_days = u64::from(self.month.days) * money.len() as u64;
         let (workers, trainees) = (self.count_bots(false), self.count_bots(true));
         let goods = Good::ALL.map(|good| {
@@ -393,10 +452,12 @@ impl World {
                 output: total_units(self.month.output[i]),
                 sales: total_units(sales.qty),
                 workers: workers[i],
+                hired: self.workers_of(good).iter().filter(|&&bot| self.employer(bot).is_some()).count()
+                    as u32,
                 trainees: trainees[i],
                 main_makers: main_makers(&self.month.made[i]),
-                skill: self.mean_of_workers(good, &self.bots.skill[i]),
-                reach: self.mean_of_workers(good, &self.bots.reach),
+                skill: mean_of(&self.workers_of(good), &self.bots.skill[i]),
+                reach: mean_of(&self.masters_of(good), &self.bots.reach),
                 quality: QualityStats::of(
                     &self.month.purchases.iter().filter(|p| p.good == good).copied().collect::<Vec<_>>(),
                 ),
@@ -425,6 +486,7 @@ impl World {
             life: self.life(),
             goods,
             trade: self.config.switches.distance.then(|| self.trade_stats(&money, spent as f64)),
+            firms: self.config.switches.firms.then(|| self.firm_stats()),
             resolve_groups: self.trait_stats(&money, &self.bots.resolve, &self.month.resolve),
             ambition_groups: self.trait_stats(&money, &self.bots.ambition, &self.month.ambition),
             envy_groups: self.trait_stats(&money, &self.bots.envy, &self.month.envy),
@@ -501,9 +563,39 @@ impl World {
         life
     }
 
-    fn mean_of_workers(&self, good: Good, values: &[f64]) -> f64 {
-        let workers = self.workers_of(good);
-        workers.iter().map(|&bot| values[bot]).sum::<f64>() / workers.len().max(1) as f64
+    fn firm_stats(&self) -> FirmStats {
+        let mut stats = FirmStats {
+            vacancies: self.vacancies().len() as u32,
+            jobless: self.bots.jobless.iter().filter(|&&jobless| jobless).count() as u32,
+            jobless_share: self.month.jobless_bot_days as f64
+                / (u64::from(self.month.days.max(1)) * self.bots.len() as u64) as f64,
+            opened: self.month.firms_opened,
+            closed: self.month.firms_closed,
+            wage_share: (self.month.firm_revenue > 0.0).then_some(self.month.wages / self.month.firm_revenue),
+            written_off: self.month.written_off,
+            ..FirmStats::default()
+        };
+        for bot in 0..self.bots.len() {
+            let workers = self.staff(bot).len() as u32;
+            stats.firms += u32::from(workers > 0);
+            stats.teams += u32::from(workers > 1);
+            stats.largest = stats.largest.max(workers);
+            stats.money += i128::from(self.firm_money(bot));
+            if let Some(estate) = &self.bots.estate[bot] {
+                stats.debts += estate.debts.iter().map(|debt| i128::from(debt.amount)).sum::<i128>();
+            }
+            if self.employer(bot).is_some() {
+                stats.hired += 1;
+                stats.wage += self.daily_wage(bot);
+                stats.contribution += self.contribution(bot);
+            }
+            let has_business = self.works_for_self(bot) && !self.is_training(bot);
+            stats.poor_masters +=
+                u32::from(has_business && self.bots.income[bot] < self.daily_food_cost(bot));
+        }
+        stats.wage /= f64::from(stats.hired.max(1));
+        stats.contribution /= f64::from(stats.hired.max(1));
+        stats
     }
 
     fn trait_stats(
@@ -541,6 +633,10 @@ impl World {
         }
         groups
     }
+}
+
+fn mean_of(bots: &[usize], values: &[f64]) -> f64 {
+    bots.iter().map(|&bot| values[bot]).sum::<f64>() / bots.len().max(1) as f64
 }
 
 /// Место потолка между самым низким и самым высоким, от 0 до 1.
@@ -702,7 +798,7 @@ mod tests {
             world.record_day();
         }
         for bot in [4, 9, 1] {
-            world.change_profession(bot, Good::Food).unwrap();
+            world.change_profession(bot, Good::Clothes).unwrap();
         }
         let stats = world.stats();
         let groups = stats.resolve_groups;
@@ -746,6 +842,27 @@ mod tests {
         assert_eq!(stats.ambition_groups.iter().map(|g| g.bots).sum::<u32>(), bots);
         let money: f64 = stats.resolve_groups.iter().map(|g| g.money * f64::from(g.bots)).sum();
         assert!((money / stats.money_supply as f64 - 1.0).abs() < 1e-9);
+    }
+
+    /// Каждый бот либо работает на себя, либо нанят, либо учится, либо ищет работу.
+    #[test]
+    fn firm_stats_count_owners_workers_and_jobless() {
+        use crate::hiring::tests::{OWNER, open, workshop};
+        let mut world = workshop(10);
+        open(&mut world, 100.0, 500_000);
+        for bot in [1, 2, 3] {
+            world.hire(bot, OWNER).unwrap();
+        }
+        world.dismiss(3).unwrap();
+        let stats = world.stats();
+        let clothes = stats.goods[Good::Clothes as usize];
+        assert_eq!((clothes.workers, clothes.hired), (9, 2), "безработный никого не представляет");
+        let firms = stats.firms.unwrap();
+        assert_eq!((firms.firms, firms.teams, firms.largest, firms.hired), (1, 1, 2, 2));
+        assert_eq!((firms.jobless, firms.vacancies, firms.money), (1, 0, 500_000));
+        assert_eq!(stats.resolve_groups.iter().map(|group| group.bots).sum::<u32>(), 10);
+        world.config.switches.firms = false;
+        assert!(world.stats().firms.is_none());
     }
 
     #[test]

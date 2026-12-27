@@ -46,6 +46,24 @@ fn fork_and_saved_state_continue_identically() {
     }
 }
 
+/// То же, когда в мире уже есть фирмы, вакансии и работники. Чтобы не ждать годы, фирмы открывают охотнее.
+#[test]
+fn world_with_firms_is_saved_whole() {
+    let mut config = default_world().config().clone();
+    config.firms.open_chance = 1.0;
+    (config.firms.risk, config.goods.food.initial_share, config.goods.clothes.initial_share) =
+        (1.0, 0.7, 0.3);
+    let mut original = World::new(config).unwrap();
+    live(&mut original, 400);
+    let firms = original.stats().firms.unwrap();
+    assert!(firms.hired > 0, "{firms:?}");
+    let mut restored: World = serde_json::from_str(&serde_json::to_string(&original).unwrap()).unwrap();
+    live(&mut original, 60);
+    live(&mut restored, 60);
+    assert_eq!(original.fingerprint(), restored.fingerprint());
+    assert_eq!(original.stats(), restored.stats());
+}
+
 /// Тот же файл проверяет `web/src/simulation.test.ts`: консоль и браузер обязаны совпасть.
 /// Меняется вместе с правилами: `UPDATE_GOLDEN=1 cargo test`.
 #[test]
@@ -135,7 +153,9 @@ fn stage_two_g_world_is_unchanged() {
 
 /// Настройки этапа 2г.
 fn stage_two_g() -> WorldConfig {
-    default_world().config().clone()
+    let mut config = default_world().config().clone();
+    config.switches.firms = false;
+    config
 }
 
 /// Мир с сёлами и первыми торговцами, которые продают по местной цене и никому в чужом селе не известны, шесть лет.

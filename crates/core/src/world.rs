@@ -3,6 +3,7 @@ use std::cell::Cell;
 use serde::{Deserialize, Serialize};
 
 use crate::bots::Bots;
+use crate::firms::{Closure, FirmView};
 use crate::goods::{Qty, to_qty, to_units};
 use crate::market::{Purchase, Sales};
 use crate::pricing::Earnings;
@@ -39,6 +40,9 @@ pub struct World {
     /// Рейсы, которые закончились сегодня. Только для отчётов.
     #[serde(skip)]
     pub(crate) trips: Vec<Trip>,
+    /// Фирмы, которых сегодня не стало. Только для отчётов.
+    #[serde(skip)]
+    pub(crate) closures: Vec<Closure>,
     pub(crate) villages: Villages,
     /// Чем живут профессии в каждом селе, по сегодняшнему вечеру. Считается заново каждый день.
     #[serde(skip)]
@@ -121,6 +125,13 @@ pub struct BotView {
     pub village: usize,
     /// Повозка, если бот торгует или ещё не вернулся из последнего рейса.
     pub cart: Option<CartView>,
+    pub risk: f64,
+    /// У кого бот работает и сколько зарабатывает за здоровый день.
+    pub employer: Option<usize>,
+    pub wage: f64,
+    pub jobless: bool,
+    /// Фирма, которой бот владеет.
+    pub firm: Option<FirmView>,
 }
 
 impl World {
@@ -143,7 +154,10 @@ impl World {
             _ => to_qty(config.initial_goods.get(good)),
         });
         let goods = Goods::new(accounts.len(), initial);
-        let bots = Bots::new(&config, accounts);
+        // Счёт заводят заранее: пока фирмы нет, он пуст.
+        let firms = if config.switches.firms { config.population } else { 0 };
+        let firm_accounts = (0..firms).map(|_| ledger.open_account()).collect();
+        let bots = Bots::new(&config, accounts, firm_accounts);
         let villages = Villages::new(&config);
         let market_price = Good::ALL.map(|good| config.goods.get(good).initial_price);
         Ok(Self {
@@ -158,6 +172,7 @@ impl World {
             own_uses: Vec::new(),
             resales: Vec::new(),
             trips: Vec::new(),
+            closures: Vec::new(),
             villages,
             village_earnings: Vec::new(),
             sales_today: Default::default(),
@@ -174,6 +189,7 @@ impl World {
         self.day += 1;
         self.goods.start_day();
         self.trips.clear();
+        self.closures.clear();
         // Прошлые ответы верны, пока не изменились сами настройки: степени от них зависят.
         let powers = (self.config.production.capital_exponent, self.config.production.bare_hands);
         let powers = [powers.0, powers.1, self.config.production.labor_exponent];
@@ -206,7 +222,9 @@ impl World {
         self.learn()?;
         self.spread_fame();
         self.continue_training();
-        self.reconsider_professions(&earnings)?;
+        let vacancies = self.vacancies();
+        self.reconsider_professions(&earnings, &vacancies)?;
+        self.run_firms(&vacancies)?;
         self.review_goals();
         self.review_machines();
         self.drive_carts();
@@ -309,6 +327,11 @@ impl World {
             home_village: self.home_village(bot),
             village: self.village(bot),
             cart: self.cart(bot),
+            risk: bots.risk[bot],
+            employer: self.employer(bot),
+            wage: if bots.employer[bot].is_some() { self.daily_wage(bot) } else { 0.0 },
+            jobless: self.is_jobless(bot),
+            firm: self.firm_view(bot),
         }
     }
 

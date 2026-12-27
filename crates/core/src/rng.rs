@@ -41,6 +41,9 @@ pub enum Purpose {
     Land = 30,
     TradeRoutes = 31,
     ClothesOffers = 32,
+    Risk = 33,
+    Vacancies = 34,
+    FirmOpening = 35,
 }
 
 #[derive(Clone, Debug)]
